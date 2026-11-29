@@ -3,19 +3,27 @@
 
 用法：python3 tools/prepare_android.py
 
-前置：已经跑过 flutter create --platforms=android
+前置：已经跑过 tools/scaffold.sh android
 
-做四件事（全部幂等，重复跑安全）：
-  1) 把 applicationId 改成 com.agentpad.workspace2
-  2) 把 AndroidManifest 的 android:label 改成 Workspace2
-  3) 注入 key.properties 读取 + signingConfigs.workspace2Release
-  4) 给 buildTypes.release 挂上该 signingConfig
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【上一版为什么炸】——真机日志实测
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+报错：
+  build file 'android/app/build.gradle': 16:
+  only buildscript {}, pluginManagement {} and other plugins {}
+  script blocks are allowed before plugins {} blocks,
+  no other statements are allowed
 
-⚠ 为什么不再用一排 sed：
-   Flutter 3.27 生成的可能是 build.gradle（Groovy），
-   也可能是 build.gradle.kts（Kotlin DSL），版本不同产物不同。
-   硬写 sed 一定会踩「文件不存在」。
-   这里先探测真实文件，再按 DSL 类型分别处理。
+根因：
+  Groovy 版 build.gradle 要求 `plugins { }` 必须是 **第一个语句块**。
+  上一版把 `import ...` 和 `val workspace2KeyProps = ...` 插到了
+  文件最开头，正好顶在 plugins 前面 → 直接编译失败。
+
+本版做法：
+  · 不往文件头插任何东西
+  · 变量声明与 signingConfigs 全部插进 `android {` 块内部
+    （Groovy 里 android 块内允许声明局部变量）
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 import pathlib
 import re
@@ -25,45 +33,49 @@ APP_ID = "com.agentpad.workspace2"
 LABEL = "Workspace2"
 SIGNING_NAME = "workspace2Release"
 
-HEADER = '''import java.util.Properties
-import java.io.FileInputStream
+# ---- Groovy 版：变量 + signingConfigs，全部塞进 android { } 里 ----
+GROOVY_INSIDE = '''    // ========================================================
+    // CI 注入（tools/prepare_android.py）
+    // 用第一代「工作区」官方签名身份：
+    //   WorkspaceNB666.jks / alias=workspacenb666
+    //   证书 SHA-256 986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
+    // 二代 applicationId = com.agentpad.workspace2，与一代共存。
+    // ========================================================
+    def ws2Props = new Properties()
+    def ws2PropsFile = rootProject.file("key.properties")
+    if (ws2PropsFile.exists()) {
+        ws2PropsFile.withInputStream { ws2Props.load(it) }
+    }
 
-// ============================================================
-// CI 注入（tools/prepare_android.py）
-// 使用第一代「工作区」官方签名身份：
-//   WorkspaceNB666.jks / alias=workspacenb666
-//   证书 SHA-256 986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
-// 二代 applicationId = com.agentpad.workspace2，与一代共存。
-// ============================================================
-val workspace2KeyProps = Properties().apply {
-    val f = rootProject.file("key.properties")
-    if (f.exists()) FileInputStream(f).use { load(it) }
-}
-
-'''
-
-SIGNING_KTS = '''    // ---- CI 注入的 release 签名 ----
     signingConfigs {
-        if (workspace2KeyProps.getProperty("storeFile") != null) {
-            create("%s") {
-                storeFile = file(workspace2KeyProps.getProperty("storeFile"))
-                storePassword = workspace2KeyProps.getProperty("storePassword")
-                keyAlias = workspace2KeyProps.getProperty("keyAlias")
-                keyPassword = workspace2KeyProps.getProperty("keyPassword")
+        if (ws2Props.getProperty("storeFile") != null) {
+            %s {
+                storeFile file(ws2Props.getProperty("storeFile"))
+                storePassword ws2Props.getProperty("storePassword")
+                keyAlias ws2Props.getProperty("keyAlias")
+                keyPassword ws2Props.getProperty("keyPassword")
             }
         }
     }
 
 ''' % SIGNING_NAME
 
-SIGNING_GROOVY = '''    // ---- CI 注入的 release 签名 ----
+# ---- Kotlin DSL 版：同样塞进 android { } 里 ----
+KTS_INSIDE = '''    // ========================================================
+    // CI 注入（tools/prepare_android.py）
+    // ========================================================
+    val ws2Props = java.util.Properties().apply {
+        val f = rootProject.file("key.properties")
+        if (f.exists()) java.io.FileInputStream(f).use { load(it) }
+    }
+
     signingConfigs {
-        if (workspace2KeyProps.getProperty("storeFile") != null) {
-            %s {
-                storeFile file(workspace2KeyProps.getProperty("storeFile"))
-                storePassword workspace2KeyProps.getProperty("storePassword")
-                keyAlias workspace2KeyProps.getProperty("keyAlias")
-                keyPassword workspace2KeyProps.getProperty("keyPassword")
+        if (ws2Props.getProperty("storeFile") != null) {
+            create("%s") {
+                storeFile = file(ws2Props.getProperty("storeFile"))
+                storePassword = ws2Props.getProperty("storePassword")
+                keyAlias = ws2Props.getProperty("keyAlias")
+                keyPassword = ws2Props.getProperty("keyPassword")
             }
         }
     }
@@ -72,7 +84,6 @@ SIGNING_GROOVY = '''    // ---- CI 注入的 release 签名 ----
 
 
 def find_gradle(root: pathlib.Path):
-    """返回 (路径, 是否kts)"""
     for name, is_kts in (
         ("android/app/build.gradle.kts", True),
         ("android/app/build.gradle", False),
@@ -83,11 +94,11 @@ def find_gradle(root: pathlib.Path):
     return None, False
 
 
-def patch_gradle(path: pathlib.Path, is_kts: bool) -> None:
+def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     src = path.read_text(encoding="utf-8")
     changed = []
 
-    # --- 1) applicationId ---
+    # ---- 1) applicationId ----
     if APP_ID not in src:
         new, n = re.subn(
             r'applicationId\s*=?\s*["\'][^"\']*["\']',
@@ -96,55 +107,70 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> None:
         )
         if n:
             src = new
-            changed.append(f"applicationId -> {APP_ID}")
+            changed.append(f"applicationId->{APP_ID}")
         else:
-            print("  WARN: 没找到 applicationId 行")
+            print("  WARN: 没找到 applicationId")
 
-    # --- 2) header ---
-    if "workspace2KeyProps" not in src:
-        src = HEADER + src
-        changed.append("header(key.properties)")
-
-    # --- 3) signingConfigs ---
-    if 'create("%s")' % SIGNING_NAME not in src and (
-        '"%s"' % SIGNING_NAME not in src
-    ):
-        if "android {" not in src:
-            print("  ERROR: 找不到 android { 块")
+    # ---- 2) signingConfigs：插进 android { 内部 ----
+    inside = KTS_INSIDE if is_kts else GROOVY_INSIDE
+    if SIGNING_NAME not in src:
+        m = re.search(r'\nandroid\s*\{', src)
+        if not m:
+            print("  ERROR: 找不到 android {")
             path.write_text(src, encoding="utf-8")
-            return
-        block = SIGNING_KTS if is_kts else SIGNING_GROOVY
-        src = src.replace("android {", "android {\n" + block, 1)
+            return 1
+        if is_kts:
+            # 检查是否已经 import 过
+            head = src[:m.start()]
+            need_imports = []
+            if "java.util.Properties" not in head and "import java.util.Properties" not in head:
+                need_imports.append("import java.util.Properties")
+            if "java.io.FileInputStream" not in head and "import java.io.FileInputStream" not in head:
+                need_imports.append("import java.io.FileInputStream")
+            if need_imports:
+                # kts 允许 import 在 plugins 之前（Kotlin 脚本合法）
+                src = "\n".join(need_imports) + "\n" + src
+                m = re.search(r'\nandroid\s*\{', src)
+        insert_at = m.end()
+        src = src[:insert_at] + "\n" + inside + src[insert_at:]
         changed.append("signingConfigs")
+    else:
+        print("  (signingConfigs 已存在，跳过)")
 
-    # --- 4) 给 release 挂 signingConfig ---
-    marker = 'signingConfig' + (' = signingConfigs.findByName("' if is_kts
-                                else ' signingConfigs.')
-    if 'signingConfig' not in src or SIGNING_NAME not in src.split("buildTypes")[-1]:
-        pat = re.compile(r'(buildTypes\s*\{[^{}]*?release\s*\{)', re.S)
-        m = pat.search(src)
-        if m:
-            line = (
-                f'\n            signingConfig signingConfigs.{SIGNING_NAME}'
-                if not is_kts
-                else f'\n            signingConfig = signingConfigs.findByName("{SIGNING_NAME}")'
-            )
-            src = src[: m.end()] + line + src[m.end():]
-            changed.append("buildTypes.release 挂签名")
+    # ---- 3) buildTypes.release 挂签名 ----
+    bt = re.search(r'buildTypes\s*\{', src)
+    if bt:
+        seg = src[bt.end():]
+        rel = re.search(r'release\s*\{', seg)
+        if rel:
+            abs_pos = bt.end() + rel.end()
+            before = src[:abs_pos]
+            after = src[abs_pos:]
+            if SIGNING_NAME not in after[:400]:
+                line = (
+                    f'\n            signingConfig = signingConfigs.findByName("{SIGNING_NAME}")'
+                    if is_kts
+                    else f'\n            signingConfig signingConfigs.{SIGNING_NAME}'
+                )
+                src = before + line + after
+                changed.append("release挂签名")
         else:
-            print("  WARN: 没找到 buildTypes.release")
+            print("  WARN: buildTypes 内没找到 release")
+    else:
+        print("  WARN: 没找到 buildTypes")
 
     path.write_text(src, encoding="utf-8")
-    print(f"  {path} 改动: {', '.join(changed) if changed else '无需改动'}")
+    print(f"  {path.name} 改动: {', '.join(changed) if changed else '无'}")
+    return 0
 
 
 def patch_manifests(root: pathlib.Path) -> None:
-    targets = [
-        root / "android/app/src/main/AndroidManifest.xml",
-        root / "android/app/src/debug/AndroidManifest.xml",
-        root / "android/app/src/profile/AndroidManifest.xml",
-    ]
-    for p in targets:
+    for rel in (
+        "android/app/src/main/AndroidManifest.xml",
+        "android/app/src/debug/AndroidManifest.xml",
+        "android/app/src/profile/AndroidManifest.xml",
+    ):
+        p = root / rel
         if not p.is_file():
             continue
         s = p.read_text(encoding="utf-8")
@@ -157,29 +183,49 @@ def patch_manifests(root: pathlib.Path) -> None:
 def main() -> int:
     root = pathlib.Path(".")
     if not (root / "android").is_dir():
-        print("ERROR: android/ 不存在，先跑 flutter create --platforms=android")
+        print("ERROR: android/ 不存在")
         return 1
 
     gradle, is_kts = find_gradle(root)
     if gradle is None:
-        print("ERROR: 找不到 android/app/build.gradle(.kts)")
-        for p in (root / "android/app").glob("*"):
-            print("   ", p.name)
+        print("ERROR: 找不到 build.gradle(.kts)")
         return 1
 
-    print(f"检测到 gradle 文件: {gradle} (kts={is_kts})")
+    print(f"gradle 文件: {gradle} (kts={is_kts})")
     patch_manifests(root)
-    patch_gradle(gradle, is_kts)
+    rc = patch_gradle(gradle, is_kts)
 
-    # 结果自检
     final = gradle.read_text(encoding="utf-8")
     checks = {
         "applicationId": APP_ID in final,
         "signingConfigs": SIGNING_NAME in final,
-        "header": "workspace2KeyProps" in final,
+        "plugins_still_first": final.lstrip().startswith("plugins")
+        or final.lstrip().startswith("import")
+        or final.lstrip().startswith("//"),
     }
     print("自检:", checks)
-    return 0 if all(checks.values()) else 1
+
+    # 关键校验：确保 plugins { 之前没有非法语句
+    idx = final.find("plugins {")
+    if idx > 0:
+        head = final[:idx]
+        # 允许注释、import（kts）
+        bad = [
+            ln for ln in head.splitlines()
+            if ln.strip()
+            and not ln.strip().startswith("//")
+            and not ln.strip().startswith("import ")
+            and not ln.strip().startswith("/*")
+            and not ln.strip().startswith("*")
+        ]
+        if bad:
+            print("  ⚠ plugins 之前有非注释/非import 语句（Groovy 会报错）:")
+            for b in bad[:5]:
+                print("    ", b)
+            if not is_kts:
+                return 1
+
+    return rc
 
 
 if __name__ == "__main__":

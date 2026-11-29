@@ -45,9 +45,7 @@ jobs:
       - name: Generate platform scaffolding
         run: |
           # 生成 android / linux / web 三个平台工程（不覆盖已有 lib/）
-          flutter create --platforms=android,linux,web \
-            --org com.agentpad --project-name workspace2 \
-            --overwrite .
+          bash tools/scaffold.sh android,linux,web
 
       - name: Pub get
         run: flutter pub get
@@ -93,9 +91,7 @@ jobs:
           # 生成 android 工程。org=com.agentpad + name=workspace2
           # → applicationId 默认是 com.agentpad.workspace2
           # （与原版 com.agentpad.workspace 不同，可与原版共存）
-          flutter create --platforms=android \
-            --org com.agentpad --project-name workspace2 \
-            --overwrite .
+          bash tools/scaffold.sh android
 
       - name: Restore signing keystore (一代官方身份)
         env:
@@ -190,9 +186,7 @@ jobs:
 
       - name: Generate platform scaffolding
         run: |
-          flutter create --platforms=linux \
-            --org com.agentpad --project-name workspace2 \
-            --overwrite .
+          bash tools/scaffold.sh linux
 
       - name: Pub get
         run: flutter pub get
@@ -237,9 +231,7 @@ jobs:
 
       - name: Generate platform scaffolding
         run: |
-          flutter create --platforms=web \
-            --org com.agentpad --project-name workspace2 \
-            --overwrite .
+          bash tools/scaffold.sh web
 
       - name: Pub get
         run: flutter pub get
@@ -279,27 +271,43 @@ jobs:
           cache: true
 
       - name: Generate platform scaffolding
-        run: flutter create --platforms=windows --org com.agentpad --project-name workspace2 --overwrite .
+        run: bash tools/scaffold.sh windows
 
       - name: Force VS2022 generator (修复 Visual Studio 16 2019 找不到)
         shell: pwsh
         run: |
-          # Flutter 3.27 的 windows 模板在 windows/CMakeLists.txt 里写死了
-          #   "Visual Studio 16 2019"
-          # 但 windows-latest 只装了 VS2022 → CMake 直接报找不到。
-          # 这里改成本机实际版本。
+          # ⚠ 上一版踩过的坑（真机日志）：
+          #   Get-Content: A parameter cannot be found that matches
+          #   parameter name 'split'
+          # 原因：PowerShell 里 -split 是「运算符」不是 Get-Content 的参数，
+          #       必须写成 (Get-Content $f -Raw) -split "..."
+          # 另外 YAML 里的反引号会被当转义，避免使用反引号转义序列。
+
           $f = "windows\CMakeLists.txt"
           if (-not (Test-Path $f)) { Write-Host "ERROR: $f 不存在"; exit 1 }
-          $s = Get-Content $f -Raw
-          Write-Host "=== 原始 generator 行 ==="
-          ($s -split "`n" | Select-String 'Visual Studio') | ForEach-Object { Write-Host $_ }
 
-          $s = $s -replace 'Visual Studio 16 2019', 'Visual Studio 17 2022'
-          $s = $s -replace '"Visual Studio 17 2022"', '"Visual Studio 17 2022"'
-          Set-Content -Path $f -Value $s -NoNewline
+          $s = Get-Content $f -Raw
+
+          Write-Host "=== 原始 generator 行 ==="
+          $orig = [regex]::Matches($s, 'Visual Studio \d+ \d{4}')
+          foreach ($m in $orig) { Write-Host ("  " + $m.Value) }
+
+          if ($s -notmatch 'Visual Studio 16 2019') {
+            Write-Host "=== 未发现 VS2019 字样，跳过替换 ==="
+          } else {
+            $s = $s.Replace('Visual Studio 16 2019', 'Visual Studio 17 2022')
+            Set-Content -Path $f -Value $s -NoNewline
+            Write-Host "=== 已替换为 Visual Studio 17 2022 ==="
+          }
 
           Write-Host "=== 修改后 generator 行 ==="
-          (Get-Content $f -Raw -split "`n" | Select-String 'Visual Studio') | ForEach-Object { Write-Host $_ }
+          $new = [regex]::Matches((Get-Content $f -Raw), 'Visual Studio \d+ \d{4}')
+          foreach ($m in $new) { Write-Host ("  " + $m.Value) }
+
+          if ((Get-Content $f -Raw) -match 'Visual Studio 16 2019') {
+            Write-Host "ERROR: 仍残留 VS2019"
+            exit 1
+          }
 
       - name: Pub get
         run: flutter pub get
@@ -360,7 +368,7 @@ jobs:
           cache: true
 
       - name: Generate platform scaffolding
-        run: flutter create --platforms=macos --org com.agentpad --project-name workspace2 --overwrite .
+        run: bash tools/scaffold.sh macos
 
       - name: Pub get
         run: flutter pub get
@@ -401,7 +409,7 @@ jobs:
           cache: true
 
       - name: Generate platform scaffolding
-        run: flutter create --platforms=ios --org com.agentpad --project-name workspace2 --overwrite .
+        run: bash tools/scaffold.sh ios
 
       - name: Pub get
         run: flutter pub get
