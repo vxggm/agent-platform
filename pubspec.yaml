@@ -1,0 +1,47 @@
+name: agent_platform
+description: AgentWorkspace 全平台客户端（Flutter）
+publish_to: 'none'
+version: 6.0.0+100
+
+environment:
+  sdk: ^3.6.0
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # ---- 状态管理 ----
+  # 用 provider 而不是 bloc/riverpod：
+  # 我们的状态只有「主题」和「每个会话一个 ChatController」，
+  # 引重型框架属于过度设计。
+  provider: ^6.1.2
+
+  # ---- 网络 ----
+  # SSE 流式对话。http 的 Client.send 能拿到 StreamedResponse，
+  # 足够读流；不引 dio（省一份体积）。
+  http: ^1.2.2
+
+  # ---- 持久化 ----
+  # 主题、AI 配置、会话元数据。
+  # 键名与 Android 侧 SharedPreferences 保持一致，方便将来迁移。
+  shared_preferences: ^2.3.3
+
+  # ---- 文件路径 ----
+  path_provider: ^2.1.5
+  path: ^1.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  # 模型品牌 SVG/PNG 图标目录。等 assets/icons/ 建好并放入 55 个文件后
+  # 再取消注释，否则 flutter build 会报
+  # "unable to find directory entry in pubspec.yaml"。
+  # assets:
+  #   - assets/icons/

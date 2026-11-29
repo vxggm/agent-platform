@@ -1,0 +1,353 @@
+// 会话侧栏。手机上是抽屉内容，桌面上是常驻栏。
+//
+// 【平移来源】Android 侧 ui/SessionDrawer.kt 的 SessionDrawerContent：
+//   顶栏：50dp 圆形头像（accentSoft 底 + accent 图标）+ 名字/副标题 + 关闭按钮
+//   列表：会话项，当前项高亮
+//   底栏：分隔线 + 四宫格（22dp 图标 + 10sp 文字）
+//
+// 【桌面与手机的唯一区别】
+//   手机：宽 ≤ 300dp（widthIn(max = 300.dp)），有「关闭」按钮
+//   桌面：固定 280dp 常驻，**没有关闭按钮**（关不掉，它就是布局的一部分）
+//   这个差异通过 [isPersistent] 控制，其余像素值完全一致。
+import 'package:flutter/material.dart';
+
+import '../../theme/theme_store.dart';
+import 'top_bar.dart';
+
+/// 一条会话摘要（UI 层模型）。
+class SessionItem {
+  const SessionItem({
+    required this.id,
+    required this.title,
+    this.subtitle,
+    this.mode = SessionMode.chat,
+    this.unread = false,
+  });
+
+  final String id;
+  final String title;
+  final String? subtitle;
+  final SessionMode mode;
+  final bool unread;
+}
+
+/// 会话侧栏内容。手机塞进 Drawer，桌面直接放在 Row 左侧。
+class SessionSidebar extends StatelessWidget {
+  const SessionSidebar({
+    super.key,
+    required this.sessions,
+    required this.currentId,
+    required this.onOpen,
+    this.onClose,
+    this.onNewChat,
+    this.onOpenProfile,
+    this.onOpenFiles,
+    this.onOpenForum,
+    this.onOpenMarket,
+    this.onOpenSettings,
+    this.userName,
+    this.loggedIn = false,
+    this.isPersistent = false,
+  });
+
+  final List<SessionItem> sessions;
+  final String currentId;
+  final ValueChanged<SessionItem> onOpen;
+
+  /// 仅手机抽屉模式需要；桌面常驻时传 null。
+  final VoidCallback? onClose;
+
+  final VoidCallback? onNewChat;
+  final VoidCallback? onOpenProfile;
+  final VoidCallback? onOpenFiles;
+  final VoidCallback? onOpenForum;
+  final VoidCallback? onOpenMarket;
+  final VoidCallback? onOpenSettings;
+  final String? userName;
+  final bool loggedIn;
+
+  /// true = 桌面常驻（280dp 固定，无关闭按钮，无遮罩）。
+  final bool isPersistent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: isPersistent ? 280 : null,
+      constraints: isPersistent
+          ? const BoxConstraints.expand(width: 280)
+          : const BoxConstraints(maxWidth: 300),
+      color: AColors.surface,
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            _header(context),
+            _newChatButton(),
+            const SizedBox(height: 4),
+            Expanded(child: _sessionList()),
+            _footer(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------------- 顶部：头像 + 名字 ----------------
+  Widget _header(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: onOpenProfile,
+            child: Container(
+              width: 50,
+              height: 50,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AColors.accentSoft,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.person_outline,
+                  color: AColors.accent,
+                  size: 26,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: GestureDetector(
+              onTap: onOpenProfile,
+              behavior: HitTestBehavior.opaque,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    loggedIn ? (userName ?? '已登录') : '登录 / 注册',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.ink,
+                    ),
+                  ),
+                  Text(
+                    loggedIn ? '个人信息与钱包' : '开始你的创作',
+                    style: TextStyle(fontSize: 12, color: AColors.muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // 关闭按钮只有抽屉模式才有（桌面常驻关不掉）
+          if (!isPersistent && onClose != null)
+            IconButton(
+              onPressed: onClose,
+              icon: const Icon(Icons.close, size: 20),
+              color: AColors.muted,
+              tooltip: '关闭会话列表',
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------- 新建会话 ----------------
+  Widget _newChatButton() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Material(
+        color: AColors.accentSoft,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onNewChat,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(Icons.add, size: 18, color: AColors.accent),
+                const SizedBox(width: 8),
+                Text(
+                  '新建会话',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: AColors.accent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------- 会话列表 ----------------
+  Widget _sessionList() {
+    if (sessions.isEmpty) {
+      return Center(
+        child: Text(
+          '还没有会话',
+          style: TextStyle(fontSize: 13, color: AColors.faint),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      itemCount: sessions.length,
+      itemBuilder: (_, i) {
+        final s = sessions[i];
+        final selected = s.id == currentId;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: Material(
+            color: selected ? AColors.accentGhost : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              onTap: () => onOpen(s),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      s.mode.icon,
+                      size: 16,
+                      color: selected ? AColors.accent : AColors.muted,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            s.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w400,
+                              color: AColors.ink,
+                            ),
+                          ),
+                          if (s.subtitle != null &&
+                              s.subtitle!.trim().isNotEmpty)
+                            Text(
+                              s.subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: AColors.muted,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (s.unread)
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: AColors.accent,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ---------------- 底部四宫格 ----------------
+  Widget _footer(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(height: 1, color: AColors.lineSoft),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _FooterAction(
+                icon: Icons.folder_open_outlined,
+                label: '文件',
+                onTap: onOpenFiles,
+              ),
+              _FooterAction(
+                icon: Icons.forum_outlined,
+                label: '论坛',
+                onTap: onOpenForum,
+              ),
+              _FooterAction(
+                icon: Icons.storefront_outlined,
+                label: '市场',
+                onTap: onOpenMarket,
+              ),
+              _FooterAction(
+                icon: Icons.settings_outlined,
+                label: '设置',
+                onTap: onOpenSettings,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 底部四宫格按钮：22dp 图标 + 10sp 文字 + 12dp 圆角。
+/// 像素值照搬 Kotlin DrawerFooterAction。
+class _FooterAction extends StatelessWidget {
+  const _FooterAction({
+    required this.icon,
+    required this.label,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: AColors.inkSoft),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(color: AColors.muted, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

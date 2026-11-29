@@ -1,0 +1,39 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+out/
+*.iml
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# 平台生成的工程（由 flutter create 在 CI 里生成，不进版本库）
+/android/
+/ios/
+/linux/
+/macos/
+/windows/
+/web/
+# 但保留我们手写的 ios 桥接（如果有）
+!/ios/Runner/Arm64TerminalBridge.mm
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+
+# ⚠ 绝不把密钥类文件带进版本库
+*.jks
+*.keystore
+key.properties
+secrets.json

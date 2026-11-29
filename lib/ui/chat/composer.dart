@@ -1,0 +1,570 @@
+// 对话输入区，平移自 Android 侧 ui/AgentComposer.kt
+// （源头 RikkaHub 3.1.1 ui/components/ai/ChatInput.kt）。
+//
+// 【必须保持的 7 项视觉骨架】
+//   1. 底部渐变遮罩：从透明渐变到 Paper 色，键盘弹出时渐变跟着上移，
+//      防止消息从输入框下方透到导航栏。
+//   2. 外层容器：圆角 24dp + 1dp Line(alpha .5) 描边。
+//   3. 容器内 Column padding(h=8, v=4)，元素间距 2dp（比旧版更紧凑）。
+//   4. 输入框：最多 5 行高（maxHeightInLines=5），指示线全透明，容器色全透明。
+//   5. 底部工具条：左侧可横滑区（附件 / 模型 / 思考 / 定位），右侧发送。
+//   6. 发送按钮三态：
+//        busy  → DangerSoft 底 + Danger 图标（Close，停止）
+//        empty → SurfaceAlt 底 + Faint 图标（ArrowUpward）
+//        ready → Accent 底 + 白图标（ArrowUpward）
+//      尺寸 30dp 正圆，图标 18dp。
+//   7. 全屏编辑器：composer 聚焦时出现全屏按钮，点开弹 0.9 屏高、
+//      32dp 圆角的编辑面板。
+//
+// 【交互差异（有意保留 Android 侧行为）】
+//   · 发送按钮短按发送、长按「发送但不请求回答」。
+//   · 附件芯片行在输入框上方，独立一行。
+import 'package:flutter/material.dart';
+
+import '../../theme/theme_store.dart';
+
+/// 附件项（对应 Kotlin ChatAttachment.Item 的最小字段集）。
+class ComposerAttachment {
+  const ComposerAttachment({
+    required this.id,
+    required this.label,
+    this.isImage = false,
+    this.thumb,
+  });
+
+  final String id;
+  final String label;
+  final bool isImage;
+  final ImageProvider? thumb;
+}
+
+class AgentComposer extends StatefulWidget {
+  const AgentComposer({
+    super.key,
+    required this.controller,
+    required this.modelName,
+    required this.reasoningLabel,
+    required this.busy,
+    required this.onSend,
+    required this.onStop,
+    required this.onAttach,
+    required this.onPickModel,
+    required this.onPickReasoning,
+    this.attachments = const [],
+    this.onRemoveAttachment,
+    this.onOpenLocator,
+    this.onSendWithoutAnswer,
+    this.floatingMode = false,
+    this.clearFocusSignal = 0,
+    this.hintText = '输入消息与 AI 聊天…',
+  });
+
+  final TextEditingController controller;
+  final String modelName;
+  final String reasoningLabel;
+  final bool busy;
+  final VoidCallback onSend;
+  final VoidCallback onStop;
+  final VoidCallback onAttach;
+  final VoidCallback onPickModel;
+  final VoidCallback onPickReasoning;
+  final List<ComposerAttachment> attachments;
+  final void Function(int index)? onRemoveAttachment;
+  final VoidCallback? onOpenLocator;
+  final VoidCallback? onSendWithoutAnswer;
+
+  /// 小窗模式：不处理键盘内边距与导航栏内边距。
+  final bool floatingMode;
+
+  /// 自增信号：变化时清焦点并收键盘（对应 Kotlin clearFocusSignal）。
+  final int clearFocusSignal;
+
+  final String hintText;
+
+  @override
+  State<AgentComposer> createState() => _AgentComposerState();
+}
+
+class _AgentComposerState extends State<AgentComposer> {
+  final _focusNode = FocusNode();
+  bool _focused = false;
+  bool _fullScreen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(() {
+      if (_focused != _focusNode.hasFocus) {
+        setState(() => _focused = _focusNode.hasFocus);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant AgentComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 对应 Kotlin LaunchedEffect(clearFocusSignal)：清焦点 + 收键盘。
+    if (oldWidget.clearFocusSignal != widget.clearFocusSignal) {
+      _focusNode.unfocus();
+      FocusScope.of(context).unfocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  bool get _empty => widget.controller.text.trim().isEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    // 底部渐变遮罩：外层铺一层从透明到 Paper 的竖向渐变。
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        return Stack(
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [AColors.paper.withValues(alpha: 0), AColors.paper],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                bottom: !widget.floatingMode,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 附件芯片行（有附件时才出现）
+                      if (widget.attachments.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _AttachmentChipRow(
+                            attachments: widget.attachments,
+                            onRemove: widget.onRemoveAttachment,
+                          ),
+                        ),
+                      _containerBox(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // 全屏编辑器（覆盖在输入区之上，0.9 屏高）
+            if (_fullScreen) _fullScreenEditor(),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 全屏编辑器：0.9 屏高 + 32dp 圆角面板。
+  /// 对应 Kotlin AgentComposer 里的 FullScreenEditor
+  /// （BasicAlertDialog + fillMaxHeight(0.9f) + 32dp 圆角 TextField）。
+  Widget _fullScreenEditor() {
+    final maxH = MediaQuery.of(context).size.height * 0.9;
+    return Positioned.fill(
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.32),
+        child: Center(
+          child: Container(
+            constraints: BoxConstraints(maxHeight: maxH),
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: AColors.surface,
+              borderRadius: BorderRadius.circular(32),
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      '全屏编辑',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => setState(() => _fullScreen = false),
+                      child: Text('完成', style: TextStyle(color: AColors.accent)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Flexible(
+                  child: TextField(
+                    controller: widget.controller,
+                    autofocus: true,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    keyboardType: TextInputType.multiline,
+                    cursorColor: AColors.accent,
+                    style: TextStyle(fontSize: 15, color: AColors.ink),
+                    decoration: InputDecoration(
+                      border: InputBorder.none,
+                      hintText: widget.hintText,
+                      hintStyle: TextStyle(fontSize: 15, color: AColors.faint),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 外层容器：圆角 24dp + 1dp Line(alpha .5) 描边 + Surface 底色。
+  Widget _containerBox() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AColors.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: AColors.line.withValues(alpha: 0.5),
+          width: 1,
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _inputRow(),
+          const SizedBox(height: 2),
+          _toolRow(),
+        ],
+      ),
+    );
+  }
+
+  /// 输入行：最多 5 行，聚焦时右侧出现全屏按钮。
+  Widget _inputRow() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: ConstrainedBox(
+            // maxHeightInLines = 5：约 5 × 22 = 110，留一行余量给中文字形
+            constraints: const BoxConstraints(minHeight: 40, maxHeight: 120),
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _focusNode,
+              maxLines: null,
+              minLines: 1,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              textCapitalization: TextCapitalization.sentences,
+              cursorColor: AColors.accent,
+              style: TextStyle(fontSize: 15, color: AColors.ink),
+              decoration: InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 10,
+                ),
+                hintText: widget.hintText,
+                hintStyle: TextStyle(fontSize: 15, color: AColors.faint),
+              ),
+            ),
+          ),
+          // 只有聚焦且非小窗才显示全屏按钮
+          if (_focused && !widget.floatingMode)
+            _ActionIconButton(
+              onTap: () => setState(() => _fullScreen = true),
+              icon: Icons.fullscreen,
+              tooltip: '全屏编辑',
+            ),
+        ],
+      ],
+    );
+  }
+
+  /// 底部工具条：左可横滑，右发送。
+  Widget _toolRow() {
+    return Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              children: [
+                if (!widget.floatingMode)
+                  _ActionIconButton(
+                    onTap: widget.onAttach,
+                    icon: Icons.add,
+                    tooltip: '添加附件',
+                  ),
+                // 模型：只显示 LOGO（模型名已在顶栏副标题）
+                _ModelChip(name: widget.modelName, onTap: widget.onPickModel),
+                _ActionIconButton(
+                  onTap: widget.onPickReasoning,
+                  icon: Icons.psychology_outlined,
+                  color: ChatReasoning,
+                  tooltip: widget.reasoningLabel,
+                ),
+                _Chip(
+                  text: widget.reasoningLabel,
+                  onTap: widget.onPickReasoning,
+                  tint: ChatReasoning,
+                ),
+                if (widget.onOpenLocator != null)
+                  _ActionIconButton(
+                    onTap: widget.onOpenLocator!,
+                    icon: Icons.search,
+                    tooltip: '跳转到消息',
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        _SendButton(
+          busy: widget.busy,
+          empty: _empty,
+          onTap: () => widget.busy ? widget.onStop() : widget.onSend(),
+          onLongPress: widget.busy
+              ? null
+              : (widget.onSendWithoutAnswer ?? widget.onSend),
+        ),
+      ],
+    );
+  }
+}
+
+/// 附件芯片行。
+class _AttachmentChipRow extends StatelessWidget {
+  const _AttachmentChipRow({required this.attachments, this.onRemove});
+
+  final List<ComposerAttachment> attachments;
+  final void Function(int index)? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < attachments.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: InputChip(
+                avatar: attachments[i].isImage
+                    ? const Icon(Icons.image_outlined, size: 16)
+                    : const Icon(Icons.insert_drive_file_outlined, size: 16),
+                label: Text(
+                  attachments[i].label,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                onDeleted: onRemove == null ? null : () => onRemove!(i),
+                deleteIcon: const Icon(Icons.close, size: 14),
+                backgroundColor: AColors.accentGhost,
+                side: BorderSide.none,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 30dp 正圆、透明底、图标居中的动作按钮。
+class _ActionIconButton extends StatelessWidget {
+  const _ActionIconButton({
+    required this.onTap,
+    required this.icon,
+    this.color,
+    this.tooltip,
+  });
+
+  final VoidCallback onTap;
+  final IconData icon;
+  final Color? color;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final btn = InkResponse(
+      onTap: onTap,
+      radius: 15,
+      child: SizedBox(
+        width: 30,
+        height: 30,
+        child: Icon(icon, size: 18, color: color ?? ChatMuted),
+      ),
+    );
+    return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
+  }
+}
+
+/// 模型按钮：只放品牌 LOGO，22dp。
+class _ModelChip extends StatelessWidget {
+  const _ModelChip({required this.name, required this.onTap});
+
+  final String name;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: _ModelLogo(name: name, size: 22),
+      ),
+    );
+  }
+}
+
+/// 模型 LOGO 兜底实现：认不出品牌时用首字母圆角块。
+/// Android 侧是 AutoModelLogo（androidsvg 加载 assets/icons/*.svg），
+/// Flutter 侧用 flutter_svg 加载同一批资源，认不出就退化成首字母。
+class _ModelLogo extends StatelessWidget {
+  const _ModelLogo({required this.name, required this.size});
+
+  final String name;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = name.trim().isEmpty
+        ? '?'
+        : name.trim().characters.first.toUpperCase();
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: AColors.accentSoft,
+        borderRadius: BorderRadius.circular(size * 0.28),
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        initial,
+        style: TextStyle(
+          fontSize: size * 0.5,
+          fontWeight: FontWeight.w600,
+          color: AColors.accent,
+        ),
+      ),
+    );
+  }
+}
+
+/// 文字 Chip。
+class _Chip extends StatelessWidget {
+  const _Chip({required this.text, required this.onTap, this.tint});
+
+  final String text;
+  final VoidCallback onTap;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = tint ?? ChatMuted;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: c.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, color: c),
+        ),
+      ),
+    );
+  }
+}
+
+/// 发送按钮三态。短按发送，长按「发送但不请求回答」。
+class _SendButton extends StatefulWidget {
+  const _SendButton({
+    required this.busy,
+    required this.empty,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final bool busy;
+  final bool empty;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  State<_SendButton> createState() => _SendButtonState();
+}
+
+class _SendButtonState extends State<_SendButton> {
+  bool _pressed = false;
+
+  Color get _container {
+    if (widget.busy) return AColors.dangerSoft;
+    if (widget.empty) return AColors.surfaceAlt;
+    return ChatAccent;
+  }
+
+  Color get _content {
+    if (widget.busy) return AColors.danger;
+    if (widget.empty) return AColors.faint;
+    return Colors.white;
+  }
+
+  IconData get _icon {
+    if (widget.busy) return Icons.close;
+    return Icons.arrow_upward;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.busy || !widget.empty;
+    return GestureDetector(
+      onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+      onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
+      onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
+      onTap: enabled ? widget.onTap : null,
+      onLongPress: enabled ? widget.onLongPress : null,
+      child: AnimatedScale(
+        scale: _pressed ? 0.92 : 1.0,
+        duration: const Duration(milliseconds: 90),
+        child: Container(
+          width: 30,
+          height: 30,
+          decoration: BoxDecoration(
+            color: _container,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(_icon, size: 18, color: _content),
+        ),
+      ),
+    );
+  }
+}

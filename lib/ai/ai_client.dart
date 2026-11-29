@@ -1,0 +1,438 @@
+// AI HTTP 客户端：把四家 provider 的请求构造 + 流式响应接起来。
+//
+// 【统一入口】
+//   一个 AiClient，按 ProviderKind 分派到对应解码器。
+//   UI 只需要：
+//     final stream = client.stream(messages, setting);
+//     await for (final chunk in stream) { acc.apply(chunk); }
+//
+// 【请求构造差异】
+//   OpenAI Chat      POST /chat/completions，messages 扁平
+//   OpenAI Responses POST /responses，input 数组 + 顶层 instructions
+//   Claude           POST /messages，system 单独字段 + max_tokens 必填
+//   Google           POST /models/{model}:streamGenerateContent?alt=sse
+//   Grok             同 OpenAI Chat（xAI 兼容）
+//
+// 【为什么用 http 包不用 dio】
+//   我们的需求只有「POST + 读流」，http 的 Client.send 就能满足，
+//   少一个依赖少一份体积。
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'models.dart';
+import 'providers/claude_decoder.dart';
+import 'providers/google_decoder.dart';
+import 'providers/openai_chat_decoder.dart';
+import 'sse_transport.dart';
+import 'stream_decoder.dart';
+
+/// 协议族。与 Android 侧 ProviderKind 一一对应。
+enum ProviderKind {
+  openaiChat('OpenAI 兼容（Chat Completions）', 'https://api.openai.com/v1'),
+  claude('Claude（Messages）', 'https://api.anthropic.com/v1'),
+  gemini('Google Gemini', 'https://generativelanguage.googleapis.com/v1beta'),
+  grok('xAI Grok', 'https://api.x.ai/v1');
+
+  const ProviderKind(this.label, this.defaultBaseUrl);
+  final String label;
+  final String defaultBaseUrl;
+}
+
+/// 一次请求的配置。
+class ProviderConfig {
+  const ProviderConfig({
+    required this.kind,
+    required this.baseUrl,
+    required this.apiKey,
+    required this.model,
+    this.maxTokens,
+    this.temperature,
+    this.systemPrompt,
+    this.reasoningEffort,
+    this.extraHeaders = const {},
+  });
+
+  final ProviderKind kind;
+  final String baseUrl;
+  final String apiKey;
+  final String model;
+  final int? maxTokens;
+  final double? temperature;
+  final String? systemPrompt;
+
+  /// OpenAI 的 reasoning_effort / Gemini 的 thinkingBudget。
+  final String? reasoningEffort;
+  final Map<String, String> extraHeaders;
+
+  String get trimmedBase {
+    var b = baseUrl.trim();
+    while (b.endsWith('/')) {
+      b = b.substring(0, b.length - 1);
+    }
+    return b;
+  }
+}
+
+/// 请求失败（非 200）。
+class AiHttpException implements Exception {
+  AiHttpException(this.statusCode, this.body, {this.url});
+
+  final int statusCode;
+  final String body;
+  final String? url;
+
+  /// 从响应体里尽力提取错误消息。
+  String get readableMessage {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map) {
+          final msg = err['message'] ?? err['msg'];
+          if (msg != null) return '[$statusCode] $msg';
+        }
+        final msg = decoded['message'];
+        if (msg != null) return '[$statusCode] $msg';
+      }
+    } catch (_) {
+      // 不是 JSON，落回原文
+    }
+    final snippet = body.length > 300 ? '${body.substring(0, 300)}…' : body;
+    return '[$statusCode] $snippet';
+  }
+
+  @override
+  String toString() => 'AiHttpException: $readableMessage';
+}
+
+/// AI 客户端。
+class AiClient {
+  AiClient({http.Client? httpClient}) : _http = httpClient ?? http.Client();
+
+  final http.Client _http;
+
+  void close() => _http.close();
+
+  /// 发起流式请求。返回的事件流可直接喂给 StreamMessageAccumulator。
+  ///
+  /// [messages] 里 role=system 的消息会被各家转成各自的 system 字段。
+  Stream<StreamChunk> stream(
+    List<UIMessage> messages,
+    ProviderConfig config,
+  ) async* {
+    switch (config.kind) {
+      case ProviderKind.openaiChat:
+      case ProviderKind.grok:
+        yield* _streamOpenAiChat(messages, config);
+        break;
+      case ProviderKind.claude:
+        yield* _streamClaude(messages, config);
+        break;
+      case ProviderKind.gemini:
+        yield* _streamGemini(messages, config);
+        break;
+    }
+  }
+
+  // ============================================================
+  // OpenAI Chat Completions（Grok 同协议）
+  // ============================================================
+  Stream<StreamChunk> _streamOpenAiChat(
+    List<UIMessage> messages,
+    ProviderConfig config,
+  ) async* {
+    final url = Uri.parse('${config.trimmedBase}/chat/completions');
+    final body = <String, dynamic>{
+      'model': config.model,
+      'stream': true,
+      // 让 OpenAI 在最后一个 chunk 里带 usage
+      'stream_options': {'include_usage': true},
+      'messages': [
+        if (config.systemPrompt != null && config.systemPrompt!.isNotEmpty)
+          {'role': 'system', 'content': config.systemPrompt},
+        ...messages.map(_toOpenAiMessage),
+      ],
+      if (config.maxTokens != null) 'max_tokens': config.maxTokens,
+      if (config.temperature != null) 'temperature': config.temperature,
+      if (config.reasoningEffort != null)
+        'reasoning_effort': config.reasoningEffort,
+    };
+
+    final response = await _post(url, body, {
+      'Authorization': 'Bearer ${config.apiKey}',
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
+      ...config.extraHeaders,
+    });
+
+    yield* runSseStream(
+      responseStream: response.stream,
+      decoderFactory: ChatCompletionsStreamDecoder.new,
+    );
+  }
+
+  Map<String, dynamic> _toOpenAiMessage(UIMessage m) {
+    // 文本 + 图片走多模态数组，纯文本走字符串（兼容性最好）
+    final texts = m.parts.whereType<TextPart>().map((p) => p.text).join();
+    final images = m.parts.whereType<ImagePart>().toList();
+    final tools = m.parts.whereType<ToolPart>().toList();
+
+    final map = <String, dynamic>{'role': m.role.value};
+
+    if (images.isEmpty) {
+      map['content'] = texts;
+    } else {
+      map['content'] = [
+        if (texts.isNotEmpty) {'type': 'text', 'text': texts},
+        for (final img in images)
+          {
+            'type': 'image_url',
+            'image_url': {
+              // 图片可能是 base64 或 url，统一处理
+              'url': img.url.startsWith('data:')
+                  ? img.url
+                  : 'data:image/png;base64,${img.url}',
+            },
+          },
+      ];
+    }
+
+    // 工具调用（assistant 侧）
+    if (tools.isNotEmpty) {
+      map['tool_calls'] = [
+        for (final t in tools)
+          {
+            'id': t.toolCallId,
+            'type': 'function',
+            'function': {'name': t.toolName, 'arguments': t.input},
+          },
+      ];
+    }
+    return map;
+  }
+
+  // ============================================================
+  // Claude Messages
+  // ============================================================
+  Stream<StreamChunk> _streamClaude(
+    List<UIMessage> messages,
+    ProviderConfig config,
+  ) async* {
+    final url = Uri.parse('${config.trimmedBase}/messages');
+    // Claude 的 system 是顶层字段，不能放进 messages
+    final systemFromMessages = messages
+        .where((m) => m.role == MessageRole.system)
+        .map((m) => m.textContent)
+        .join('\n');
+    final system = [
+      if (config.systemPrompt != null && config.systemPrompt!.isNotEmpty)
+        config.systemPrompt!,
+      if (systemFromMessages.isNotEmpty) systemFromMessages,
+    ].join('\n');
+
+    final body = <String, dynamic>{
+      'model': config.model,
+      // ⚠ Claude 的 max_tokens 是必填项
+      'max_tokens': config.maxTokens ?? 4096,
+      'stream': true,
+      'messages': [
+        for (final m in messages)
+          if (m.role != MessageRole.system) _toClaudeMessage(m),
+      ],
+      if (system.isNotEmpty) 'system': system,
+      if (config.temperature != null) 'temperature': config.temperature,
+      // 开启思考（Claude 3.7+ 需要显式指定 budget）
+      if (config.reasoningEffort != null)
+        'thinking': {
+          'type': 'enabled',
+          'budget_tokens': _claudeThinkingBudget(config.reasoningEffort!),
+        },
+    };
+
+    final response = await _post(url, body, {
+      'x-api-key': config.apiKey,
+      'anthropic-version': '2023-06-01',
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
+      ...config.extraHeaders,
+    });
+
+    yield* runSseStream(
+      responseStream: response.stream,
+      decoderFactory: ClaudeStreamDecoder.new,
+    );
+  }
+
+  Map<String, dynamic> _toClaudeMessage(UIMessage m) {
+    final contents = <Map<String, dynamic>>[];
+    for (final part in m.parts) {
+      if (part is TextPart && part.text.isNotEmpty) {
+        contents.add({'type': 'text', 'text': part.text});
+      } else if (part is ImagePart) {
+        final url = part.url;
+        if (url.startsWith('data:')) {
+          // data:image/png;base64,xxx → 拆成 media_type + data
+          final semi = url.indexOf(';base64,');
+          if (semi > 5) {
+            contents.add({
+              'type': 'image',
+              'source': {
+                'type': 'base64',
+                'media_type': url.substring(5, semi),
+                'data': url.substring(semi + 8),
+              },
+            });
+          }
+        }
+      } else if (part is ToolPart && m.isAssistant) {
+        contents.add({
+          'type': 'tool_use',
+          'id': part.toolCallId,
+          'name': part.toolName,
+          'input': part.inputAsMap(),
+        });
+      }
+    }
+    return {
+      'role': m.isAssistant ? 'assistant' : 'user',
+      'content': contents.isEmpty ? '' : contents,
+    };
+  }
+
+  int _claudeThinkingBudget(String effort) {
+    switch (effort) {
+      case 'low':
+        return 1024;
+      case 'high':
+        return 8192;
+      default:
+        return 4096;
+    }
+  }
+
+  // ============================================================
+  // Google Gemini
+  // ============================================================
+  Stream<StreamChunk> _streamGemini(
+    List<UIMessage> messages,
+    ProviderConfig config,
+  ) async* {
+    // alt=sse 才会返回 SSE，否则是一次性 JSON
+    final url = Uri.parse(
+      '${config.trimmedBase}/models/${config.model}:streamGenerateContent?alt=sse',
+    );
+
+    final systemText = [
+      if (config.systemPrompt != null && config.systemPrompt!.isNotEmpty)
+        config.systemPrompt!,
+      ...messages
+          .where((m) => m.role == MessageRole.system)
+          .map((m) => m.textContent),
+    ].join('\n');
+
+    final body = <String, dynamic>{
+      'contents': [
+        for (final m in messages)
+          if (m.role != MessageRole.system) _toGeminiContent(m),
+      ],
+      if (systemText.isNotEmpty)
+        'systemInstruction': {
+          'parts': [
+            {'text': systemText}
+          ]
+        },
+      'generationConfig': {
+        if (config.maxTokens != null) 'maxOutputTokens': config.maxTokens,
+        if (config.temperature != null) 'temperature': config.temperature,
+        // 2.5 起用 thinkingConfig 控制思考长度
+        if (config.reasoningEffort != null)
+          'thinkingConfig': {
+            'thinkingBudget': _geminiThinkingBudget(config.reasoningEffort!),
+          },
+      },
+    };
+
+    final response = await _post(url, body, {
+      // Gemini 用 header 传 key
+      'x-goog-api-key': config.apiKey,
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
+      ...config.extraHeaders,
+    });
+
+    final responseId = 'gemini-${DateTime.now().millisecondsSinceEpoch}';
+    yield* runSseStream(
+      responseStream: response.stream,
+      decoderFactory: () => GoogleStreamDecoder(
+        responseId: responseId,
+        model: config.model,
+      ),
+    );
+  }
+
+  Map<String, dynamic> _toGeminiContent(UIMessage m) {
+    final parts = <Map<String, dynamic>>[];
+    for (final part in m.parts) {
+      if (part is TextPart && part.text.isNotEmpty) {
+        parts.add({'text': part.text});
+      } else if (part is ImagePart) {
+        final url = part.url;
+        if (url.startsWith('data:')) {
+          final semi = url.indexOf(';base64,');
+          if (semi > 5) {
+            parts.add({
+              'inlineData': {
+                'mimeType': url.substring(5, semi),
+                'data': url.substring(semi + 8),
+              },
+            });
+          }
+        }
+      }
+    }
+    return {
+      // Gemini 的 assistant 角色叫 model
+      'role': m.isAssistant ? 'model' : 'user',
+      'parts': parts,
+    };
+  }
+
+  int _geminiThinkingBudget(String effort) {
+    switch (effort) {
+      case 'low':
+        return 1024;
+      case 'high':
+        return 16384;
+      default:
+        return 8192;
+    }
+  }
+
+  // ============================================================
+  // 公共：POST + 检查状态码
+  // ============================================================
+  Future<http.StreamedResponse> _post(
+    Uri url,
+    Map<String, dynamic> body,
+    Map<String, String> headers,
+  ) async {
+    final request = http.Request('POST', url)
+      ..headers.addAll(headers)
+      ..body = jsonEncode(body);
+
+    final response = await _http.send(request);
+
+    if (response.statusCode != 200) {
+      // 把错误体读完，方便显示具体原因
+      final text = await response.stream.bytesToString();
+      throw AiHttpException(
+        response.statusCode,
+        text,
+        url: url.toString(),
+      );
+    }
+    return response;
+  }
+}
