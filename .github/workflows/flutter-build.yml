@@ -259,7 +259,18 @@ jobs:
   # ============================================================
   build-windows:
     needs: analyze
-    runs-on: windows-latest
+    # ⚠ 必须钉 windows-2022，不能用 windows-latest（2026-11-29 实测）
+    #
+    # 【真机铁证】
+    #   windows-latest 现在给的是 "Visual Studio Enterprise 2026"
+    #   （installationPath ...\Visual Studio\18\Enterprise，内部版本 18）
+    #   而 Flutter 3.27.4 的 visual_studio.dart 只认 2019(16)/2022(17)，
+    #   探测不到 2026 → 回退默认值 "Visual Studio 16 2019"
+    #   → CMake 报 "could not find any instance of Visual Studio."
+    #
+    #   所以设 CMAKE_GENERATOR 完全无效：flutter_tools 会用 -G 覆盖它。
+    #   唯一可靠解 = 换到真装了 VS2022 的 windows-2022 runner。
+    runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -273,59 +284,31 @@ jobs:
       - name: Generate platform scaffolding
         run: bash tools/scaffold.sh windows
 
-      - name: Force VS2022 generator (修复 Visual Studio 16 2019 找不到)
-        shell: pwsh
-        run: |
-          # ⚠ 上一版踩过的坑（真机日志）：
-          #   Get-Content: A parameter cannot be found that matches
-          #   parameter name 'split'
-          # 原因：PowerShell 里 -split 是「运算符」不是 Get-Content 的参数，
-          #       必须写成 (Get-Content $f -Raw) -split "..."
-          # 另外 YAML 里的反引号会被当转义，避免使用反引号转义序列。
-
-          $f = "windows\CMakeLists.txt"
-          if (-not (Test-Path $f)) { Write-Host "ERROR: $f 不存在"; exit 1 }
-
-          $s = Get-Content $f -Raw
-
-          Write-Host "=== 原始 generator 行 ==="
-          $orig = [regex]::Matches($s, 'Visual Studio \d+ \d{4}')
-          foreach ($m in $orig) { Write-Host ("  " + $m.Value) }
-
-          if ($s -notmatch 'Visual Studio 16 2019') {
-            Write-Host "=== 未发现 VS2019 字样，跳过替换 ==="
-          } else {
-            $s = $s.Replace('Visual Studio 16 2019', 'Visual Studio 17 2022')
-            Set-Content -Path $f -Value $s -NoNewline
-            Write-Host "=== 已替换为 Visual Studio 17 2022 ==="
-          }
-
-          Write-Host "=== 修改后 generator 行 ==="
-          $new = [regex]::Matches((Get-Content $f -Raw), 'Visual Studio \d+ \d{4}')
-          foreach ($m in $new) { Write-Host ("  " + $m.Value) }
-
-          if ((Get-Content $f -Raw) -match 'Visual Studio 16 2019') {
-            Write-Host "ERROR: 仍残留 VS2019"
-            exit 1
-          }
-
       - name: Pub get
         run: flutter pub get
 
       - name: Build Windows
         shell: pwsh
         run: |
-          # ⚠ 关键修复：Flutter 3.27 的 windows 模板默认挑
-          #   "Generator Visual Studio 16 2019"，
-          #   但 GitHub 的 windows-latest 只装了 VS2022，
-          #   于是 CMake 报 "could not find any instance of Visual Studio"。
-          #
-          # 修法：显式把 CMake 生成器指到 VS2022（本机通用做法），
-          # 同时用 vswhere 打印实际安装的 VS 版本，方便排错。
+          # 【历史坑，别再踩】（2026-11-29 真机日志）
+          #   1) flutter create 生成的 windows/CMakeLists.txt 里**没有** generator 行，
+          #      所以 sed/Replace 找不到 "Visual Studio 16 2019"，纯属白忙。
+          #   2) 生成器名是 Flutter 3.27 的 visual_studio.dart 探测后传给 cmake 的：
+          #      它只认 VS 2019(16) / 2022(17)。runner 上如果只有 VS2026(18)，
+          #      探测失败 → 回退 "Visual Studio 16 2019" → CMake 找不到实例直接挂。
+          #   3) 设 $env:CMAKE_GENERATOR 也没用，flutter_tools 自己会 -G 覆盖。
+          #   正解在 job 层：runs-on 钉 windows-2022（已改）。
+          #   这里只保留诊断输出，方便下次一眼确认 runner 的 VS 版本。
+          $ErrorActionPreference = 'Stop'
+
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
-            Write-Host "=== 已安装的 Visual Studio ==="
-            & $vswhere -all -products * -format json | Out-String | Write-Host
+            Write-Host "=== vswhere: displayName ==="
+            & $vswhere -all -products * -property displayName
+            Write-Host "=== vswhere: installationVersion ==="
+            & $vswhere -all -products * -property installationVersion
+          } else {
+            Write-Host "WARN: vswhere 不存在"
           }
 
           flutter build windows --release
