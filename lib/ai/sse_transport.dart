@@ -18,6 +18,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'models.dart';
 import 'stream_decoder.dart';
 
 /// 流式 SSE 解析器。喂字节，吐 SseEvent。
@@ -228,7 +229,9 @@ Stream<StreamChunk> runSseStream({
   );
 
   final sub = responseStream.listen(
-    parser.feed,
+    (data) => parser.feed(
+      data is Uint8List ? data : Uint8List.fromList(data),
+    ),
     onError: (Object e, StackTrace st) {
       if (!controller.isClosed) {
         controller.addError(e, st);

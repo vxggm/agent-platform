@@ -44,7 +44,24 @@ IMPORT_RE = re.compile(
 
 
 def is_relative(p: str) -> bool:
-    return p.startswith("./") or p.startswith("../")
+    """判断是否是需要解析的「本地相对 import」。
+
+    ⚠ 关键：Dart 里 `import 'foo.dart';`（纯文件名、不带 ./ 或 ../）
+      也是**相对当前文件所在目录**的路径！
+      我第一版只认 './' 和 '../' 开头，导致
+         lib/ui/app_shell.dart  import 'files_page.dart';
+      这种写法被整体跳过 → 构建时 6 个文件 "No such file"，
+      后面所有类型连带变成 not found。
+
+    因此这里除了 ./ ../ 之外，只要不是 package:/dart: 开头
+    且以 .dart 结尾，都按相对路径处理。
+    """
+    if p.startswith("package:") or p.startswith("dart:"):
+        return False
+    if p.startswith("./") or p.startswith("../"):
+        return True
+    # 纯文件名（含子路径，如 'chat/top_bar.dart'）
+    return p.endswith(".dart") and ":" not in p
 
 
 def build_index() -> dict:

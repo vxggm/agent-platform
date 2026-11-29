@@ -15,7 +15,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
-import 'top_bar.dart';
+import '../chat/top_bar.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -186,7 +186,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             Row(
               children: [
-                BreathingDot(size: 6, color: AColors.accent),
+                HomeBreathingDot(size: 6, color: AColors.accent),
                 const SizedBox(width: QSpace.sm),
                 Text(
                   '继续上次',

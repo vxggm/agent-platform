@@ -21,12 +21,12 @@ import '../theme/theme_store.dart';
 import 'chat/responsive_shell.dart';
 import 'chat/sidebar.dart';
 import 'chat/top_bar.dart';
-import 'files_page.dart';
-import 'forum_page.dart';
-import 'home_page.dart';
-import 'market_page.dart';
-import 'profile_page.dart';
-import 'settings_page.dart';
+import 'pages/files_page.dart';
+import 'pages/forum_page.dart';
+import 'pages/home_page.dart';
+import 'pages/market_page.dart';
+import 'pages/profile_page.dart';
+import 'pages/settings_page.dart';
 
 /// 可到达的页面。
 enum AppRoute {

@@ -7,7 +7,7 @@
 //   4. 钱包入口（余额 + 充值/提现）
 import 'package:flutter/material.dart';
 
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class ProfilePage extends StatelessWidget {

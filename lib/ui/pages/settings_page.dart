@@ -11,6 +11,7 @@
 // 【7 主色选择器】照搬 Android 侧 AccentTheme 的 7 个 id 与颜色，
 //   横排小圆点，选中的加一圈描边 + 轻微放大（Q 弹）。
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../theme/palette.dart';
 import '../../theme/theme_store.dart';
