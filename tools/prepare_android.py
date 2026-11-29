@@ -138,8 +138,25 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
         print("  (signingConfigs 已存在，跳过)")
 
     # ---- 3) buildTypes.release 挂签名 ----
+    # ⚠ 关键坑（2026-11-29 真机实测）：
+    #   Flutter 3.27 模板的 release 块里本来就有一行
+    #       signingConfig = signingConfigs.getByName("debug")
+    #   如果只是「在它前面插入」，后面的 debug 行会把我们的签名覆盖回去，
+    #   最终 APK 还是 CN=Android Debug（实测见过）。
+    #   所以必须先删掉模板那行 debug 签名，再插入我们自己的。
     bt = re.search(r'buildTypes\s*\{', src)
     if bt:
+        # 3.1 先摘掉模板自带的 debug 签名
+        pat_debug = (
+            r'[ \t]*signingConfig\s*=\s*signingConfigs\.(?:getByName|findByName|getAt)\(\s*["\']debug["\']\s*\)[ \t]*\r?\n'
+            r'|[ \t]*signingConfig\s*=\s*signingConfigs\.debug[ \t]*\r?\n'
+            r'|[ \t]*signingConfig\s+signingConfigs\.debug[ \t]*\r?\n'
+        )
+        src, n_del = re.subn(pat_debug, '', src)
+        if n_del:
+            changed.append(f"删模板debug签名x{n_del}")
+
+        bt = re.search(r'buildTypes\s*\{', src)
         seg = src[bt.end():]
         rel = re.search(r'release\s*\{', seg)
         if rel:
@@ -148,7 +165,7 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
             after = src[abs_pos:]
             if SIGNING_NAME not in after[:400]:
                 line = (
-                    f'\n            signingConfig = signingConfigs.findByName("{SIGNING_NAME}")'
+                    f'\n            signingConfig = signingConfigs.getByName("{SIGNING_NAME}")'
                     if is_kts
                     else f'\n            signingConfig signingConfigs.{SIGNING_NAME}'
                 )

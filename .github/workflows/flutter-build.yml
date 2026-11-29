@@ -140,6 +140,28 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
+      - name: Assert signing is wired (fail fast)
+        run: |
+          # 【为什么要有这一步】
+          # 上一轮 APK 出来是 CN=Android Debug —— 签名没挂上，白等了 20 分钟。
+          # 现在在构建前就断言：release 块必须指向 workspace2Release，
+          # 且 key.properties / jks 都在，否则立刻失败，不浪费云构建时间。
+          G=$(ls android/app/build.gradle.kts android/app/build.gradle 2>/dev/null | head -1)
+          echo "gradle=$G"
+          echo '--- release 段 ---'
+          grep -n -A 8 'buildTypes' "$G" | head -20
+          if ! grep -q 'signingConfig.*workspace2Release' "$G"; then
+            echo "::error::release 没有挂 workspace2Release"
+            exit 1
+          fi
+          if grep -q 'signingConfigs.getByName("debug")\|signingConfigs.debug' "$G"; then
+            echo "::error::release 里还残留 debug 签名（会覆盖我们的）"
+            exit 1
+          fi
+          test -f android/key.properties || { echo "::error::key.properties 缺失"; exit 1; }
+          test -f android/app/workspace2-release.jks || { echo "::error::jks 缺失"; exit 1; }
+          echo "✅ 签名链路就绪"
+
       - name: Build APK (release)
         run: |
           flutter build apk --release \
@@ -152,6 +174,30 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk \
              "out/AgentPlatform-$(date +%Y%m%d)-arm64.apk" || true
           ls -la out/ || true
+
+      - name: Verify APK signature (must be 一代官方身份)
+        run: |
+          # 期望的证书 SHA-256（一代 WorkspaceNB666.jks / alias=workspacenb666）
+          EXPECT=986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
+          A=$(ls out/*.apk | head -1)
+          echo "APK=$A  size=$(stat -c%s "$A")"
+          cd "$(dirname "$A")" > /dev/null
+          unzip -o -q "$(basename "$A")" 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' -d /tmp/sigchk || true
+          F=$(ls /tmp/sigchk/META-INF/* 2>/dev/null | head -1)
+          if [ -z "$F" ]; then
+            echo "::error::APK 里没有任何 v1 签名块"
+            exit 1
+          fi
+          echo '=== 实际证书 ==='
+          keytool -printcert -file "$F" | grep -E 'Owner|SHA256'
+          ACT=$(keytool -printcert -file "$F" | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "expect=$EXPECT"
+          echo "actual=$ACT"
+          if [ "$ACT" != "$EXPECT" ]; then
+            echo "::error::签名指纹不匹配 —— 不是一代官方身份"
+            exit 1
+          fi
+          echo "✅ 签名 = 一代官方身份"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
