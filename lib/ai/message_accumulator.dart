@@ -123,7 +123,7 @@ class StreamMessageAccumulator {
       case ToolCallDelta(:final id, :final toolNameDelta, :final inputDelta):
         _kinds[id] = _PartKind.tool;
         final existing = _tools[id] ??
-            ToolPart(toolCallId: id, startedAt: DateTime.now());
+            ToolPart(toolCallId: id, toolName: '', startedAt: DateTime.now());
         _tools[id] = ToolPart(
           toolCallId: id,
           toolName: '${existing.toolName}$toolNameDelta',

@@ -14,6 +14,7 @@
 //   · 底栏显示 token 用量（有数据时）
 //   · 思考区在有 reasoning 时才出现，且流式中显示呼吸点
 import 'dart:convert' show Base64Codec;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
 
@@ -343,7 +344,7 @@ class _MessageRow extends StatelessWidget {
     );
   }
 
-  static List<int> _decodeBase64(String dataUrl) {
+  static Uint8List _decodeBase64(String dataUrl) {
     // data:image/png;base64,xxx → bytes
     var s = dataUrl;
     final idx = s.indexOf(';base64,');
@@ -351,7 +352,7 @@ class _MessageRow extends StatelessWidget {
     try {
       return const Base64Codec().decode(s);
     } catch (_) {
-      return const [];
+      return Uint8List(0);
     }
   }
 }
