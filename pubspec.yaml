@@ -1,5 +1,5 @@
-name: agent_platform
-description: AgentWorkspace 全平台客户端（Flutter）
+name: workspace2
+description: Workspace2 全平台客户端（Flutter：Android/iOS/桌面/Web）
 publish_to: 'none'
 version: 6.0.0+100
 

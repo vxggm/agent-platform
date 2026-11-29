@@ -45,7 +45,7 @@ class AgentPlatformApp extends StatelessWidget {
     AColors.sync(store.palette);
 
     return MaterialApp(
-      title: 'AgentWorkspace',
+      title: 'Workspace2',
       debugShowCheckedModeBanner: false,
       themeMode: store.isDark ? ThemeMode.dark : ThemeMode.light,
       theme: _buildTheme(store.palette, Brightness.light),

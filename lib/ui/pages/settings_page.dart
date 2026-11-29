@@ -250,7 +250,7 @@ class SettingsPage extends StatelessWidget {
               child: Column(
                 children: [
                   QSettingRow(
-                    title: '关于 AgentWorkspace',
+                    title: '关于 Workspace2',
                     subtitle: '版本 $version',
                     icon: Icons.info_outline,
                     showArrow: true,
