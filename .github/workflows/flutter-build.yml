@@ -30,9 +30,6 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: agent-platform
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +64,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: analyze-log
-          path: agent-platform/analyze.log
+          path: analyze.log
           retention-days: 7
 
   # ============================================================
@@ -77,9 +74,6 @@ jobs:
     needs: analyze
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: agent-platform
     steps:
       - uses: actions/checkout@v4
 
@@ -114,12 +108,44 @@ jobs:
           sed -i 's/android:label="[^"]*"/android:label="Workspace2"/' android/app/src/debug/AndroidManifest.xml 2>/dev/null || true
           sed -i 's/android:label="[^"]*"/android:label="Workspace2"/' android/app/src/profile/AndroidManifest.xml 2>/dev/null || true
 
-      - name: Verify identity
+      - name: Restore signing keystore (一代官方身份)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo '=== applicationId ==='
-          grep -n 'applicationId' android/app/build.gradle.kts || true
-          echo '=== label ==='
-          grep -n 'android:label' android/app/src/main/AndroidManifest.xml || true
+          # 用第一代的 WorkspaceNB666.jks（别名 workspacenb666）
+          # 证书 SHA-256: 986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
+          # ⚠ 这个身份只用于「工作区」系列（一代 com.agentpad.workspace / 二代 ...workspace2），
+          #   两代包名不同故可共存，信任链一致。
+          if [ -z "$KS_B64" ]; then
+            echo "::warning::没有 ANDROID_KEYSTORE_BASE64，将回退到 debug 签名"
+            exit 0
+          fi
+          mkdir -p android/app
+          echo "$KS_B64" | base64 -d > android/app/workspace2-release.jks
+          cat > android/key.properties <<EOF
+          storeFile=workspace2-release.jks
+          storePassword=$KS_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+          echo "=== key.properties ==="
+          # 只打印键名，不打印密码
+          sed 's/=.*/=<hidden>/' android/key.properties
+          echo "=== keystore 大小 ==="
+          stat -c%s android/app/workspace2-release.jks
+
+      - name: Inject signingConfig into build.gradle.kts
+        run: |
+          # 用外部脚本文件注入，避免 heredoc 在 YAML 里缩进错乱
+          python3 tools/inject_signing.py android/app/build.gradle.kts
+
+      - name: Verify signing identity
+        run: |
+          echo '=== build.gradle.kts 关键行 ==='
+          grep -nE 'workspace2Release|storeFile|applicationId' android/app/build.gradle.kts || true
 
       - name: Pub get
         run: flutter pub get
@@ -141,7 +167,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: agent-platform/out/*.apk
+          path: out/*.apk
           retention-days: 14
           if-no-files-found: warn
 
@@ -152,9 +178,6 @@ jobs:
     needs: analyze
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: agent-platform
     steps:
       - uses: actions/checkout@v4
 
@@ -195,7 +218,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-bundle
-          path: agent-platform/out/*.tar.gz
+          path: out/*.tar.gz
           retention-days: 14
           if-no-files-found: warn
 
@@ -206,9 +229,6 @@ jobs:
     needs: analyze
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: agent-platform
     steps:
       - uses: actions/checkout@v4
 
@@ -241,6 +261,129 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: web-bundle
-          path: agent-platform/out/*.tar.gz
+          path: out/*.tar.gz
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ============================================================
+  # Windows 桌面
+  # ============================================================
+  build-windows:
+    needs: analyze
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Generate platform scaffolding
+        run: flutter create --platforms=windows --org com.agentpad --project-name workspace2 --overwrite .
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build Windows
+        run: flutter build windows --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath out/Workspace2-windows-x64.zip
+          Get-ChildItem out
+
+      - name: Upload Windows bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundle
+          path: out/*.zip
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ============================================================
+  # macOS 桌面
+  # ============================================================
+  build-macos:
+    needs: analyze
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Generate platform scaffolding
+        run: flutter create --platforms=macos --org com.agentpad --project-name workspace2 --overwrite .
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build macOS
+        run: flutter build macos --release
+
+      - name: Package
+        run: |
+          mkdir -p out
+          cd build/macos/Build/Products/Release
+          zip -r -y ../../../../../out/Workspace2-macos.zip *.app
+          cd ../../../../../
+          ls -la out/
+
+      - name: Upload macOS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-bundle
+          path: out/*.zip
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ============================================================
+  # iOS（无签名 .app 包，需自己签名后才能装机）
+  # ============================================================
+  build-ios:
+    needs: analyze
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Generate platform scaffolding
+        run: flutter create --platforms=ios --org com.agentpad --project-name workspace2 --overwrite .
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build iOS (no codesign)
+        run: |
+          flutter build ios --release --no-codesign
+
+      - name: Package .app
+        run: |
+          mkdir -p out
+          cd build/ios/iphoneos
+          zip -r -y ../../../out/Workspace2-ios-unsigned.zip Runner.app
+          cd ../../..
+          ls -la out/
+
+      - name: Upload iOS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          path: out/*.zip
           retention-days: 14
           if-no-files-found: warn
