@@ -204,6 +204,13 @@ class _RootHostState extends State<_RootHost> {
     _shellKey.currentState?.push(r);
   }
 
+  /// 回到对话页并把中间栈清干净。
+  ///
+  /// 【为什么要 resetTo 而不是 push】
+  /// 从首页/个人页反复点「新对话」时，push 会让栈越堆越深，
+  /// 之后返回要按好几次才回到根。resetTo 直接回根，语义正确。
+  void _goChat() => _shellKey.currentState?.resetTo(AppRoute.chat);
+
   // 演示会话列表
   static const _sessions = <SessionItem>[
     SessionItem(
@@ -243,8 +250,10 @@ class _RootHostState extends State<_RootHost> {
               initialModel: _config?.model ?? '',
               onSaved: (cfg) {
                 _applyConfig(cfg);
-                // 保存后回到对话
-                Navigator.of(context).maybePop();
+                // 【为什么不能 Navigator.maybePop()】
+                // AiConfigPage 是 AppShell 的「内嵌页」，不在 Navigator 路由栈里，
+                // maybePop 要么无效要么把整个 App 弹掉。必须走 AppShell 自己的栈。
+                _goChat();
               },
             );
 
@@ -265,7 +274,10 @@ class _RootHostState extends State<_RootHost> {
               onNewChat: () => _chat?.clear(),
             );
 
-          // ---------------- 首页 ----------------
+          // ---------------- 首页（可选入口，不再是默认页） ----------------
+          // 【为什么回调全部要接上】
+          // 之前这里 5 个回调全是 `() {}`，主人点首页卡片毫无反应，
+          // 观感上就是「啥也点不了」。现在每一个都落到真实动作。
           case AppRoute.home:
             return HomePage(
               userName: '演示用户',
@@ -277,7 +289,20 @@ class _RootHostState extends State<_RootHost> {
                 timeLabel: '刚刚',
               ),
               recentSessions: const [],
-              onNewChat: () {},
+              // 点「继续上次」→ 直接进对话
+              onContinueLast: (_) => _goChat(),
+              // 点最近会话 → 也是进对话（会话切换后续接持久化）
+              onOpenSession: (_) => _goChat(),
+              // 新建对话：清空当前会话后进对话
+              onNewChat: () {
+                _chat?.clear();
+                _goChat();
+              },
+              onOpenTerminal: () => _pushRoute(AppRoute.terminal),
+              onOpenReverse: () => _pushRoute(AppRoute.files),
+              onOpenDeploy: () => _pushRoute(AppRoute.settings),
+              onOpenProfile: () => _pushRoute(AppRoute.profile),
+              onOpenAllSessions: openSidebar,
             );
 
           // ---------------- 其它页 ----------------

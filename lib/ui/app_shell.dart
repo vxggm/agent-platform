@@ -73,13 +73,26 @@ class AppShell extends StatefulWidget {
 
 /// 公开的 State（供父层通过 GlobalKey 触发跳转）。
 class AppShellState extends State<AppShell> {
-  final _navStack = <AppRoute>[AppRoute.home];
+  /// 【默认页 = 对话】
+  /// 新版没有「首页」这个概念：打开就是一条空白新对话，跟一代的行为一致。
+  /// 首页那套卡片是给 web/桌面用的可选入口，不进默认栈。
+  final _navStack = <AppRoute>[AppRoute.chat];
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   AppRoute get _current => _navStack.last;
 
   /// 公开：跳转到指定页面。
   void push(AppRoute r) => _push(r);
+
+  /// 公开：回到根页面（对话），清空中间栈。
+  /// 侧栏点「新对话」时用这个，避免栈越堆越深。
+  void resetTo(AppRoute r) {
+    setState(() {
+      _navStack
+        ..clear()
+        ..add(r);
+    });
+  }
 
   /// 公开：返回上一页。
   void pop() => _back();
@@ -151,12 +164,16 @@ class AppShellState extends State<AppShell> {
       userName: widget.userName,
       onOpen: (s) {
         widget.onOpenSession?.call(s);
-        _push(AppRoute.chat);
+        // 同理：当前已经在 chat 页时 push 无效，直接 resetTo 保证一定能看到对话
+        resetTo(AppRoute.chat);
       },
       onClose: persistent ? null : () => Navigator.of(context).maybePop(),
       onNewChat: () {
         widget.onNewChat?.call();
-        _push(AppRoute.chat);
+        // 【为什么用 resetTo 而不是 push】
+        // push 会先把 chat 压到栈顶，但栈里可能已经有 chat（默认页就是 chat），
+        // _push 里 `if (_current == r) return;` 会直接返回，看起来「没反应」。
+        resetTo(AppRoute.chat);
       },
       onOpenProfile: () => _push(AppRoute.profile),
       onOpenFiles: () => _push(AppRoute.files),
