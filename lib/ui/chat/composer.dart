@@ -287,14 +287,14 @@ class _AgentComposerState extends State<AgentComposer> {
               ),
             ),
           ),
-          // 只有聚焦且非小窗才显示全屏按钮
-          if (_focused && !widget.floatingMode)
-            _ActionIconButton(
-              onTap: () => setState(() => _fullScreen = true),
-              icon: Icons.fullscreen,
-              tooltip: '全屏编辑',
-            ),
-        ],
+        ),
+        // 只有聚焦且非小窗才显示全屏按钮
+        if (_focused && !widget.floatingMode)
+          _ActionIconButton(
+            onTap: () => setState(() => _fullScreen = true),
+            icon: Icons.fullscreen,
+            tooltip: '全屏编辑',
+          ),
       ],
     );
   }

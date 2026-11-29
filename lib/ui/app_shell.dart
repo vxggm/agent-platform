@@ -17,10 +17,10 @@
 //   理由：全项目只有 8 个页面，引 go_router 属于过度设计。
 import 'package:flutter/material.dart';
 
-import '../../theme/theme_store.dart';
-import '../chat/responsive_shell.dart';
-import '../chat/sidebar.dart';
-import '../chat/top_bar.dart';
+import '../theme/theme_store.dart';
+import 'chat/responsive_shell.dart';
+import 'chat/sidebar.dart';
+import 'chat/top_bar.dart';
 import 'files_page.dart';
 import 'forum_page.dart';
 import 'home_page.dart';

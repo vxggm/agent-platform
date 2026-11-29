@@ -8,7 +8,7 @@
 //     · Google 的 functionCall 可能分片
 //   所以每条响应流必须 new 一个独立实例，绝不能复用。
 //   接口注释里 Kotlin 原文写的就是「每条响应流必须创建独立实例」。
-import '../models.dart';
+import 'models.dart';
 
 /// 一个原始 SSE 事件。对应 Kotlin SseEvent。
 class SseEvent {

@@ -19,7 +19,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../theme/theme_store.dart';
+import '../../theme/theme_store.dart';
 
 // ============================================================
 // 圆角 / 间距 / 时长常量
