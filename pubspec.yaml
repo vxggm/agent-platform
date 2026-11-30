@@ -37,13 +37,17 @@ dependencies:
   # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
   # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
   # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
-  # ⚠ 版本必须锁死 0.7.2，不能用 ^：
-  #   0.7.3/0.7.4 引入了对 Flutter 内部 API
-  #   `RenderObjectWithLayoutCallbackMixin` 的依赖，而该 mixin 在
-  #   Flutter 3.27（我们 CI 的版本）里已被移除，编译直接报
-  #   "Type 'RenderObjectWithLayoutCallbackMixin' not found"，
-  #   六个平台全挂。0.7.2 是最后一个不依赖它的版本。
-  flutter_math_fork: 0.7.2
+  # ⚠ 不能直接从 pub.dev 装，必须用本地打过补丁的副本：
+  #   0.7.4 / 0.7.3 → 依赖 Flutter 内部 API `RenderObjectWithLayoutCallbackMixin`，
+  #     该 mixin 在 Flutter 3.27 已删除 → "Type ... not found"。
+  #   0.7.2 → 内部用 `hashValues(...)`，该函数在 Flutter 3.27 已删除
+  #     → "The method 'hashValues' isn't defined for the class 'FontOptions'"。
+  #   两条路都被堵死，所以把 0.7.2 的源码拷进 third_party/ 并打了补丁：
+  #     options.dart 里 hashValues(a,b,c) → Object.hash(a,b,c)（两处，行为等价）
+  #   以后升级 Flutter 若再报此类错误，就在 third_party 里继续打补丁，
+  #   不要改回 pub.dev 的版本号。
+  flutter_math_fork:
+    path: third_party/flutter_math_fork
 
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。
