@@ -13,6 +13,7 @@
 //   · 出错时在助手气泡下方显示红字 +「重试」按钮
 //   · 底栏显示 token 用量（有数据时）
 //   · 思考区在有 reasoning 时才出现，且流式中显示呼吸点
+import 'dart:async';
 import 'dart:convert' show Base64Codec;
 import 'dart:typed_data' show Uint8List;
 
@@ -70,39 +71,82 @@ class _LiveChatPageState extends State<LiveChatPage> {
   final _scroll = ScrollController();
   int _lastCount = 0;
 
+  /// 是否吸附在底部（= 自动跟随最新内容）。
+  ///
+  /// 【这是「避让用户上滑」的核心状态】
+  ///   主人反馈「原版的避让用户上滑操作都没有」。
+  ///   旧实现是 _onChanged() 无条件 _scrollToBottom()，流式时每 16ms
+  ///   一次 jumpTo(maxScrollExtent) —— 用户手指往上滑，下一帧就被强行
+  ///   拽回底部，等于根本滑不动。
+  ///
+  ///   正确行为（与原版 / 所有聊天 App 一致）：
+  ///     · 默认 stick = true，新内容来了自动跟到底
+  ///     · 用户上滑使视图离开底部 → stick = false，暂停自动跟随
+  ///     · 用户自己滑回底部（或点「回到底部」/ 发出新消息）→ stick 恢复
+  bool _stickBottom = true;
+
+  /// 距底部多少像素内算「在底部」。留 32px 容差，
+  /// 避免最后一行高度取整误差导致一直判定为「不在底部」。
+  static const double _stickSlop = 32;
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onChanged);
+    _scroll.addListener(_onScroll);
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onChanged);
+    _scroll.removeListener(_onScroll);
     _inputCtrl.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
+  /// 监听滚动位置变化，维护 [_stickBottom]。
+  ///
+  /// ⚠ 这里会被我们自己的 jumpTo 触发，但那正好是期望行为：
+  ///   jumpTo 到 max 后 pixels == maxScrollExtent → 判定在底部 → stick 保持 true。
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final p = _scroll.position;
+    final atBottom = p.pixels >= p.maxScrollExtent - _stickSlop;
+    if (atBottom != _stickBottom) {
+      setState(() => _stickBottom = atBottom);
+    }
+  }
+
   void _onChanged() {
     if (!mounted) return;
     setState(() {});
-    // 消息变多或流式增长时滚到底
+    // 消息条数变化 = 用户发了新消息或来了新的一轮 → 无条件回到最新
     final count = widget.controller.messages.length;
     if (count != _lastCount) {
       _lastCount = count;
-      _scrollToBottom();
-    } else if (widget.controller.isBusy) {
+      _stickBottom = true;
+      _scrollToBottom(force: true);
+    } else if (widget.controller.isBusy && _stickBottom) {
+      // 流式增长：只有用户还在底部时才跟随
       _scrollToBottom();
     }
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
+      if (!mounted || !_scroll.hasClients) return;
+      if (!force && !_stickBottom) return;
       // 流式时频繁滚动，用 jumpTo 更省
       _scroll.jumpTo(_scroll.position.maxScrollExtent);
     });
+  }
+
+  /// 用户点「回到底部」：恢复吸附并滚到底。
+  void _jumpToBottom() {
+    _stickBottom = true;
+    setState(() {});
+    _scrollToBottom(force: true);
   }
 
   Future<void> _send() async {
@@ -175,6 +219,16 @@ class _LiveChatPageState extends State<LiveChatPage> {
               ),
             ],
           ),
+          // 「回到底部」浮动按钮。
+          // 【为什么需要】
+          //   上滑之后我们暂停了自动跟随，用户可能离底部很远；
+          //   这是恢复吸附的唯一入口之一（另一个是手动滑回底部）。
+          if (!_stickBottom && messages.isNotEmpty)
+            Positioned(
+              right: 16,
+              bottom: 96,
+              child: _BackToBottom(onTap: _jumpToBottom),
+            ),
         ],
       ),
     );
@@ -436,7 +490,37 @@ class _ModelHeader extends StatelessWidget {
   }
 }
 
-/// 思考区：默认折叠，点开看全文。
+/// 思考区（小气泡 + 内部滚动 + 可展开）。
+///
+/// 【完全对照一代 Kotlin 原版的真值，不靠猜】
+///   原版真源码在两处：
+///   · ui/ChainOfThought.kt      —— 外层 Card(16dp 圆角) + 顶部可点控制条
+///   · ui/ChatSteps.kt:102-272   —— ReasoningStep 的三态机与内部滚动
+///
+///   三态（ChatSteps.kt:57 ReasoningCardState）：
+///     Collapsed —— 只剩顶栏一行（小气泡）
+///     Preview   —— 流式中：heightIn(max = 100.dp) + verticalScroll + 上下渐隐
+///     Expanded  —— 用户点开：完整摊平，不再限高
+///
+///   ChatSteps.kt:229-232 原文（预览态）：
+///       .heightIn(max = 100.dp)
+///       .verticalScroll(scrollState)
+///   ChatSteps.kt:151-162 原文（跟随滚动，key 是**正文文本 + streaming 两个**）：
+///       LaunchedEffect(part.text, streaming) {
+///           if (streaming) { …; scrollState.animateScrollTo(scrollState.maxValue) }
+///           else if (state == Preview) { state = Collapsed }
+///       }
+///   ⚠ key 里必须带正文文本：只写 streaming 的话它在整个思考期间恒为 true、
+///     从不变化，effect 只跑一次，气泡就卡住不跟内容走了（原版注释专门记了这个回归）。
+///
+///   ChatSteps.kt:164-200 原文（时长）：
+///     标题恒为「深度思考 X 秒」，流式中显示实时秒数，每 50ms 重算。
+///     但 durationMs 的读取被关在 label lambda 里 —— 否则每 50ms 一变就
+///     整个组件重组，等于把下面的 Markdown 子树 3600 次全量重解析。
+///     这里等价做法：时长单独放 ValueNotifier，只有那一个 Text 订阅重建。
+///
+///   ChatSteps.kt:211-233 原文（渐隐）：preview 态套一层 verticalGradient 的
+///     DstIn 遮罩，上下各 64px 渐隐，让「还有内容在下面」看得出来。
 class _ReasoningBlock extends StatefulWidget {
   const _ReasoningBlock({required this.text, required this.streaming});
 
@@ -447,84 +531,321 @@ class _ReasoningBlock extends StatefulWidget {
   State<_ReasoningBlock> createState() => _ReasoningBlockState();
 }
 
+/// 思考气泡的三种形态（对应原版 ReasoningCardState）。
+enum _ReasonState {
+  /// 收起：只有顶栏，就是那个「小气泡」。
+  collapsed,
+
+  /// 预览：流式中，限高 100dp、内部可滚、上下渐隐、自动跟到底。
+  preview,
+
+  /// 展开：用户手动点开，完整显示。
+  expanded,
+}
+
 class _ReasoningBlockState extends State<_ReasoningBlock> {
-  bool _expanded = false;
+  /// 当前形态。
+  ///
+  /// 【为什么初始给 preview 而不是 collapsed】
+  ///   主人反馈「思考过程明明是默认展开」—— 原版流式期间就是 preview：
+  ///   高度撑到 100dp 把过程摊给用户看，同时正文继续滚。
+  ///   真正「收起」发生在思考结束那一刻（下面的 didUpdateWidget）。
+  late _ReasonState _state =
+      widget.streaming ? _ReasonState.preview : _ReasonState.collapsed;
+
+  /// 用户是否手动干预过。
+  ///   干预过就不再自动改形态，否则会出现「我刚点开它自己又收回去」。
+  bool _userTouched = false;
+
+  /// 预览区的滚动控制器（对应原版 rememberScrollState）。
+  final _inner = ScrollController();
+
+  /// 思考开始/结束时刻（对应原版 createdAt → finishedAt）。
+  late DateTime _startAt = DateTime.now();
+  DateTime? _endAt;
+
+  /// 时长（毫秒），单独用 ValueNotifier 承载。
+  ///   见类注释：这样 50ms 一次的重算只重建那一个 Text，
+  ///   不会连带把下面的 Markdown 子树全量重解析。
+  final _elapsedMs = ValueNotifier<int>(0);
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.streaming) _startTicker();
+  }
+
+  void _startTicker() {
+    _endAt = null;
+    _elapsedMs.value = 0;
+    _ticker?.cancel();
+    // 原版 50ms；这里 100ms 足够肉眼连续，且少一半重建。
+    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!mounted) return;
+      _elapsedMs.value = DateTime.now().difference(_startAt).inMilliseconds;
+    });
+  }
+
+  void _stopTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    _endAt ??= DateTime.now();
+    final ms = _endAt!.difference(_startAt).inMilliseconds;
+    _elapsedMs.value = ms < 0 ? 0 : ms;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReasoningBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    // ① 思考结束 → 自动收起（原版 ChatSteps.kt:159-161）
+    if (oldWidget.streaming && !widget.streaming) {
+      _stopTicker();
+      if (!_userTouched && _state == _ReasonState.preview) {
+        setState(() => _state = _ReasonState.collapsed);
+      }
+      return;
+    }
+
+    // ② 新一轮思考开始 → 重置回 preview（用户干预标记也重置）
+    if (!oldWidget.streaming && widget.streaming) {
+      _startAt = DateTime.now();
+      _userTouched = false;
+      _startTicker();
+      setState(() => _state = _ReasonState.preview);
+      _followLatest();
+      return;
+    }
+
+    // ③ 正文变长 → 跟着滚到底
+    //    原版 LaunchedEffect 的 key 是 (part.text, streaming)，
+    //    文本一变 effect 就重启并 animateScrollTo(maxValue)。
+    if (widget.streaming && widget.text != oldWidget.text) {
+      if (!_userTouched && _state != _ReasonState.expanded) {
+        if (_state != _ReasonState.preview) {
+          setState(() => _state = _ReasonState.preview);
+        }
+      }
+      _followLatest();
+    }
+  }
+
+  /// 把预览区滚到最底（下一帧执行，避免布局还没完成）。
+  void _followLatest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_inner.hasClients) return;
+      _inner.jumpTo(_inner.position.maxScrollExtent);
+    });
+  }
+
+  /// 顶栏点击：展开 / 收起。
+  ///
+  /// 对应原版 ChainOfThoughtStepContent 的 onExpandedChange：
+  ///   collapsed → expanded（流式中也直接给 expanded，不再限高）
+  ///   其它      → collapsed
+  void _toggle() {
+    setState(() {
+      _userTouched = true;
+      if (_state == _ReasonState.collapsed) {
+        _state = _ReasonState.expanded;
+      } else {
+        _state = _ReasonState.collapsed;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _elapsedMs.dispose();
+    _inner.dispose();
+    super.dispose();
+  }
+
+  String _fmt(int ms) {
+    final s = (ms / 1000);
+    return s < 10 ? s.toStringAsFixed(1) : s.round().toString();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final expandedOrPreview = _state != _ReasonState.collapsed;
+    final preview = _state == _ReasonState.preview;
+
+    // 【小气泡】
+    //   收起态只用内容宽度（Row 是 min），看上去就是一颗小胶囊；
+    //   展开/预览态才铺满，否则长文本会被挤成一条竖排细线。
+    final bubble = Container(
       decoration: BoxDecoration(
+        // 原版 Card containerColor = surfaceContainerHigh；这里用我们的 surfaceAlt。
         color: AColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          // ---------------- 顶栏（可点） ----------------
           InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(12),
+            onTap: _toggle,
+            borderRadius: BorderRadius.circular(16),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: QSpace.md,
-                vertical: QSpace.sm,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
+                mainAxisSize:
+                    expandedOrPreview ? MainAxisSize.max : MainAxisSize.min,
                 children: [
-                  if (widget.streaming)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ReasoningBreathingDot(
-                        size: 6,
-                        color: AColors.violet,
-                      ),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Icon(
-                        Icons.lightbulb_outline,
-                        size: 13,
-                        color: AColors.violet,
-                      ),
-                    ),
-                  Text(
-                    widget.streaming ? '思考中…' : '思考过程',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: AColors.violet,
-                    ),
+                  // 左侧图标区（原版 24dp 区 + 16dp 图标）
+                  SizedBox(
+                    width: 18,
+                    child: widget.streaming
+                        ? const ReasoningBreathingDot(
+                            size: 6,
+                            color: AColors.violet,
+                          )
+                        : const Icon(
+                            Icons.lightbulb_outline,
+                            size: 15,
+                            color: AColors.violet,
+                          ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 6),
+                  // 标题：流式中「思考中 3.2 秒」，结束后「深度思考 12 秒」
+                  // ⚠ 时长走 ValueListenableBuilder，只有这一个 Text 重建。
+                  ValueListenableBuilder<int>(
+                    valueListenable: _elapsedMs,
+                    builder: (_, ms, __) {
+                      final label = widget.streaming
+                          ? '思考中 ${_fmt(ms)} 秒'
+                          : '深度思考 ${_fmt(ms)} 秒';
+                      return Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          height: 1.2,
+                          fontWeight: FontWeight.w500,
+                          color: AColors.violet,
+                        ),
+                      );
+                    },
+                  ),
+                  if (expandedOrPreview)
+                    const Spacer()
+                  else
+                    const SizedBox(width: 4),
+                  // 右侧箭头（原版 ExpandLess / ExpandMore，16dp）
                   Icon(
-                    _expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 15,
+                    expandedOrPreview ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
                     color: AColors.muted,
                   ),
                 ],
               ),
             ),
           ),
-          if (_expanded)
+
+          // ---------------- 内容 ----------------
+          if (expandedOrPreview)
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                QSpace.md,
-                0,
-                QSpace.md,
-                QSpace.md,
-              ),
-              child: Text(
-                widget.text,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.55,
-                  color: AColors.muted,
-                ),
-              ),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: preview
+                  // Preview：限高 100dp（原版 ChatSteps.kt:230）+ 内部滚动
+                  //          + 上下 64px 渐隐（原版 :214-228）
+                  ? ShaderMask(
+                      blendMode: BlendMode.dstIn,
+                      shaderCallback: (rect) {
+                        const fade = 64.0;
+                        final h = rect.height <= 0 ? 1.0 : rect.height;
+                        return LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: const [
+                            Color(0x00000000),
+                            Color(0xFF000000),
+                            Color(0xFF000000),
+                            Color(0x00000000),
+                          ],
+                          stops: [
+                            0.0,
+                            (fade / h).clamp(0.0, 1.0),
+                            (1.0 - fade / h).clamp(0.0, 1.0),
+                            1.0,
+                          ],
+                        ).createShader(rect);
+                      },
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 100),
+                        child: SingleChildScrollView(
+                          controller: _inner,
+                          physics: const ClampingScrollPhysics(),
+                          child: _body(selectable: false),
+                        ),
+                      ),
+                    )
+                  // Expanded：完整摊平，随外层列表一起滚
+                  : _body(selectable: true),
             ),
         ],
+      ),
+    );
+
+    // 收起态（小气泡）靠 Align 让它贴左而不是拉满整行。
+    return Align(alignment: Alignment.centerLeft, child: bubble);
+  }
+
+  /// 正文。思考内容也是 markdown（原版走 AgentMarkdownBlock），
+  /// 这里复用同一个 MarkdownBody，字体略小、颜色偏 muted。
+  Widget _body({required bool selectable}) {
+    return DefaultTextStyle.merge(
+      style: const TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
+      child: MarkdownBody(data: widget.text.trim(), selectable: selectable),
+    );
+  }
+}
+
+/// 「回到底部」悬浮按钮。
+///
+/// 【为什么自绘而不是 FloatingActionButton】
+///   FAB 有 56dp 最小尺寸 + 一圈阴影 + 强调色，在这个界面里太抢眼
+///   （原版这里是一个很轻的小圆钮）。这里做 34dp 圆钮，
+///   底色 surfaceAlt、1dp 描边、图标 muted，和主题风格一致。
+class _BackToBottom extends StatelessWidget {
+  const _BackToBottom({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: AColors.surfaceAlt,
+            shape: BoxShape.circle,
+            border: Border.all(color: AColors.lineSoft, width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 20,
+            color: AColors.muted,
+          ),
+        ),
       ),
     );
   }

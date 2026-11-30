@@ -14,6 +14,7 @@ import 'package:provider/provider.dart';
 import 'ai/ai_client.dart';
 import 'data/app_log.dart';
 import 'data/config_store.dart';
+import 'data/session_store.dart';
 import 'theme/palette.dart';
 import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
@@ -199,6 +200,15 @@ class _RootHostState extends State<_RootHost> {
   /// 对话控制器。配置变更时重建。
   ChatController? _chat;
 
+  /// 会话索引（侧栏列表直接读它）。
+  ///
+  /// 【为什么不再是 static const 演示数据】
+  ///   之前这里写死两条假会话（「新对话 / 首页重构」），
+  ///   onOpenSession 是空实现 —— 主人反馈的「对话数据无法持久化」
+  ///   在 UI 上的表现就是这个：侧栏永远是假的、点不动。
+  ///   现在从 SessionStore 读真实索引。
+  List<SessionMeta> _sessions = const [];
+
   /// 键：让 AppShell 能响应「跳转到某页」。
   final _shellKey = GlobalKey<AppShellState>();
 
@@ -208,22 +218,91 @@ class _RootHostState extends State<_RootHost> {
     _boot();
   }
 
-  /// 启动时把上次的配置读回来。
+  /// 启动时把上次的配置读回来，并恢复最近一次会话。
+  ///
+  /// 【为什么必须恢复会话】
+  ///   主人反馈「你甚至对话数据都无法持久化」。
+  ///   现在的时序是：读配置 → 读会话索引 → 取最近一条 → 建 controller
+  ///   → await restore() 把消息读回来。这样杀进程重开，对话还在。
   Future<void> _boot() async {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
+
+    // 会话索引（可能为空：第一次启动 / 用户删光了）
+    List<SessionMeta> sessions = const [];
+    try {
+      sessions = await SessionStore.list();
+    } catch (_) {
+      sessions = const [];
+    }
+
     if (!mounted) return;
+
+    final effective = cfg ?? (skipped ? _emptyConfig : null);
+    final latest = sessions.isNotEmpty ? sessions.first : null;
+
     setState(() {
       _config = cfg;
       _skipped = skipped;
-      if (cfg != null) {
-        _chat = ChatController(config: cfg);
-      } else if (skipped) {
-        // 之前点过跳过：也给一个空配置的 controller，界面直接可用
-        _chat = ChatController(config: _emptyConfig);
+      _sessions = sessions;
+      if (effective != null) {
+        _chat = ChatController(
+          config: effective,
+          sessionId: latest?.id,
+          title: latest?.title,
+        );
       }
       _booting = false;
     });
+
+    // 消息体在 setState 之后再读，避免首帧等 IO。
+    if (_chat != null && latest != null) {
+      await _chat!.restore();
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 刷新侧栏用的会话索引。
+  Future<void> _reloadSessions() async {
+    final next = await SessionStore.list();
+    if (!mounted) return;
+    setState(() => _sessions = next);
+  }
+
+  /// 切到某个会话：先 flush 当前会话，再建新 controller 并恢复。
+  Future<void> _openSession(String id, String title) async {
+    if (_chat?.sessionId == id) {
+      _goChat();
+      return;
+    }
+    await _chat?.flush();
+    final cfg = _config ?? _emptyConfig;
+    final next = ChatController(config: cfg, sessionId: id, title: title);
+    setState(() => _chat = next);
+    await next.restore();
+    if (!mounted) return;
+    setState(() {});
+    _goChat();
+    _reloadSessions();
+  }
+
+  /// 新建会话：当前会话先落盘，再开一个全新 id 的。
+  Future<void> _newSession() async {
+    await _chat?.flush();
+    final cfg = _config ?? _emptyConfig;
+    setState(() => _chat = ChatController(config: cfg));
+    _goChat();
+    _reloadSessions();
+  }
+
+  /// 删除一个会话。
+  Future<void> _deleteSession(String id) async {
+    await SessionStore.removeMeta(id);
+    if (_chat?.sessionId == id) {
+      await _newSession();
+    } else {
+      await _reloadSessions();
+    }
   }
 
   @override
@@ -233,11 +312,27 @@ class _RootHostState extends State<_RootHost> {
   }
 
   void _applyConfig(ProviderConfig cfg) {
+    // 换渠道/换模型不能把当前会话丢掉：
+    // 原实现是直接 new 一个 controller，消息全清空 —— 用户改个 key
+    // 就丢了整段对话，这也是「无法持久化」的一种表现。
+    final keepId = _chat?.sessionId;
+    final keepTitle = _chat?.sessionTitle;
+    final keepMsgs = _chat == null
+        ? const <ChatMessage>[]
+        : List<ChatMessage>.from(_chat!.messages);
     setState(() {
       _config = cfg;
       _skipped = false;
       _chat?.dispose();
-      _chat = ChatController(config: cfg);
+      final next = ChatController(
+        config: cfg,
+        sessionId: keepId,
+        title: keepTitle,
+      );
+      for (final m in keepMsgs) {
+        next.adoptMessage(m);
+      }
+      _chat = next;
     });
   }
 
@@ -334,21 +429,16 @@ class _RootHostState extends State<_RootHost> {
   /// 之后返回要按好几次才回到根。resetTo 直接回根，语义正确。
   void _goChat() => _shellKey.currentState?.resetTo(AppRoute.chat);
 
-  // 演示会话列表
-  static const _sessions = <SessionItem>[
-    SessionItem(
-      id: 'cur',
-      title: '新对话',
-      subtitle: 'Agent · 刚刚',
-      mode: SessionMode.chat,
-    ),
-    SessionItem(
-      id: 's2',
-      title: '首页重构',
-      subtitle: '昨天',
-      mode: SessionMode.chat,
-    ),
-  ];
+  /// 相对时间标签（侧栏 / 首页卡片用）。
+  static String _fmtTime(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inSeconds < 60) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    if (d.inDays == 1) return '昨天';
+    if (d.inDays < 7) return '${d.inDays} 天前';
+    return '${t.month}-${t.day}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -371,10 +461,21 @@ class _RootHostState extends State<_RootHost> {
       key: _shellKey,
       loggedIn: true,
       userName: '演示用户',
-      sessions: _sessions,
-      currentSessionId: 'cur',
-      onOpenSession: (_) {},
-      onNewChat: () => _chat?.clear(),
+      // 会话列表映射成侧栏条目（只取 id/标题/时间）。
+      sessions: _sessions
+          .map((m) => SessionItem(
+                id: m.id,
+                title: m.title.isEmpty ? '新对话' : m.title,
+                subtitle: m.preview.isEmpty
+                    ? _fmtTime(m.updatedAt)
+                    : '${_fmtTime(m.updatedAt)} · ${m.preview}',
+                mode: SessionMode.chat,
+              ))
+          .toList(),
+      currentSessionId: _chat?.sessionId ?? '',
+      onOpenSession: (s) => _openSession(s.id, s.title),
+      onDeleteSession: _deleteSession,
+      onNewChat: _newSession,
       builder: (context, route, openSidebar) {
         switch (route) {
           // ---------------- AI 配置 ----------------
@@ -421,7 +522,7 @@ class _RootHostState extends State<_RootHost> {
               onOpenMenu: openSidebar,
               onPickModel: () => _pushRoute(AppRoute.aiConfig),
               onPickReasoning: () {},
-              onNewChat: () => _chat?.clear(),
+              onNewChat: _newSession,
             );
 
           // ---------------- 首页（可选入口，不再是默认页） ----------------
@@ -432,21 +533,36 @@ class _RootHostState extends State<_RootHost> {
             return HomePage(
               userName: '演示用户',
               loggedIn: true,
-              lastSession: const HomeSessionCard(
-                id: 'cur',
-                title: '新对话',
-                lastMessage: '配置 AI 渠道后即可开始',
-                timeLabel: '刚刚',
-              ),
+              lastSession: _sessions.isEmpty
+                  ? const HomeSessionCard(
+                      id: '',
+                      title: '新对话',
+                      lastMessage: '发一条消息，就会自动保存',
+                      timeLabel: '刚刚',
+                    )
+                  : HomeSessionCard(
+                      id: _sessions.first.id,
+                      title: _sessions.first.title,
+                      lastMessage: _sessions.first.preview.isEmpty
+                          ? '（无正文）'
+                          : _sessions.first.preview,
+                      timeLabel: _fmtTime(_sessions.first.updatedAt),
+                    ),
               recentSessions: const [],
               // 点「继续上次」→ 直接进对话
               onContinueLast: (_) => _goChat(),
               // 点最近会话 → 也是进对话（会话切换后续接持久化）
-              onOpenSession: (_) => _goChat(),
+              onOpenSession: (id) {
+                final m = _sessions.where((e) => e.id == id);
+                if (m.isNotEmpty) {
+                  _openSession(m.first.id, m.first.title);
+                } else {
+                  _goChat();
+                }
+              },
               // 新建对话：清空当前会话后进对话
               onNewChat: () {
-                _chat?.clear();
-                _goChat();
+                _newSession();
               },
               onOpenTerminal: () => _pushRoute(AppRoute.terminal),
               onOpenReverse: () => _pushRoute(AppRoute.files),

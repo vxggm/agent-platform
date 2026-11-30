@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 import '../../ai/ai_client.dart';
 import '../../ai/message_accumulator.dart';
 import '../../ai/models.dart';
+import '../../data/session_store.dart';
 
 /// 对话状态。
 enum ChatPhase { idle, streaming, error }
@@ -60,7 +61,27 @@ class ChatController extends ChangeNotifier {
   ChatController({
     required this.config,
     AiClient? client,
-  }) : _client = client ?? AiClient();
+    String? sessionId,
+    String? title,
+  })  : _client = client ?? AiClient(),
+        sessionId = sessionId ??
+            's${DateTime.now().microsecondsSinceEpoch}',
+        sessionTitle = title ?? '新对话';
+
+  /// 本会话的稳定 id（持久化文件名用它）。
+  ///
+  /// 【为什么 id 在构造时就要定】
+  ///   之前完全没有会话概念，导致对话无法落盘 —— 主人反馈的
+  ///   「你甚至对话数据都无法持久化」就是这个。现在每个 controller
+  ///   天生带一个 id，写盘时直接用。
+  final String sessionId;
+
+  /// 会话标题（自动从首条用户消息生成，可在侧栏改）。
+  String sessionTitle;
+
+  /// 会话最后更新时间（索引排序用）。
+  DateTime _updatedAt = DateTime.now();
+  DateTime get updatedAt => _updatedAt;
 
   /// 当前 provider 配置（可在设置页改）。
   ProviderConfig config;
@@ -101,12 +122,91 @@ class ChatController extends ChangeNotifier {
     });
   }
 
+  // ============================================================
+  // 持久化
+  // ============================================================
+  //
+  // 【策略】
+  //   · 流式期间：500ms 防抖，最多每 0.5s 落一次盘（不能每 16ms 写文件，
+  //     那会把闪存写爆，也会卡主线程）
+  //   · 流式结束 / 出错 / 中断：立即 flush
+  //   · clear()：写一个空会话（不删文件，保留可回滚）
+  //   · 每条消息落盘时不带 streaming 标记 —— 重启后不应又「装成在生成」
+  //
+  // 【为什么单独包一层 _persist 而不是散在各处 await】
+  //   调用方（send/onDone/...）不该被写盘阻塞，也不该关心失败。
+  //   这里统一 fire-and-forget，并用 _persisting 串行化，避免两次写
+  //   交叉把文件写坏（原子写已经防了一半，串行更稳）。
+
+  Timer? _persistTimer;
+  bool _persisting = false;
+  bool _persistQueued = false;
+
+  /// 生成快照用于落盘（过滤掉临时 streaming 标记）。
+  List<StoredMessage> _snapshotForDisk() {
+    return _messages
+        .map((m) => StoredMessage(
+              id: m.id,
+              message: m.message,
+              errorText: m.errorText,
+            ))
+        .toList();
+  }
+
+  /// 立即写盘（串行化）。
+  Future<void> flush() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    if (_persisting) {
+      _persistQueued = true;
+      return;
+    }
+    _persisting = true;
+    try {
+      _updatedAt = DateTime.now();
+      final msgs = _snapshotForDisk();
+      // 1) 消息体
+      await SessionStore.saveMessages(sessionId, msgs);
+      // 2) 索引
+      final last = msgs.isEmpty
+          ? ''
+          : msgs.last.message.textContent.replaceAll(RegExp(r'\s+'), ' ').trim();
+      await SessionStore.upsertMeta(SessionMeta(
+        id: sessionId,
+        title: sessionTitle,
+        updatedAt: _updatedAt,
+        messageCount: msgs.length,
+        preview: last.length <= 40 ? last : '${last.substring(0, 40)}…',
+      ));
+    } catch (_) {
+      // 持久化失败绝不影响对话本身（存储满 / 权限异常等）
+    } finally {
+      _persisting = false;
+      if (_persistQueued) {
+        _persistQueued = false;
+        // 递归下一轮，把排队期间的最新状态写下去
+        await flush();
+      }
+    }
+  }
+
+  /// 防抖写盘：500ms 内多次调用只写一次。
+  void _schedulePersist() {
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(milliseconds: 500), flush);
+  }
+
   /// 发送一条用户消息并开始流式接收。
   Future<void> send(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || isBusy) return;
 
     // 1. 落用户消息
+    // 首条用户消息 → 自动生成会话标题（原版侧栏显示的就是对话主题，
+    // 不是一排「新对话」）。
+    final isFirstUserMsg = !_messages.any((m) => m.isUser);
+    if (isFirstUserMsg) sessionTitle = autoTitle(trimmed);
+
     _messages.add(ChatMessage(
       id: 'u-${DateTime.now().microsecondsSinceEpoch}',
       isUser: true,
@@ -117,6 +217,8 @@ class ChatController extends ChangeNotifier {
       ),
     ));
     notifyListeners();
+    // 用户消息立即落盘：哪怕后续流失败，用户输入也不该丢
+    await flush();
 
     // 2. 建占位的助手消息
     final assistantId = 'a-${DateTime.now().microsecondsSinceEpoch}';
@@ -155,6 +257,7 @@ class ChatController extends ChangeNotifier {
             _lastUsage = acc.usage;
           }
           _notifyThrottled();
+          _schedulePersist();
         },
         onError: (Object e, StackTrace st) {
           _lastError = _friendlyError(e);
@@ -162,6 +265,7 @@ class ChatController extends ChangeNotifier {
           placeholder.streaming = false;
           _phase = ChatPhase.error;
           notifyListeners();
+          flush();
           if (!completer.isCompleted) completer.complete();
         },
         onDone: () {
@@ -170,6 +274,7 @@ class ChatController extends ChangeNotifier {
           _lastUsage = acc.usage;
           if (_phase != ChatPhase.error) _phase = ChatPhase.idle;
           notifyListeners();
+          flush();
           if (!completer.isCompleted) completer.complete();
         },
         cancelOnError: true,
@@ -190,6 +295,7 @@ class ChatController extends ChangeNotifier {
       _streamingMessage = null;
       if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
       notifyListeners();
+      flush();
     }
   }
 
@@ -206,6 +312,7 @@ class ChatController extends ChangeNotifier {
     }
     _phase = ChatPhase.idle;
     notifyListeners();
+    await flush();
   }
 
   /// 出错后重发最后一条用户消息。
@@ -236,6 +343,39 @@ class ChatController extends ChangeNotifier {
     _phase = ChatPhase.idle;
     _lastError = null;
     _lastUsage = null;
+    sessionTitle = '新对话';
+    notifyListeners();
+    // 清空也要落盘，否则重启会把已清空的对话又「复活」
+    flush();
+  }
+
+  /// 从磁盘恢复本会话的消息（重启后调用）。
+  ///
+  /// 【为什么不在构造函数里做】
+  ///   构造函数必须同步返回，而读盘是异步的。放这儿让调用方
+  ///   （_RootHostState）自己 await，好控制启动时序。
+  Future<void> restore() async {
+    final stored = await SessionStore.loadMessages(sessionId);
+    if (stored.isEmpty) return;
+    _messages
+      ..clear()
+      ..addAll(stored.map((s) => ChatMessage(
+            id: s.id,
+            isUser: s.message.role == MessageRole.user,
+            message: s.message,
+            errorText: s.errorText,
+          )));
+    notifyListeners();
+  }
+
+  /// 拿一条已有消息塞进本控制器（换渠道重建 controller 时保留对话用）。
+  ///
+  /// 【为什么需要它】
+  ///   _applyConfig 会 dispose 旧的 controller 再建新的：如果不搬消息，
+  ///   用户只是改了个 API Key，整段对话就消失了 —— 这也是「无法持久化」
+  ///   的一种表现。搬过去后再统一 flush 落盘。
+  void adoptMessage(ChatMessage m) {
+    _messages.add(m);
     notifyListeners();
   }
 
@@ -282,6 +422,7 @@ class ChatController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _persistTimer?.cancel();
     _notifyTimer?.cancel();
     _sub?.cancel();
     _acc?.dispose();

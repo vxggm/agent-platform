@@ -46,6 +46,7 @@ class ResponsiveChatShell extends StatefulWidget {
     required this.currentId,
     required this.onOpenSession,
     this.onNewChat,
+    this.onDeleteSession,
     this.onOpenProfile,
     this.onOpenFiles,
     this.onOpenForum,
@@ -67,6 +68,9 @@ class ResponsiveChatShell extends StatefulWidget {
   final String currentId;
   final ValueChanged<SessionItem> onOpenSession;
   final VoidCallback? onNewChat;
+
+  /// 删除会话（透传到底层 SessionSidebar 的长按菜单）。
+  final ValueChanged<String>? onDeleteSession;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenForum;
@@ -205,6 +209,7 @@ class _ResponsiveChatShellState extends State<ResponsiveChatShell> {
           ? null
           : () => Navigator.of(context).maybePop(),
       onNewChat: widget.onNewChat,
+      onDelete: widget.onDeleteSession,
       onOpenProfile: widget.onOpenProfile,
       onOpenFiles: widget.onOpenFiles,
       onOpenForum: widget.onOpenForum,

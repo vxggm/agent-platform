@@ -55,6 +55,7 @@ class AppShell extends StatefulWidget {
     this.currentSessionId = '',
     this.onOpenSession,
     this.onNewChat,
+    this.onDeleteSession,
   });
 
   /// 页面构建器：由 main 注入具体内容，壳只管布局与导航。
@@ -67,6 +68,7 @@ class AppShell extends StatefulWidget {
   final String currentSessionId;
   final ValueChanged<SessionItem>? onOpenSession;
   final VoidCallback? onNewChat;
+  final ValueChanged<String>? onDeleteSession;
 
   @override
   State<AppShell> createState() => AppShellState();
@@ -217,6 +219,7 @@ class AppShellState extends State<AppShell> {
       sessions: widget.sessions,
       currentId: widget.currentSessionId,
       isPersistent: persistent,
+      onDelete: widget.onDeleteSession,
       loggedIn: widget.loggedIn,
       userName: widget.userName,
       onOpen: (s) {

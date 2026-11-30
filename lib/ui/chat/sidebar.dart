@@ -40,6 +40,7 @@ class SessionSidebar extends StatelessWidget {
     required this.onOpen,
     this.onClose,
     this.onNewChat,
+    this.onDelete,
     this.onOpenProfile,
     this.onOpenFiles,
     this.onOpenForum,
@@ -58,6 +59,13 @@ class SessionSidebar extends StatelessWidget {
   final VoidCallback? onClose;
 
   final VoidCallback? onNewChat;
+
+  /// 删除会话（传 sessionId）。
+  ///
+  /// 【为什么用长按而不是常驻删除按钮】
+  ///   侧栏条目只有 280dp 宽，每条挂一个删除图标会把标题挤没。
+  ///   原版也是长按/右键出菜单。桌面端另加鼠标右键。
+  final ValueChanged<String>? onDelete;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenForum;
@@ -214,6 +222,8 @@ class SessionSidebar extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             child: InkWell(
               onTap: () => onOpen(s),
+              onLongPress: onDelete == null ? null : () => _confirmDelete(context, s),
+              onSecondaryTap: onDelete == null ? null : () => _confirmDelete(context, s),
               borderRadius: BorderRadius.circular(10),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -349,5 +359,32 @@ class _FooterAction extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 删除确认。
+  ///
+  /// 【为什么一定要二次确认】
+  ///   会话是不可撤销的删除（文件直接删）。长按很容易误触，
+  ///   没有确认框的话用户一不小心就丢一整段对话。
+  Future<void> _confirmDelete(BuildContext context, SessionItem s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除会话'),
+        content: Text('「${s.title}」将被永久删除，无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: AColors.danger),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) onDelete?.call(s.id);
   }
 }
