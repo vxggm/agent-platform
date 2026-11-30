@@ -60,19 +60,43 @@ GROOVY_INSIDE = '''    // ======================================================
 
 ''' % SIGNING_NAME
 
-# ---- Kotlin DSL 版：同样塞进 android { } 里 ----
+# ---- Kotlin DSL 版 ----
+#
+# 【为什么要拆成「块外读属性」+「块内 signingConfigs」】
+#   Flutter 3.50.1 带的 AGP 9.0 默认开启 android.newDsl=true。
+#   在 newDsl 下 `android { }` 收到的类型是
+#   `com.android.build.api.dsl.ApplicationExtension`，
+#   **它不是 Kotlin 脚本的普通 lambda 作用域**：
+#     · 里面声明 `val x = ...` 会报 "Unresolved reference" 一类的
+#       script compilation error（实测 12 个错全挤在这几行）；
+#     · 顶层 import 也不再能"漂"到 plugins{} 之前去。
+#   所以写法必须改成：
+#     ① 属性读取放到 `android { }` **外面**，用顶层 val；
+#     ② 全部用**全限定名**（java.util.Properties / java.io.FileInputStream），
+#        这样根本不需要任何 import，绕开 import 位置争议；
+#     ③ `android { }` 里面只留 signingConfigs（干净的 DSL 调用）。
+KTS_BEFORE = '''// ============================================================
+// CI 注入（tools/prepare_android.py）
+// 签名属性在 android {} 之外读取：AGP 9 的 newDsl 不允许在
+// android {} 里声明局部变量。全部用全限定名，因此无需 import。
+// ============================================================
+val ws2Props = java.util.Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) {
+        java.io.FileInputStream(f).use { load(it) }
+    }
+}
+val ws2HasStore = ws2Props.getProperty("storeFile") != null
+
+'''
+
 KTS_INSIDE = '''    // ========================================================
     // CI 注入（tools/prepare_android.py）
     // ========================================================
-    val ws2Props = java.util.Properties().apply {
-        val f = rootProject.file("key.properties")
-        if (f.exists()) java.io.FileInputStream(f).use { load(it) }
-    }
-
     signingConfigs {
-        if (ws2Props.getProperty("storeFile") != null) {
+        if (ws2HasStore) {
             create("%s") {
-                storeFile = file(ws2Props.getProperty("storeFile"))
+                storeFile = file(ws2Props.getProperty("storeFile")!!)
                 storePassword = ws2Props.getProperty("storePassword")
                 keyAlias = ws2Props.getProperty("keyAlias")
                 keyPassword = ws2Props.getProperty("keyPassword")
@@ -120,16 +144,14 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
             path.write_text(src, encoding="utf-8")
             return 1
         if is_kts:
-            # 检查是否已经 import 过
-            head = src[:m.start()]
-            need_imports = []
-            if "java.util.Properties" not in head and "import java.util.Properties" not in head:
-                need_imports.append("import java.util.Properties")
-            if "java.io.FileInputStream" not in head and "import java.io.FileInputStream" not in head:
-                need_imports.append("import java.io.FileInputStream")
-            if need_imports:
-                # kts 允许 import 在 plugins 之前（Kotlin 脚本合法）
-                src = "\n".join(need_imports) + "\n" + src
+            # 【为什么这里不再插 import】
+            #   KTS_BEFORE / KTS_INSIDE 全部使用全限定名，不需要 import。
+            #   而且 AGP 9 的 newDsl 下，顶层 import 插到 plugins{} 之前
+            #   会让脚本编译报 "Unresolved reference 'util'" 之类的错
+            #   （因为它被当成了 android{} 内部代码的一部分）。
+            #   所以这里只把 KTS_BEFORE 插到 android { 之前。
+            if "ws2Props" not in src:
+                src = src[:m.start()] + "\n" + KTS_BEFORE + src[m.start():]
                 m = re.search(r'\nandroid\s*\{', src)
         insert_at = m.end()
         src = src[:insert_at] + "\n" + inside + src[insert_at:]
