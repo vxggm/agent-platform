@@ -118,8 +118,10 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
             echo "keyPassword=$KEY_PASS"
           } > android/key.properties
-          echo "=== key.properties（值已隐藏）==="
-          sed 's/=.*/=<hidden>/' android/key.properties
+          # 【公开仓库安全约定】
+          #   这里绝不 echo key.properties 的内容（哪怕打码）：
+          #   仓库已转 public，任何"打印后再打码"的做法都是不必要的风险面。
+          #   只打印固件层事实：keystore 字节数，用来确认 base64 解码成功。
           echo "=== keystore 字节数 ==="
           stat -c%s android/app/workspace2-release.jks
 
