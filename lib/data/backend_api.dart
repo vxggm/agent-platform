@@ -301,8 +301,14 @@ class ForumPost {
     this.author = '',
     this.content = '',
     this.boardId = 0,
+    this.boardName = '',
     this.createdAt = '',
     this.replyCount = 0,
+    this.viewCount = 0,
+    this.pinned = false,
+    this.essence = false,
+    this.attachName = '',
+    this.attachSizeText = '',
     this.replies = const [],
   });
 
@@ -311,8 +317,23 @@ class ForumPost {
   final String author;
   final String content;
   final int boardId;
+  final String boardName;
   final String createdAt;
   final int replyCount;
+
+  /// 浏览数（一代 ForumPage.kt 读的就是 view_count）。
+  final int viewCount;
+
+  /// 置顶（一代 is_pinned）。
+  final bool pinned;
+
+  /// 加精（一代 is_essence）。
+  final bool essence;
+
+  /// 附件名与大小文案（一代 attach_name / attach_size_text）。
+  final String attachName;
+  final String attachSizeText;
+
   final List<ForumReply> replies;
 
   static ForumPost fromJson(Map<String, dynamic> m) {
@@ -331,8 +352,14 @@ class ForumPost {
       author: (m['author'] as String?) ?? (m['username'] as String?) ?? '',
       content: (m['content'] as String?) ?? '',
       boardId: _asInt(m['board_id']),
+      boardName: (m['board_name'] as String?) ?? '',
       createdAt: (m['created_at'] as String?) ?? '',
       replyCount: _asInt(m['reply_count']),
+      viewCount: _asInt(m['view_count']),
+      pinned: _asInt(m['is_pinned']) == 1,
+      essence: _asInt(m['is_essence']) == 1,
+      attachName: (m['attach_name'] as String?) ?? '',
+      attachSizeText: (m['attach_size_text'] as String?) ?? '',
       replies: replies,
     );
   }
@@ -474,6 +501,62 @@ class ForumApi {
         .map((e) => map(Map<String, dynamic>.from(e)))
         .toList();
   }
+}
+
+/// 钱包与卡密（对应一代 WalletStore.kt）。
+///
+/// 【接口逐字来自一代源码】
+///   GET  /kami/api/wallet   Bearer token → data{balance,total}
+///   POST /kami/api/redeem   {card, token} → data{denom,balance}
+///
+/// 【为什么兑换要 body 传 token】
+///   一代注释写得很清楚：服务端 handleRedeem 从 body 读 token，
+///   **不读 Authorization 头**。所以兑换那次必须把 token 放进 body，
+///   否则服务端拿不到人，一定失败。
+class WalletApi {
+  WalletApi(this._api);
+
+  final BackendApi _api;
+
+  /// 查询余额。一代失败抛 IllegalStateException，这里统一抛 ApiException。
+  Future<WalletInfo> wallet() async {
+    final data = await _api._get('/kami/api/wallet', auth: true);
+    return WalletInfo(
+      balance: _asDouble(data['balance']),
+      total: _asDouble(data['total']),
+    );
+  }
+
+  /// 兑换卡密。返回兑换后余额。
+  Future<WalletInfo> redeem(String card) async {
+    final data = await _api._post(
+      '/kami/api/redeem',
+      {'card': card.trim(), 'token': _api.token},
+      // 一代这次请求连 Bearer 都不带（bearer 传 null），token 只走 body
+      auth: false,
+    );
+    return WalletInfo(
+      balance: _asDouble(data['balance']),
+      total: 0,
+    );
+  }
+}
+
+/// 钱包数据（一代 data class Wallet(balance, total)）。
+class WalletInfo {
+  const WalletInfo({required this.balance, required this.total});
+
+  final double balance;
+
+  /// 累计充值。redeem 返回里没有这个字段，一代也填 0.0。
+  final double total;
+}
+
+/// 后端经常把小数写成字符串，统一转换。
+double _asDouble(Object? v) {
+  if (v is double) return v;
+  if (v is num) return v.toDouble();
+  return double.tryParse('${v ?? ''}') ?? 0.0;
 }
 
 /// 后端经常把数字写成字符串，统一转换。

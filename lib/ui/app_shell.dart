@@ -22,6 +22,7 @@ import '../theme/theme_store.dart';
 import 'chat/responsive_shell.dart';
 import 'chat/sidebar.dart';
 import 'chat/top_bar.dart';
+import 'design/q_design.dart';
 import 'pages/files_page.dart';
 import 'pages/forum_page.dart';
 import 'pages/home_page.dart';
@@ -43,6 +44,121 @@ enum AppRoute {
 
   const AppRoute(this.label);
   final String label;
+}
+
+/// 页面转场（设置页进出那种 Q 弹手感）。
+///
+/// 【为什么必须自己写】
+///   AppShell 的 body 是 `child: page` 直接塞进去的：
+///   换页只是 setState 换了一个 Widget，**没有任何动画层**。
+///   所以前进/返回都是瞬间切换 —— 主人说的「返回非常生硬」。
+///
+///   QDur.page / QCurves.page 这两个常量早就定义好了，一直没人用。
+///
+/// 【为什么不用 AnimatedSwitcher】
+///   AnimatedSwitcher 做不到「反向播放」：它只会对新 child 播入场动画，
+///   旧 child 直接消失。而「返回」需要的是「上一页从左边滑回来」，
+///   方向必须由栈深度决定。所以用自己的 AnimationController +
+///   记录上一次的栈深度来判断方向。
+class _PageTransition extends StatefulWidget {
+  const _PageTransition({
+    required this.route,
+    required this.child,
+    required this.depth,
+  });
+
+  /// 当前页面标识。变了就播一次转场。
+  final AppRoute route;
+  final Widget child;
+
+  /// 当前导航栈深度。用来判断是前进还是返回。
+  final int depth;
+
+  @override
+  State<_PageTransition> createState() => _PageTransitionState();
+}
+
+class _PageTransitionState extends State<_PageTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: QDur.page,
+    value: 1,
+  );
+  late final Animation<double> _t =
+      CurvedAnimation(parent: _c, curve: QCurves.page);
+
+  /// 上一次的栈深度：变深 = 前进，变浅 = 返回。
+  late int _lastDepth = widget.depth;
+
+  /// 上一次的页面。
+  late AppRoute _lastRoute = widget.route;
+
+  /// 转场方向：true = 前进（从右滑入），false = 返回（从左滑回）。
+  bool _forward = true;
+
+  @override
+  void didUpdateWidget(covariant _PageTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    final routeChanged = widget.route != oldWidget.route;
+    if (!routeChanged) {
+      // 同一页内部 setState（如流式刷新）不播转场，否则会一直闪
+      _lastDepth = widget.depth;
+      return;
+    }
+
+    // 【方向判定为什么要看 _lastRoute 而不是只看深度】
+    //   resetTo(chat) 会把栈从 [settings] 变成 [chat]：深度可能不变甚至变深，
+    //   但语义上是「回根」，必须播返回方向（从左滑回）。
+    //   所以除了深度，还要看目标是不是导航栈的根页面。
+    const roots = {AppRoute.chat, AppRoute.home};
+    if (roots.contains(widget.route) && !roots.contains(_lastRoute)) {
+      _forward = false; // 回到根 = 返回方向
+    } else if (widget.depth != _lastDepth) {
+      _forward = widget.depth > _lastDepth;
+    } else {
+      _forward = true;
+    }
+
+    _lastDepth = widget.depth;
+    _lastRoute = widget.route;
+    _c.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _t,
+      builder: (context, child) {
+        final v = _t.value;
+        // 前进：内容从右侧 8% 处滑入 + 轻微放大 + 淡入
+        // 返回：从左侧滑回
+        //
+        // 【为什么位移只给 0.08 屏宽】
+        //   整屏位移会让人觉得「翻页太重」；8% 的轻微推拉配合淡入，
+        //   观感接近 iOS 的轻推，不喧宾夺主。
+        final dx = (1 - v) * (_forward ? 0.08 : -0.08);
+        return Opacity(
+          opacity: v.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(dx * MediaQuery.of(context).size.width, 0),
+            child: Transform.scale(
+              scale: 0.985 + 0.015 * v,
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
 }
 
 class AppShell extends StatefulWidget {
@@ -163,7 +279,18 @@ class AppShellState extends State<AppShell> {
     final width = MediaQuery.of(context).size.width;
     final sc = sizeClassOf(width);
 
-    final page = widget.builder(context, _current, _openSidebar);
+    final rawPage = widget.builder(context, _current, _openSidebar);
+
+    // 把页面包进转场层：换页/返回都有 Q 弹推拉，不再瞬间切换。
+    //
+    // 【为什么要传 depth】
+    //   转场方向由栈深度决定：depth 变大 = 前进（从右滑入），
+    //   变小 = 返回（从左滑回）。只靠 route 变化无法区分方向。
+    final page = _PageTransition(
+      route: _current,
+      depth: _navStack.length,
+      child: rawPage,
+    );
 
     // 【PopScope 的作用】
     //   canPop:false 表示「别让系统自己 pop」，所有返回键事件都走 onPopInvoked。

@@ -1,10 +1,22 @@
-// 个人页（PROFILE）。未登录显示登录/注册入口，已登录显示账号与钱包。
+// 个人页（PROFILE）—— 按一代 ProfileActivity.kt / UserStore.kt / WalletStore.kt 重写。
 //
-// 【结构】
-//   1. 顶部大卡：头像 + 昵称 + 注册时间（渐变底，Q 弹圆角）
-//   2. 数据条：会话数 / 消息数 / 使用天数（三宫格）
-//   3. 账号操作：编辑资料 / 修改密码 / 退出登录
-//   4. 钱包入口（余额 + 充值/提现）
+// 【为什么重写】
+//   上一版凭空编了 userEmail / joinedLabel(注册时间) / sessionCount /
+//   messageCount / usedDays，还调了不存在的 me()。一代后端**不返回**这些。
+//
+// 【一代真实接口（逐字核对源码）】
+//   账号 UserStore.kt:
+//     POST /api/send_code.php      {email}
+//     POST /api/register.php       {username,email,code,password} → data{token,username}
+//     POST /api/login.php          {username,password}            → data{token,username}
+//     POST /api/heartbeat.php      Bearer + body token            → data{active_count}
+//     POST /api/reset_password.php {action:send|reset, email, code, password}
+//   钱包 WalletStore.kt:
+//     GET  /kami/api/wallet        Bearer token → data{balance,total}
+//     POST /kami/api/redeem        {card, token} → data{denom,balance}
+//
+//   所以本页能显示的真实数据只有：username、登录态、active_count、
+//   钱包 balance/total。余额是真接口，不是编的。
 import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
@@ -15,318 +27,254 @@ class ProfilePage extends StatelessWidget {
     super.key,
     this.onBack,
     this.loggedIn = false,
+
+    /// 用户名（一代只存 username，没有邮箱）。
     this.userName,
-    this.userEmail,
-    this.joinedLabel,
-    this.sessionCount = 0,
-    this.messageCount = 0,
-    this.usedDays = 0,
-    this.walletBalance,
+
+    /// 心跳在线人数（/api/heartbeat.php → data.active_count）。
+    this.activeCount,
+
+    /// 心跳错误文本（token 失效 / 网络异常）。
+    this.heartbeatError,
+
+    /// 钱包余额（/kami/api/wallet → data.balance）。
+    this.balance,
+
+    /// 累计充值（/kami/api/wallet → data.total）。
+    this.totalTopUp,
+
+    /// 钱包加载错误。
+    this.walletError,
     this.onLogin,
-    this.onEditProfile,
-    this.onChangePassword,
+    this.onRegister,
     this.onLogout,
     this.onOpenWallet,
+    this.onOpenMarket,
+    this.onOpenForum,
+    this.onRefresh,
   });
 
   final VoidCallback? onBack;
   final bool loggedIn;
   final String? userName;
-  final String? userEmail;
-  final String? joinedLabel;
-  final int sessionCount;
-  final int messageCount;
-  final int usedDays;
-  final String? walletBalance;
+  final String? activeCount;
+  final String? heartbeatError;
+  final double? balance;
+  final double? totalTopUp;
+  final String? walletError;
+
   final VoidCallback? onLogin;
-  final VoidCallback? onEditProfile;
-  final VoidCallback? onChangePassword;
+  final VoidCallback? onRegister;
   final VoidCallback? onLogout;
   final VoidCallback? onOpenWallet;
+  final VoidCallback? onOpenMarket;
+  final VoidCallback? onOpenForum;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
     return QScaffold(
       title: '个人中心',
+      subtitle: loggedIn ? '账号信息与快捷入口' : '登录后使用论坛与钱包',
       onBack: onBack,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          QSpace.page,
-          0,
-          QSpace.page,
-          QSpace.xxl,
-        ),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          QStaggeredIn(index: 0, child: _headerCard(context)),
+          _header(),
+          const SizedBox(height: 18),
           if (loggedIn) ...[
-            const SizedBox(height: QSpace.lg),
-            QStaggeredIn(index: 1, child: _statsBar()),
-            const QSectionTitle('账号'),
-            QStaggeredIn(
-              index: 2,
-              child: QCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    QSettingRow(
-                      title: '编辑资料',
-                      subtitle: '昵称、头像',
-                      icon: Icons.edit_outlined,
-                      showArrow: true,
-                      onTap: onEditProfile,
-                    ),
-                    _divider(),
-                    QSettingRow(
-                      title: '修改密码',
-                      icon: Icons.lock_outline,
-                      showArrow: true,
-                      onTap: onChangePassword,
-                    ),
-                  ],
-                ),
-              ),
+            _walletCard(),
+            const SizedBox(height: 20),
+            const QSectionTitle('我的'),
+            QSettingRow(
+              icon: Icons.account_balance_wallet_outlined,
+              iconColor: AColors.success,
+              title: '钱包与卡密',
+              subtitle: '余额查询、卡密兑换与购买',
+              showArrow: true,
+              onTap: onOpenWallet,
             ),
-            const QSectionTitle('钱包'),
-            QStaggeredIn(
-              index: 3,
-              child: QCard(
-                padding: EdgeInsets.zero,
-                onTap: onOpenWallet,
-                child: Padding(
-                  padding: const EdgeInsets.all(QSpace.lg),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: AColors.amber.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(QRadius.icon),
-                        ),
-                        child: Icon(
-                          Icons.account_balance_wallet_outlined,
-                          size: 22,
-                          color: AColors.amber,
-                        ),
-                      ),
-                      const SizedBox(width: QSpace.md),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '余额',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: AColors.muted,
-                              ),
-                            ),
-                            Text(
-                              walletBalance ?? '¥ 0.00',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                                color: AColors.ink,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(
-                        Icons.chevron_right,
-                        size: 20,
-                        color: AColors.faint,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            const SizedBox(height: 8),
+            QSettingRow(
+              icon: Icons.storefront_outlined,
+              iconColor: AColors.accent,
+              title: '应用市场',
+              subtitle: '浏览下载 AI 构建的应用，或发布你的作品',
+              showArrow: true,
+              onTap: onOpenMarket,
             ),
-            const SizedBox(height: QSpace.xl),
-            QStaggeredIn(
-              index: 4,
-              child: QButton(
-                label: '退出登录',
-                style: QButtonStyle.outline,
-                danger: true,
-                expand: true,
-                icon: Icons.logout,
-                onTap: onLogout,
-              ),
+            const SizedBox(height: 8),
+            QSettingRow(
+              icon: Icons.forum_outlined,
+              iconColor: AColors.violet,
+              title: '论坛',
+              subtitle: '板块、帖子与回复',
+              showArrow: true,
+              onTap: onOpenForum,
             ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _divider() => Padding(
-        padding: const EdgeInsets.only(left: 58),
-        child: Container(height: 1, color: AColors.lineSoft),
-      );
-
-  // ---------------- 顶部大卡 ----------------
-  Widget _headerCard(BuildContext context) {
-    if (!loggedIn) {
-      return QCard(
-        radius: 24,
-        color: AColors.surface,
-        child: Column(
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: AColors.surfaceAlt,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.person_outline,
-                size: 34,
-                color: AColors.faint,
-              ),
-            ),
-            const SizedBox(height: QSpace.lg),
-            Text(
-              '还没有登录',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: AColors.ink,
-              ),
-            ),
-            const SizedBox(height: QSpace.xs),
-            Text(
-              '登录后可同步会话、使用钱包与论坛',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: AColors.muted),
-            ),
-            const SizedBox(height: QSpace.xl),
+            const SizedBox(height: 22),
             QButton(
-              label: '登录 / 注册',
-              icon: Icons.login,
+              label: '退出登录',
+              style: QButtonStyle.outline,
+              danger: true,
               expand: true,
+              onTap: onLogout,
+            ),
+          ] else ...[
+            QButton(
+              label: '登录',
+              expand: true,
+              pill: true,
               onTap: onLogin,
             ),
-          ],
-        ),
-      );
-    }
-
-    return QCard(
-      radius: 24,
-      padding: EdgeInsets.zero,
-      color: AColors.accentGhost,
-      child: Padding(
-        padding: const EdgeInsets.all(QSpace.xl),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 60,
-                  height: 60,
-                  decoration: BoxDecoration(
-                    color: AColors.accentSoft,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.person,
-                    size: 30,
-                    color: AColors.accent,
-                  ),
-                ),
-                const SizedBox(width: QSpace.lg),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        userName ?? '已登录用户',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: AColors.ink,
-                        ),
-                      ),
-                      if (userEmail != null)
-                        Text(
-                          userEmail!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AColors.muted,
-                          ),
-                        ),
-                      if (joinedLabel != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            joinedLabel!,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: AColors.faint,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
+            const SizedBox(height: 10),
+            QButton(
+              label: '注册新账号',
+              style: QButtonStyle.outline,
+              expand: true,
+              pill: true,
+              onTap: onRegister,
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  // ---------------- 三宫格数据 ----------------
-  Widget _statsBar() {
-    return QCard(
-      padding: const EdgeInsets.symmetric(vertical: QSpace.lg),
-      child: Row(
-        children: [
-          _statItem('$sessionCount', '会话'),
-          _vline(),
-          _statItem('$messageCount', '消息'),
-          _vline(),
-          _statItem('$usedDays', '使用天数'),
         ],
       ),
     );
   }
 
-  Widget _statItem(String value, String label) {
-    return Expanded(
+  /// 头像区：一代是 CircleShape + AccentSoft 底 + PersonOutline 图标，
+  /// 标题填 username（空则「已登录」），副标题固定「Workspace 账号」。
+  Widget _header() {
+    final name = loggedIn
+        ? (userName != null && userName!.isNotEmpty ? userName! : '已登录')
+        : '未登录';
+    return Column(
+      children: [
+        Container(
+          width: 84,
+          height: 84,
+          decoration: const BoxDecoration(
+            color: AColors.accentSoft,
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.person_outline,
+            size: 40,
+            color: AColors.accent,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          name,
+          style: const TextStyle(
+            fontSize: 21,
+            fontWeight: FontWeight.bold,
+            color: AColors.ink,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Workspace 账号',
+          style: TextStyle(fontSize: 12, color: AColors.muted),
+        ),
+        if (loggedIn && activeCount != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            '当前在线 $activeCount 人',
+            style: const TextStyle(fontSize: 12, color: AColors.muted),
+          ),
+        ],
+        if (heartbeatError != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            heartbeatError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: AColors.danger),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 钱包卡：数据来自 GET /kami/api/wallet 的 balance / total。
+  ///
+  /// 【为什么单独做一张卡】
+  ///   一代 WalletActivity 也是大字号突出余额；total 字段名就叫 total。
+  Widget _walletCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AColors.accent, AColors.violet],
+        ),
+      ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const Text(
+            '钱包余额',
+            style: TextStyle(fontSize: 12, color: Colors.white70),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                balance == null ? '--' : balance!.toStringAsFixed(2),
+                style: const TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Text(
+                '元',
+                style: TextStyle(fontSize: 13, color: Colors.white70),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           Text(
-            value,
+            walletError ??
+                (totalTopUp == null
+                    ? '累计充值 --'
+                    : '累计充值 ${totalTopUp!.toStringAsFixed(2)} 元'),
             style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: AColors.ink,
+              fontSize: 12,
+              color: walletError == null ? Colors.white70 : Colors.white,
             ),
           ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: TextStyle(fontSize: 11, color: AColors.muted),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _chip('刷新', onRefresh),
+              const SizedBox(width: 8),
+              _chip('去充值', onOpenWallet),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _vline() => Container(
-        width: 1,
-        height: 28,
-        color: AColors.lineSoft,
-      );
+  Widget _chip(String label, VoidCallback? onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.22),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: Colors.white),
+        ),
+      ),
+    );
+  }
 }

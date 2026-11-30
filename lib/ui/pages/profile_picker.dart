@@ -1,0 +1,420 @@
+// 方案选择器（底部弹层）+ 方案管理页。
+//
+// 【为什么需要它】
+//   主人反馈：输入区点模型直接跳进配置页要重配一遍。
+//   一代 ApiConfigActivity 的做法是「点一条即切换」，「编辑」才进配置页。
+//   二代把「选择」和「编辑」混成一个动作，所以每次换模型都得重填 key。
+//
+// 【数据来源】
+//   ConfigStore.loadProfiles / loadActiveProfileName / setActiveProfile /
+//   upsertProfile / removeProfile —— 存储层早已写好（v2 多方案 + v1 自动升级），
+//   此前没有任何 UI 读它。
+//
+// 【控件】
+//   全部用二代已有控件：QCard / QButton / QDialog / QSectionTitle / QEmpty，
+//   保持 Q 弹圆角风格，不引入新视觉。
+import 'package:flutter/material.dart';
+
+import '../../ai/models.dart';
+import '../../data/config_store.dart';
+import '../../theme/theme_store.dart';
+import '../design/q_design.dart';
+
+/// 弹出方案选择器。
+///
+/// 返回选中的方案名；用户点「管理方案」或关闭时返回 null。
+Future<String?> showProfilePicker(
+  BuildContext context, {
+  required List<ProviderProfile> profiles,
+  required String? activeName,
+  VoidCallback? onManage,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (_) => _ProfileSheet(
+      profiles: profiles,
+      activeName: activeName,
+      onManage: onManage,
+    ),
+  );
+}
+
+class _ProfileSheet extends StatelessWidget {
+  const _ProfileSheet({
+    required this.profiles,
+    required this.activeName,
+    this.onManage,
+  });
+
+  final List<ProviderProfile> profiles;
+  final String? activeName;
+  final VoidCallback? onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.of(context).padding.bottom;
+    return Container(
+      margin: const EdgeInsets.all(10),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottom),
+      decoration: BoxDecoration(
+        color: AColors.surface,
+        borderRadius: BorderRadius.circular(QRadius.sheet),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const QSectionTitle('选择方案'),
+          const SizedBox(height: 6),
+          Text(
+            profiles.isEmpty
+                ? '还没有保存任何方案。点下方「管理方案」新建一条。'
+                : '点一条即可切换，不会改动已保存的配置。',
+            style: const TextStyle(fontSize: 12, color: AColors.muted),
+          ),
+          const SizedBox(height: 14),
+          if (profiles.isNotEmpty)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.5,
+              ),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: profiles.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                itemBuilder: (_, i) {
+                  final p = profiles[i];
+                  return _ProfileTile(
+                    profile: p,
+                    active: p.name == activeName,
+                    onTap: () => Navigator.of(context).pop(p.name),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: QButton(
+                  label: '管理方案',
+                  style: QButtonStyle.outline,
+                  pill: true,
+                  expand: true,
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    onManage?.call();
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: QButton(
+                  label: '关闭',
+                  pill: true,
+                  expand: true,
+                  onTap: () => Navigator.of(context).pop(),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一条方案卡片：名称 + 协议/模型摘要 + 选中态。
+///
+/// 选中态用左侧 4px 色条而不是整卡变色：深色模式下整卡变色会把文字压暗，
+/// 色条既明确又不影响可读性。
+class _ProfileTile extends StatelessWidget {
+  const _ProfileTile({
+    required this.profile,
+    required this.active,
+    required this.onTap,
+  });
+
+  final ProviderProfile profile;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return QCard(
+      onTap: onTap,
+      padding: EdgeInsets.zero,
+      border: true,
+      shadow: false,
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 58,
+            decoration: BoxDecoration(
+              color: active ? AColors.accent : Colors.transparent,
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(QRadius.card),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          profile.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AColors.ink,
+                          ),
+                        ),
+                      ),
+                      if (active)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AColors.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            '使用中',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AColors.accent,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    profile.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AColors.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 「方案管理」页：列表 + 切换 + 重命名 + 删除 + 新建。
+///
+/// 只做存储层已有的能力；协议/模型字段的编辑仍交给 AiConfigPage。
+class ProfileManagePage extends StatefulWidget {
+  const ProfileManagePage({super.key, this.onBack, this.onEditProfile});
+
+  final VoidCallback? onBack;
+
+  /// 点「编辑」「新建」时交给调用方跳配置页。
+  final void Function(ProviderProfile profile)? onEditProfile;
+
+  @override
+  State<ProfileManagePage> createState() => _ProfileManagePageState();
+}
+
+class _ProfileManagePageState extends State<ProfileManagePage> {
+  List<ProviderProfile> _profiles = const [];
+  String? _active;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final list = await ConfigStore.loadProfiles();
+    final active = await ConfigStore.loadActiveProfileName();
+    if (!mounted) return;
+    setState(() {
+      _profiles = list;
+      _active = active;
+      _loading = false;
+    });
+  }
+
+  Future<void> _activate(ProviderProfile p) async {
+    await ConfigStore.setActiveProfile(p.name);
+    await _load();
+  }
+
+  Future<void> _remove(ProviderProfile p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '删除方案',
+        message: '确定删除「${p.name}」？该方案的密钥与模型设置会一并移除。',
+        confirmText: '删除',
+        danger: true,
+        onConfirm: () => Navigator.of(context).pop(true),
+        onCancel: () => Navigator.of(context).pop(false),
+      ),
+    );
+    if (ok != true) return;
+    await ConfigStore.removeProfile(p.name);
+    await _load();
+  }
+
+  Future<void> _rename(ProviderProfile p) async {
+    final ctrl = TextEditingController(text: p.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '重命名方案',
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '方案名称'),
+        ),
+        confirmText: '保存',
+        onConfirm: () => Navigator.of(context).pop(ctrl.text.trim()),
+        onCancel: () => Navigator.of(context).pop(),
+      ),
+    );
+    if (name == null || name.isEmpty || name == p.name) return;
+    // 存储层以 name 为主键，改名 = 先删旧名再写新名
+    await ConfigStore.removeProfile(p.name);
+    await ConfigStore.upsertProfile(p.copyWith(name: name));
+    if (_active == p.name) await ConfigStore.setActiveProfile(name);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return QScaffold(
+      title: '方案管理',
+      subtitle: '多套渠道配置，随时切换',
+      onBack: widget.onBack,
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                if (_profiles.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 40),
+                    child: QEmpty(
+                      icon: Icons.tune,
+                      text: '还没有方案\n新建一个，填好接口地址和密钥即可',
+                    ),
+                  )
+                else
+                  for (final p in _profiles) ...[
+                    QCard(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  p.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: AColors.ink,
+                                  ),
+                                ),
+                              ),
+                              if (p.name == _active)
+                                const Text(
+                                  '使用中',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AColors.accent,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            p.subtitle,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AColors.muted,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              _chip('切换', () => _activate(p)),
+                              _chip('编辑',
+                                  () => widget.onEditProfile?.call(p)),
+                              _chip('重命名', () => _rename(p)),
+                              _chip('删除', () => _remove(p), danger: true),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                const SizedBox(height: 16),
+                QButton(
+                  label: '新建方案',
+                  icon: Icons.add,
+                  pill: true,
+                  expand: true,
+                  onTap: () => widget.onEditProfile?.call(
+                    ProviderProfile(
+                      name: '新方案 ${_profiles.length + 1}',
+                      config: _profiles.isEmpty
+                          ? ProviderConfig()
+                          : _profiles.first.config,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _chip(String label, VoidCallback onTap, {bool danger = false}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: danger ? AColors.dangerSoft : AColors.surfaceAlt,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            color: danger ? AColors.danger : AColors.inkSoft,
+          ),
+        ),
+      ),
+    );
+  }
+}
