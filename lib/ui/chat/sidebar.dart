@@ -92,7 +92,7 @@ class SessionSidebar extends StatelessWidget {
             _header(context),
             _newChatButton(),
             const SizedBox(height: 4),
-            Expanded(child: _sessionList()),
+            Expanded(child: _sessionList(context)),
             _footer(context),
           ],
         ),
@@ -200,7 +200,7 @@ class SessionSidebar extends StatelessWidget {
   }
 
   // ---------------- 会话列表 ----------------
-  Widget _sessionList() {
+  Widget _sessionList(BuildContext context) {
     if (sessions.isEmpty) {
       return Center(
         child: Text(

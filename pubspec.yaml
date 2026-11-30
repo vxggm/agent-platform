@@ -40,25 +40,25 @@ dependencies:
   # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
   # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
   # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
-  # 版本策略：跟着 pub.dev 最新走，不再锁老版本。
+  # 用本地打过补丁的 0.7.4（third_party/）。
   #
-  # 【为什么之前一直踩坑，根因在哪】
-  #   之前在 CI 里钉的是 Flutter 3.27.4（一年半前的版本），
-  #   于是 0.7.4 报 `RenderObjectWithLayoutCallbackMixin` 找不到
-  #   （该 mixin 在 3.27 已被移除），0.7.2 报 `hashValues` 不存在
-  #   （该函数在 3.27 已被移除）—— 两个版本都挂，看起来像包坏了，
-  #   其实是**我们自己的 Flutter 太老**。
+  # 【为什么不能直接用 pub.dev 的版本 —— 这是踩了很久的坑，说清楚】
+  #   上游 0.7.4 的 layout_builder_baseline.dart 里用了：
+  #     RenderObjectWithLayoutCallbackMixin + runLayoutCallback()
+  #   这两个 API 在 Flutter 3.35+ 被官方**彻底移除**。于是：
+  #     · Flutter 3.27.4 → 编译报 `Type ... not found`（六个平台全挂）
+  #     · Flutter 3.50.1 → **同样报 not found**（不是我们版本旧，是上游没跟上）
+  #   而我一开始误判成「我们 Flutter 太老」，又去锁 0.7.2，
+  #   结果 0.7.2 用 `hashValues`（同样已被删）—— 两个版本都挂。
+  #   pub.dev 的 140/160 分只有「静态分析」，不跑真实编译，所以评分页看不出问题。
   #
-  # 【现在的做法】
-  #   CI 的 Flutter 升到 3.50.1（当前 stable），本包直接用 pub.dev 版本。
-  #   证据：pub.dev 的 pana 就是用 Flutter 3.50.0 / Dart 3.14.0 分析的，
-  #   该包拿到 140/160 分，Pass static analysis 30/50（扣分是 lint 风格
-  #   问题，不是编译错误），说明它能正常编译。
-  #
-  # 【教训】
-  #   依赖报「Flutter 内部 API 找不到」时，先想是不是我们的 SDK 太旧，
-  #   不要反过来去锁依赖的旧版本 —— 那只会越锁越旧，最后全盘卡死。
-  flutter_math_fork: ^0.7.4
+  # 【补丁内容】
+  #   只重写了 layout_builder_baseline.dart 一个文件：
+  #     把自研 RenderObject 换成官方 LayoutBuilder（布局阶段构建，语义一致）。
+  #   已知退化：行内公式里根号/定界符的基线对齐可能差 1~2px（块级无影响）。
+  #   详见 third_party/flutter_math_fork/PATCH_NOTES.md
+  flutter_math_fork:
+    path: third_party/flutter_math_fork
 
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。
