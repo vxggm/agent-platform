@@ -184,23 +184,45 @@ jobs:
           EXPECT=986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
           A=$(ls out/*.apk | head -1)
           echo "APK=$A  size=$(stat -c%s "$A")"
-          cd "$(dirname "$A")" > /dev/null
-          unzip -o -q "$(basename "$A")" 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' -d /tmp/sigchk || true
-          F=$(ls /tmp/sigchk/META-INF/* 2>/dev/null | head -1)
-          if [ -z "$F" ]; then
-            echo "::error::APK 里没有任何 v1 签名块"
+
+          # 【为什么不能去 META-INF 里找 *.RSA】
+          #   现代 AGP（含 Flutter 3.50 用的 AGP 9）默认使用
+          #   enableV1Signing=false / enableV2Signing=true / enableV3Signing=true。
+          #   v1（JAR 签名）根本不生成，因此 META-INF 下没有 .RSA/.SF，
+          #   之前这里判"没有 v1 签名块"直接 exit 1 —— 是我们的断言写错了，
+          #   不是签名没生效。
+          #
+          # 【正确做法】
+          #   用 apksigner verify --print-certs，它直接读 v2/v3 的签名块，
+          #   输出 Signer #1 certificate SHA-256 digest。
+          #   apksigner 在 Android SDK build-tools 里，Flutter 环境已自带。
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT" "$ANDROID_HOME" /usr/local/lib/android/sdk \
+            -name apksigner -type f 2>/dev/null | sort -r | head -1)
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER=$(command -v apksigner || true)
+          fi
+          echo "apksigner=$APKSIGNER"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::找不到 apksigner（Android SDK build-tools 缺失）"
             exit 1
           fi
+
+          echo '=== 签名方案 ==='
+          "$APKSIGNER" verify --verbose "$A" | grep -iE 'Verified using v[0-9] scheme' || true
+
           echo '=== 实际证书 ==='
-          keytool -printcert -file "$F" | grep -E 'Owner|SHA256'
-          ACT=$(keytool -printcert -file "$F" | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-F' 'a-f')
+          "$APKSIGNER" verify --print-certs "$A" | grep -iE 'Signer #1 certificate (DN|SHA-256 digest)'
+
+          ACT=$("$APKSIGNER" verify --print-certs "$A" \
+            | grep -i 'Signer #1 certificate SHA-256 digest' \
+            | sed 's/.*digest: *//' | tr -d ':' | tr 'A-F' 'a-f' | tr -d ' ')
           echo "expect=$EXPECT"
           echo "actual=$ACT"
           if [ "$ACT" != "$EXPECT" ]; then
             echo "::error::签名指纹不匹配 —— 不是一代官方身份"
             exit 1
           fi
-          echo "✅ 签名 = 一代官方身份"
+          echo "✅ 签名 = 一代官方身份（v2/v3）"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
