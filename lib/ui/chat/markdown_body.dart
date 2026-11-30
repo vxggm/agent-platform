@@ -585,17 +585,74 @@ class _InlineText extends StatelessWidget {
     var i = 0;
     while (i < src.length) {
       // 行内代码 `xxx`
+      //
+      // 【这里是「AI 回答整块代码被吞进行内代码」的根因，务必看懂】
+      //   旧逻辑只做了一件事：从 i 往后找**下一个**反引号当收尾。
+      //   于是 AI 写「示例：```python」这种（正文里先说一句，再用三反引号开围栏）
+      //   会命中下面这条灾难链：
+      //     · 正文 `示例：` 里的那个单反引号被当成行内代码的**开头**
+      //     · indexOf('`', i+1) 找到了围栏的**第一个**反引号当收尾
+      //     · 于是 `python` 被判成行内代码（截图里正是这个样子）
+      //     · 剩下的两个反引号 + 整段代码，继续被后面的逻辑当行内代码吃
+      //   → 整块 python 代码变成一行灰底的行内代码，缩进/换行全丢。
+      //
+      // 【正确做法：实测反引号**连续长度**】
+      //   Markdown 规范里行内代码的定界符是「N 个连续反引号」，
+      //   收尾必须是「同样 N 个」。所以：
+      //     · 数出开头连续反引号个数 n
+      //     · n >= 3 立刻放弃（那是块级围栏，交给上层 _parseStatic 处理）
+      //     · 收尾必须也是恰好 n 个连续反引号
+      //   这样单反引号永远不可能"跨过"三反引号围栏。
       if (src[i] == '`') {
-        final end = src.indexOf('`', i + 1);
-        if (end > i) {
-          flush();
-          spans.add(TextSpan(
-            text: src.substring(i + 1, end),
-            style: inlineCodeStyle,
-          ));
-          i = end + 1;
+        // 数开头连续反引号
+        var openEnd = i;
+        while (openEnd < src.length && src[openEnd] == '`') {
+          openEnd++;
+        }
+        final n = openEnd - i;
+
+        // n >= 3 = 代码围栏，不是行内代码。原样输出，别吞。
+        if (n >= 3) {
+          buf.write(src.substring(i, openEnd));
+          i = openEnd;
           continue;
         }
+
+        // 找「恰好 n 个」的收尾
+        var j = openEnd;
+        var closeAt = -1;
+        while (j < src.length) {
+          if (src[j] == '`') {
+            var k = j;
+            while (k < src.length && src[k] == '`') {
+              k++;
+            }
+            // 连续长度必须与开头一致
+            if (k - j == n) {
+              closeAt = j;
+              break;
+            }
+            j = k; // 长度不符，跳过这一整段反引号
+            continue;
+          }
+          j++;
+        }
+
+        if (closeAt > openEnd) {
+          flush();
+          spans.add(TextSpan(
+            text: src.substring(openEnd, closeAt),
+            style: inlineCodeStyle,
+          ));
+          i = closeAt + n;
+          continue;
+        }
+
+        // 没有配对的收尾：把开头的反引号当普通字符写出去，
+        // 绝不能"什么都不做"就 i++ —— 那样会丢掉字符。
+        buf.write(src.substring(i, openEnd));
+        i = openEnd;
+        continue;
       }
 
       // 粗体 **xxx** 或 __xxx__
