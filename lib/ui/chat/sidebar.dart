@@ -324,6 +324,32 @@ class SessionSidebar extends StatelessWidget {
       ],
     );
   }
+  /// 删除确认。
+  ///
+  /// 【为什么一定要二次确认】
+  ///   会话是不可撤销的删除（文件直接删）。长按很容易误触，
+  ///   没有确认框的话用户一不小心就丢一整段对话。
+  Future<void> _confirmDelete(BuildContext context, SessionItem s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除会话'),
+        content: Text('「${s.title}」将被永久删除，无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: AColors.danger),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) onDelete?.call(s.id);
+  }
 }
 
 /// 底部四宫格按钮：22dp 图标 + 10sp 文字 + 12dp 圆角。
@@ -361,30 +387,5 @@ class _FooterAction extends StatelessWidget {
     );
   }
 
-  /// 删除确认。
-  ///
-  /// 【为什么一定要二次确认】
-  ///   会话是不可撤销的删除（文件直接删）。长按很容易误触，
-  ///   没有确认框的话用户一不小心就丢一整段对话。
-  Future<void> _confirmDelete(BuildContext context, SessionItem s) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除会话'),
-        content: Text('「${s.title}」将被永久删除，无法恢复。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: TextButton.styleFrom(foregroundColor: AColors.danger),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) onDelete?.call(s.id);
-  }
+
 }

@@ -4,6 +4,9 @@ publish_to: 'none'
 version: 6.0.0+100
 
 environment:
+  # Flutter 3.50.1 自带 Dart 3.14。
+  # 下限 3.27（原值），不写上限 —— 让新老环境都能 pub get，
+  # CI 实际用 3.50.1（见 workflow env.FLUTTER_VERSION）。
   sdk: ^3.6.0
   flutter: ">=3.27.0"
 
@@ -37,17 +40,25 @@ dependencies:
   # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
   # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
   # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
-  # ⚠ 不能直接从 pub.dev 装，必须用本地打过补丁的副本：
-  #   0.7.4 / 0.7.3 → 依赖 Flutter 内部 API `RenderObjectWithLayoutCallbackMixin`，
-  #     该 mixin 在 Flutter 3.27 已删除 → "Type ... not found"。
-  #   0.7.2 → 内部用 `hashValues(...)`，该函数在 Flutter 3.27 已删除
-  #     → "The method 'hashValues' isn't defined for the class 'FontOptions'"。
-  #   两条路都被堵死，所以把 0.7.2 的源码拷进 third_party/ 并打了补丁：
-  #     options.dart 里 hashValues(a,b,c) → Object.hash(a,b,c)（两处，行为等价）
-  #   以后升级 Flutter 若再报此类错误，就在 third_party 里继续打补丁，
-  #   不要改回 pub.dev 的版本号。
-  flutter_math_fork:
-    path: third_party/flutter_math_fork
+  # 版本策略：跟着 pub.dev 最新走，不再锁老版本。
+  #
+  # 【为什么之前一直踩坑，根因在哪】
+  #   之前在 CI 里钉的是 Flutter 3.27.4（一年半前的版本），
+  #   于是 0.7.4 报 `RenderObjectWithLayoutCallbackMixin` 找不到
+  #   （该 mixin 在 3.27 已被移除），0.7.2 报 `hashValues` 不存在
+  #   （该函数在 3.27 已被移除）—— 两个版本都挂，看起来像包坏了，
+  #   其实是**我们自己的 Flutter 太老**。
+  #
+  # 【现在的做法】
+  #   CI 的 Flutter 升到 3.50.1（当前 stable），本包直接用 pub.dev 版本。
+  #   证据：pub.dev 的 pana 就是用 Flutter 3.50.0 / Dart 3.14.0 分析的，
+  #   该包拿到 140/160 分，Pass static analysis 30/50（扣分是 lint 风格
+  #   问题，不是编译错误），说明它能正常编译。
+  #
+  # 【教训】
+  #   依赖报「Flutter 内部 API 找不到」时，先想是不是我们的 SDK 太旧，
+  #   不要反过来去锁依赖的旧版本 —— 那只会越锁越旧，最后全盘卡死。
+  flutter_math_fork: ^0.7.4
 
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。

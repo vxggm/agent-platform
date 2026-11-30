@@ -552,8 +552,8 @@ class _RootHostState extends State<_RootHost> {
               // 点「继续上次」→ 直接进对话
               onContinueLast: (_) => _goChat(),
               // 点最近会话 → 也是进对话（会话切换后续接持久化）
-              onOpenSession: (id) {
-                final m = _sessions.where((e) => e.id == id);
+              onOpenSession: (card) {
+                final m = _sessions.where((e) => e.id == card.id);
                 if (m.isNotEmpty) {
                   _openSession(m.first.id, m.first.title);
                 } else {
