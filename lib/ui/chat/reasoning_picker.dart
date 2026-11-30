@@ -178,7 +178,7 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
                 ),
               ),
 
-              const Text(
+              Text(
                 '思考深度',
                 textAlign: TextAlign.center,
                 style: TextStyle(
