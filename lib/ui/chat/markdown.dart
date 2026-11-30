@@ -908,7 +908,7 @@ class _MdImageState extends State<MdImage> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 10,
-                  fontFamily: kMonoFallback,
+                  fontFamilyFallback: kMonoFallback,
                   color: AColors.muted.withValues(alpha: 0.5),
                 ),
               ),

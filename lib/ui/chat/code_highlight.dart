@@ -702,19 +702,10 @@ class CodeHighlighter {
   }
 
   /// 把一行 token 转成 TextSpan 列表。
-  static List<TextSpan> spansOf(
-    List<CodeToken> tokens,
-    TextStyle base,
-    CodePalette palette,
-  ) {
-    return tokens
-        .map((t) => TextSpan(
-              text: t.text,
-              style: base.copyWith(color: palette.colorOf(t.kind)),
-            ))
-        .toList();
-  }
-
+  ///
+  /// 【注意】真正的实现放在类末尾的 spansOf（接受 List<InlineSpan>），
+  ///   这里之前误留了一份 TextSpan 版，导致「spansOf is already declared」编译失败。
+  ///   已在下方删除重复定义，只保留一处。
   static bool _isDigit(String c) {
     final u = c.codeUnitAt(0);
     return u >= 0x30 && u <= 0x39;

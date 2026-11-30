@@ -346,7 +346,13 @@ class AppLog {
   /// 标记文件：进程正常结束时删掉。下次启动发现还在 → 上次是异常退出。
   static const _cleanMarker = '.session_clean';
 
-  Future<Directory?> _markerDir() => _crashDir;
+  /// 标记文件所在目录。
+  ///
+  /// 【为什么要 async】签名是 Future<Directory?>，可以直接返回 Future.value，
+  /// 但更稳妥是包成 async 函数——之前写成 `=> _crashDir` 会报
+  /// "A value of type 'Directory?' can't be returned from a function
+  ///  with return type 'Future<Directory?>'"，因为同步返回值不会自动包装。
+  Future<Directory?> _markerDir() async => _crashDir;
 
   Future<void> markSessionStart() async {
     try {
