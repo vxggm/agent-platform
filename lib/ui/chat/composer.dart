@@ -22,6 +22,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
+import '../auto_model_logo.dart';
 
 /// 附件项（对应 Kotlin ChatAttachment.Item 的最小字段集）。
 class ComposerAttachment {
@@ -440,6 +441,9 @@ class _ActionIconButton extends StatelessWidget {
 }
 
 /// 模型按钮：只放品牌 LOGO，22dp。
+///
+/// 与一代 Kotlin `ModelChip` 完全一致：
+///   圆角 10dp 的点击热区 + 4dp padding + 内部 AutoModelLogo(22dp)。
 class _ModelChip extends StatelessWidget {
   const _ModelChip({required this.name, required this.onTap});
 
@@ -453,41 +457,7 @@ class _ModelChip extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.all(4),
-        child: _ModelLogo(name: name, size: 22),
-      ),
-    );
-  }
-}
-
-/// 模型 LOGO 兜底实现：认不出品牌时用首字母圆角块。
-/// Android 侧是 AutoModelLogo（androidsvg 加载 assets/icons/*.svg），
-/// Flutter 侧用 flutter_svg 加载同一批资源，认不出就退化成首字母。
-class _ModelLogo extends StatelessWidget {
-  const _ModelLogo({required this.name, required this.size});
-
-  final String name;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final initial = name.trim().isEmpty
-        ? '?'
-        : name.trim().characters.first.toUpperCase();
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: AColors.accentSoft,
-        borderRadius: BorderRadius.circular(size * 0.28),
-      ),
-      alignment: Alignment.center,
-      child: Text(
-        initial,
-        style: TextStyle(
-          fontSize: size * 0.5,
-          fontWeight: FontWeight.w600,
-          color: AColors.accent,
-        ),
+        child: AutoModelLogo(name: name, size: 22),
       ),
     );
   }

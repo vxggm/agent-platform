@@ -24,6 +24,13 @@ dependencies:
   # 足够读流；不引 dio（省一份体积）。
   http: ^1.2.2
 
+  # ---- 模型品牌图标 ----
+  # assets/icons/ 里 48 个是 SVG（lobehub 图标集，带 linearGradient），
+  # Flutter 没有内置 SVG 渲染器，必须靠 flutter_svg。
+  # ⚠ 不用 flutter_svg 的替代方案（把 SVG 预转 PNG）会丢品牌渐变色，
+  #   一代 Kotlin 版正是因为 ImageVector 不支持渐变才专门上 androidsvg。
+  flutter_svg: ^2.0.17
+
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。
   # 键名与 Android 侧 SharedPreferences 保持一致，方便将来迁移。
@@ -40,8 +47,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # 模型品牌 SVG/PNG 图标目录。等 assets/icons/ 建好并放入 55 个文件后
-  # 再取消注释，否则 flutter build 会报
-  # "unable to find directory entry in pubspec.yaml"。
-  # assets:
-  #   - assets/icons/
+  # 模型品牌图标：55 个（48 SVG + 7 PNG），共 216,053 字节。
+  # 与一代 app/src/main/assets/icons/ 逐字节一致。
+  # ⚠ 之前这段是注释掉的，所以就算写了加载代码也读不到 ——
+  #   主人反馈「模型供应商的图标没搬过来」就是这么来的。
+  assets:
+    - assets/icons/
+    - assets/branding/
