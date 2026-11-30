@@ -116,6 +116,18 @@ class ChatController extends ChangeNotifier {
   ///   finally 不执行、isBusy 降不下来。详见 stop() 的注释。
   Completer<void>? _completer;
 
+  /// 当前这一轮流式输出的代号。
+  ///
+  /// 【为什么需要它】
+  ///   中断 / 立刻再发一句之后，旧那轮的网络回调可能还会到达
+  ///   （onData / onError / onDone 各来一次）。没有代号的话：
+  ///     · 迟到的 chunk 会把已中断的消息又写长一截
+  ///     · 迟到的 onDone 会把新一轮的 _phase 误置成 idle
+  ///     · 旧 send() 的 finally 会把新一轮的 _sub / _completer 清成 null
+  ///       → 新一轮再也收不到「停止」信号
+  ///   每次 send() 取号，stop() 与下一次 send() 都 ++，回调一发号即失效。
+  int _streamGen = 0;
+
   // 节流：16ms 内多次变化只通知一次
   Timer? _notifyTimer;
   bool _notifyPending = false;
@@ -245,6 +257,10 @@ class ChatController extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
 
+    // 本轮取号：之后所有回调都要先验证「我还是当前这一轮」。
+    // ⚠ 必须声明在 try 外面 —— finally 里要用它判断「该不该清理共享字段」。
+    final gen = ++_streamGen;
+
     try {
       // 3. 组请求消息（历史 + 本轮）
       final history = _messages
@@ -260,6 +276,8 @@ class ChatController extends ChangeNotifier {
 
       _sub = stream.listen(
         (chunk) {
+          // 迟到的旧轮 chunk：这一轮已经被中断/替换，直接丢弃
+          if (gen != _streamGen) return;
           acc.apply(chunk);
           // 每次事件都刷新占位消息的内容
           placeholder.message = acc.snapshot();
@@ -270,6 +288,7 @@ class ChatController extends ChangeNotifier {
           _schedulePersist();
         },
         onError: (Object e, StackTrace st) {
+          if (gen != _streamGen) return;
           _lastError = _friendlyError(e);
           placeholder.errorText = _lastError;
           placeholder.streaming = false;
@@ -279,6 +298,7 @@ class ChatController extends ChangeNotifier {
           if (!completer.isCompleted) completer.complete();
         },
         onDone: () {
+          if (gen != _streamGen) return;
           placeholder.message = acc.snapshot();
           placeholder.streaming = false;
           _lastUsage = acc.usage;
@@ -292,23 +312,33 @@ class ChatController extends ChangeNotifier {
 
       await completer.future;
     } catch (e) {
-      _lastError = _friendlyError(e);
-      placeholder.errorText = _lastError;
-      placeholder.streaming = false;
-      _phase = ChatPhase.error;
-      notifyListeners();
+      if (_phase == ChatPhase.streaming) {
+        _lastError = _friendlyError(e);
+        placeholder.errorText = _lastError;
+        placeholder.streaming = false;
+        _phase = ChatPhase.error;
+        notifyListeners();
+      }
     } finally {
-      await _sub?.cancel();
-      _sub = null;
+      // 只有「我还是当前这一轮」才允许清理共享字段。
+      // 否则中断后立刻再发一句时，旧 send() 的 finally 会把
+      // 新一轮刚设好的 _sub / _completer 一起清成 null。
+      if (gen == _streamGen) {
+        // 不该 await：Stream.cancel() 在长连 SSE 上可能永不返回，
+        // await 会把整个收尾链连同 UI 状态一起冻住。见 stop() 注释。
+        unawaited(_sub?.cancel());
+        _sub = null;
+        _acc = null;
+        _streamingMessage = null;
+        if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
+        _completer = null;
+        notifyListeners();
+        flush();
+      }
       acc.dispose();
-      _acc = null;
-      _streamingMessage = null;
-      if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
-      _completer = null;
-      notifyListeners();
-      flush();
     }
   }
+
 
   /// 中断当前生成（保留已收到的内容）。
   ///
@@ -327,21 +357,36 @@ class ChatController extends ChangeNotifier {
   ///   修法：把 completer 提到字段层，stop() 里显式 complete 它。
   Future<void> stop() async {
     if (!isBusy) return;
-    await _sub?.cancel();
-    _sub = null;
+
+    // ① 先让本轮作废：之后所有迟到的 chunk / onDone / onError 都会被
+    //    gen != _streamGen 挡掉，不会再往界面上写内容。
+    _streamGen++;
+
+    // ② 【顺序关键】先把 UI 状态置成 idle 并通知，再去做取消。
+    //    原来第一句是 `await _sub?.cancel()`：SSE 是长连接，
+    //    Stream.cancel() 在某些情况下 Future 永不返回，
+    //    await 卡住 → 后面的 _phase/_notifyListeners 全都跑不到
+    //    → 按钮点了等于没点。所以取消只能是「发起但不等待」。
     final msg = _streamingMessage;
     final acc = _acc;
     if (msg != null && acc != null) {
       msg.message = acc.snapshot();
       msg.streaming = false;
     }
+    final sub = _sub;
+    _sub = null;
+    _acc = null;
+    _streamingMessage = null;
     _phase = ChatPhase.idle;
     notifyListeners();
 
-    // 关键：放掉 send() 里的 await，让 finally 正常收尾
+    // ③ 放掉 send() 里的 await，让它的 finally 正常收尾
     final c = _completer;
-    if (c != null && !c.isCompleted) c.complete();
     _completer = null;
+    if (c != null && !c.isCompleted) c.complete();
+
+    // ④ 真正断开网络：不 await，卡住也不影响界面
+    if (sub != null) unawaited(sub.cancel());
 
     await flush();
   }

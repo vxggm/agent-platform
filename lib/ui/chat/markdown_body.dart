@@ -229,18 +229,66 @@ class MarkdownBody extends StatelessWidget {
       }
 
       // --- 代码围栏 ---
-      if (trimmed.startsWith('```')) {
-        final lang = trimmed.substring(3).trim();
+      //
+      // 【为什么不能只判「行首是 ```」】
+      //   AI 极爱这么写：
+      //       一段稍微长一点的代码```python
+      //       def f(): ...
+      //       ```
+      //   反引号前面粘了半句正文。旧逻辑只认行首，于是这一行进不了围栏分支，
+      //   _startsKnownBlock 也不认它 → 整段 python 被段落分支当普通文字吞掉，
+      //   源码里的 ``` 原样露在气泡里 —— 就是主人截图那个样子。
+      //
+      //   现在：只要本行**含有** ``` 且后面跟的是合理的语言标签，就当围栏起点，
+      //   把前面的零头单独渲染成一段正文。
+      //
+      // 【为什么还要校验标签形态】
+      //   不然正文里一句「用 ``` 三个反引号包裹」也会被当成开围栏，
+      //   把后面整段正文吞进代码块。合法标签只可能是 python / c++ / bash 这类。
+      final fence = _parseFence(trimmed);
+      if (fence != null) {
+        // 围栏前面的零头（如「一段稍微长一点的代码」）先吐成一段正文
+        if (fence.fenceAt > 0) {
+          final lead = trimmed.substring(0, fence.fenceAt).trim();
+          if (lead.isNotEmpty) {
+            out.add(_InlineText(
+              text: lead,
+              base: bodyStyle,
+              selectable: selectable,
+            ));
+          }
+        }
+
+        // A 类：开闭同行，直接出一个代码块
+        if (fence.inlineClosed) {
+          out.add(MdCodeBlock(
+            code: fence.inlineCode,
+            language: fence.lang.isEmpty ? null : fence.lang,
+          ));
+          i++;
+          continue;
+        }
+
+        // B / C 类：往下收集到闭合围栏
         final buf = <String>[];
+        if (fence.inlineCode.isNotEmpty) buf.add(fence.inlineCode);
         i++;
-        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        // 闭合判定放宽成 contains：AI 也常写「代码结束```」
+        while (i < lines.length && !lines[i].contains('```')) {
           buf.add(lines[i]);
           i++;
         }
-        if (i < lines.length) i++; // 跳过闭合围栏
+        if (i < lines.length) {
+          // 闭合行前面可能还有零头，一并算进代码里（宁可多留不可丢）
+          final closeLine = lines[i];
+          final closeAt = closeLine.indexOf('```');
+          final tail = closeLine.substring(0, closeAt).trimRight();
+          if (tail.isNotEmpty) buf.add(tail);
+          i++;
+        }
         out.add(MdCodeBlock(
           code: buf.join('\n'),
-          language: lang.isEmpty ? null : lang,
+          language: fence.lang.isEmpty ? null : fence.lang,
         ));
         continue;
       }
@@ -443,7 +491,12 @@ class MarkdownBody extends StatelessWidget {
     if (t.startsWith(r'$$') || t.startsWith(r'\[')) return true;
 
     // 代码围栏
-    if (t.startsWith('```')) return true;
+    //
+    // ⚠ 直接调 _parseFence，不再自己写一份判断。
+    //   两边判定必须**逐字一致**：一旦这里比上游宽或窄，就会出现
+    //   「段落 break 了但没人接」的空档 —— 轻则内容被吞，
+    //   重则 buf 为空、i 不推进，主线程死循环黑屏。
+    if (_parseFence(t) != null) return true;
 
     // 表格：必须以 | 开头 **且** 下一行是分隔行，与上游分支完全同条件
     if (t.startsWith('|') &&
@@ -481,6 +534,74 @@ class MarkdownBody extends StatelessWidget {
     return false;
   }
 
+  /// 判断一行是否是「开围栏」，是则返回解析结果。
+  ///
+  /// 【为什么抽成函数】
+  ///   `_parseStatic` 的分支判定和 `_startsKnownBlock` 的 break 判定
+  ///   必须**逐字一致**。之前两边各写一遍，改了一个忘了另一个，
+  ///   就直接出现「上游不认领、这里认领」的空档 → 内容被吞或死循环。
+  ///   现在两边都调它，物理上不可能跑偏。
+  ///
+  /// 【三种合法形态】
+  ///   A. 同行闭合：```python print(1)```
+  ///   B. 纯开围栏：```   或   ```python
+  ///   C. 开围栏 + 同行首行代码：```python import os
+  /// 其余（正文里只是「提到」反引号）一律不认领。
+  ///
+  /// 【为什么允许围栏前面有正文】
+  ///   AI 极爱写「一段稍微长一点的代码```python」这种，反引号粘在
+  ///   半句话后面。只认行首就会让整段代码被当普通文字吞掉 —— 主人
+  ///   截图看到的就是这个。允许前缀，把前缀单独渲染成一段正文。
+  static _Fence? _parseFence(String trimmed) {
+    final fenceAt = trimmed.indexOf('```');
+    if (fenceAt < 0) return null;
+
+    final rest = trimmed.substring(fenceAt + 3).trim();
+
+    // 语言标签：只认 ASCII 形态（python / c++ / bash / c# / .env …）
+    const labelPat = r'^([A-Za-z0-9_+\-.#]{1,20})(?:\s+|$)';
+
+    /// 取「标签 + 后面剩下的代码」。
+    /// 没有合法标签时整段都算代码（宁可把 `x` 当代码，也别把整行吞掉）。
+    (String, String) splitLabel(String s) {
+      final m = RegExp(labelPat).firstMatch(s);
+      if (m == null) return ('', s.trim());
+      return (m.group(1)!, s.substring(m.end).trim());
+    }
+
+    final closeIdx = rest.indexOf('```');
+    if (closeIdx >= 0) {
+      // A：同行闭合   ```python print(1)```
+      final (lang, code) = splitLabel(rest.substring(0, closeIdx).trim());
+      return _Fence(
+        fenceAt: fenceAt,
+        lang: lang,
+        inlineCode: code,
+        inlineClosed: true,
+      );
+    }
+
+    if (rest.isEmpty) {
+      // B：裸围栏   ```
+      return _Fence(
+        fenceAt: fenceAt,
+        lang: '',
+        inlineCode: '',
+        inlineClosed: false,
+      );
+    }
+
+    // C：标签 + 可能的首行代码   ```python import os
+    final (lang, code) = splitLabel(rest);
+    if (lang.isEmpty) return null; // 不像标签 → 正文里只是提到反引号
+    return _Fence(
+      fenceAt: fenceAt,
+      lang: lang,
+      inlineCode: code,
+      inlineClosed: false,
+    );
+  }
+
   static bool _isTableSeparator(String line) {
     final t = line.trim();
     if (!t.startsWith('|')) return false;
@@ -506,6 +627,28 @@ class MarkdownBody extends StatelessWidget {
       return TextAlign.left;
     }).toList();
   }
+}
+
+/// 代码围栏的解析结果（`_parseFence` 返回值）。
+class _Fence {
+  const _Fence({
+    required this.fenceAt,
+    required this.lang,
+    required this.inlineCode,
+    required this.inlineClosed,
+  });
+
+  /// 反引号在这一行里的起始下标（>0 说明前面粘着正文，要先单独渲染）。
+  final int fenceAt;
+
+  /// 语言标签（可能为空字符串）。
+  final String lang;
+
+  /// 围栏后同一行里的代码（A / C 类会有，B 类为空）。
+  final String inlineCode;
+
+  /// 开闭是否在同一行（A 类 true，B / C 类 false）。
+  final bool inlineClosed;
 }
 
 /// 列表节点（解析期中间结构）。
