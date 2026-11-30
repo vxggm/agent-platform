@@ -34,31 +34,34 @@ dependencies:
   #   一代 Kotlin 版正是因为 ImageVector 不支持渐变才专门上 androidsvg。
   flutter_svg: ^2.0.17
 
-  # ---- 数学公式（LaTeX）----
+  # ---- 数学公式（LaTeX / KaTeX）----
   # 为什么必须引：AI 回答数学/物理问题时大量输出 $...$ 与 $$...$$，
-  # 不渲染就变成一堆反斜杠乱码（主人反馈「没支持渲染公式」就是这个）。
-  # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
-  # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
-  # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
-  # 用本地打过补丁的 0.7.4（third_party/）。
+  # 不渲染就变成一堆反斜杠乱码。
   #
-  # 【为什么不能直接用 pub.dev 的版本 —— 这是踩了很久的坑，说清楚】
-  #   上游 0.7.4 的 layout_builder_baseline.dart 里用了：
-  #     RenderObjectWithLayoutCallbackMixin + runLayoutCallback()
-  #   这两个 API 在 Flutter 3.35+ 被官方**彻底移除**。于是：
-  #     · Flutter 3.27.4 → 编译报 `Type ... not found`（六个平台全挂）
-  #     · Flutter 3.50.1 → **同样报 not found**（不是我们版本旧，是上游没跟上）
-  #   而我一开始误判成「我们 Flutter 太老」，又去锁 0.7.2，
-  #   结果 0.7.2 用 `hashValues`（同样已被删）—— 两个版本都挂。
-  #   pub.dev 的 140/160 分只有「静态分析」，不跑真实编译，所以评分页看不出问题。
+  # 【选型过程（查过一圈，别再走回头路）】
+  #   · flutter_math_fork（曾经用过）→ 三年没更新，内部用了
+  #     `RenderObjectWithLayoutCallbackMixin`，该 mixin 在 Flutter 3.35+
+  #     被官方彻底移除。Flutter 3.27 报错、3.50 也报错，**任何版本都编不过**。
+  #   · flutter_tex 5.3.0（2026-11 仍活跃）→ 它的 Math2SVG 看着像纯 Dart，
+  #     实际内部是**隐藏 WebView + MathJax**（见其 tex_rendering_server_mobile.dart），
+  #     且 pub.dev 平台栏不含 Android。不适合。
+  #   · ratex / ratex_dart → Rust 引擎 + cargokit 编译 + FFI，要求 Dart SDK ^3.10，
+  #     且要编 Rust 产物。重，且 CI 风险高。
   #
-  # 【补丁内容】
-  #   只重写了 layout_builder_baseline.dart 一个文件：
-  #     把自研 RenderObject 换成官方 LayoutBuilder（布局阶段构建，语义一致）。
-  #   已知退化：行内公式里根号/定界符的基线对齐可能差 1~2px（块级无影响）。
-  #   详见 third_party/flutter_math_fork/PATCH_NOTES.md
-  flutter_math_fork:
-    path: third_party/flutter_math_fork
+  # 【最终选择：katex + katex_dart】
+  #   · 纯 Dart 的 KaTeX 官方移植（不是 Dart 版 KaTeX 的 fork），
+  #     解析后产出**后端无关的 box tree**，Flutter 侧用 CustomPaint 直接画。
+  #     **没有任何 WebView / 没有 FFI / 没有平台原生代码**，六平台通吃。
+  #   · 提供两个 API，正好覆盖我们的两种用法：
+  #       Math(tex, displayMode: true)   → 块级公式（独占一行、居中）
+  #       mathSpan(tex)                  → 行内公式（WidgetSpan，基线自动对齐）
+  #   · 自带 KaTeX 字体（体积约 2.5MB）。
+  #   · 2026-07 发布，仍在维护。
+  #
+  # ⚠ 版本：包要求 Dart SDK ^3.11 → 对应 Flutter 3.42+。
+  #   我们的 CI 是 3.50.1（Dart 3.14），满足。
+  katex: ^1.0.0
+  katex_dart: ^0.1.1
 
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。

@@ -1,24 +1,31 @@
-// LaTeX 数学公式渲染。
+// LaTeX 数学公式渲染（基于 katex + katex_dart）。
 //
 // 【为什么要单独一个文件】
 //   公式有两种形态，排版规则完全不同：
 //     · 块级 $$...$$ 或 \[...\]：独占一行、居中、可横向滚动（长公式不能被截断）
 //     · 行内 $...$ 或 \(...\)：必须跟着正文基线走，用 WidgetSpan 嵌进 TextSpan
-//   两者共享「剥壳」逻辑（extract），但渲染外壳不同，放一起便于对照。
+//   两者共享「剥壳」逻辑（extractLatex），但渲染外壳不同，放一起便于对照。
 //
-// 【为什么引 flutter_math_fork 而不是自研】
-//   一个能用的 TeX 排版引擎需要：字形度量、上下标基线计算、
-//   分式/根号/求和/积分/矩阵/花括号伸缩、括号匹配定界符……
-//   这是几千行的专业工程量，自研必然是半成品（公式一复杂就排版崩）。
-//   flutter_math_fork 是 flutter_math 的活跃维护分支，Operit 2.0 也在用，
-//   属于「别人验过、社区在维护」的稳妥选择。
+// 【为什么用 katex + katex_dart（选型血泪史，不要再走回去）】
+//   · flutter_math_fork → 三年没更新，内部用了
+//     `RenderObjectWithLayoutCallbackMixin`，该 mixin 在 Flutter 3.35+
+//     被官方彻底删除。3.27 编不过、3.50 也编不过，**任何版本都不行**。
+//     （pub.dev 上它显示 140 分只是因为没跑真实平台编译，只有静态分析。）
+//   · flutter_tex 5.3.0 → Math2SVG 看着像纯 Dart，实际内部是
+//     **隐藏 WebView + MathJax**，且平台声明不含 Android。
+//   · ratex / ratex_dart → Rust 引擎 + cargokit + FFI，要编 Rust 产物，
+//     对 CI 是不必要的风险。
+//   · katex + katex_dart（最终选择）→ 纯 Dart 的 KaTeX 移植，
+//     解析产出后端无关的 box tree，Flutter 用 CustomPaint 直接画。
+//     零 WebView、零 FFI、零平台原生代码，六平台通吃，自带 KaTeX 字体。
 //
-// 【没装字体也能渲染吗】
-//   能。TeX 公式主要靠的是字体里的数学区段字符 + 排版盒子拼装，
-//   系统自带的字体（Roboto/Noto）已覆盖希腊字母、运算符、箭头等常用符号。
-//   极少数特殊符号（如 \mathcal 的花体）可能回落到方框，属已知限制。
+// 【两个 API 分工】
+//   Math(tex, displayMode: true)  → 块级：占满一行、居中、外边距、横向可滚
+//   mathSpan(tex)                 → 行内：返回 InlineSpan，
+//                                   内部是 WidgetSpan(alignment: baseline)，
+//                                   公式基线与正文基线自动对齐
 import 'package:flutter/material.dart';
-import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:katex/katex.dart' as kx;
 
 import '../../theme/theme_store.dart';
 import 'markdown.dart';
@@ -38,7 +45,6 @@ String extractLatex(String raw) {
       s = s.substring(open.length, s.length - close.length).trim();
       return true;
     }
-    return false;
   }
 
   // 顺序敏感：$$ 必须早于 $
@@ -102,43 +108,48 @@ class MdMathBlock extends StatelessWidget {
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           physics: const BouncingScrollPhysics(),
-          child: Math.tex(
-            body,
-            mathStyle: MathStyle.display,
-            textStyle: TextStyle(
-              fontSize: kBodyFontSize + 1,
+          // 块级公式居中：横向滚动区内容不足一屏时也能居中
+          child: Center(
+            child: kx.Math(
+              body,
+              displayMode: true,
+              fontSize: kBodyFontSize + 2,
               color: AColors.ink,
-              height: 1.3,
-            ),
-            // 解析失败时别炸整个气泡，退回源码显示
-            onErrorFallback: (err) => Text(
-              tex,
-              style: kMonoBase.copyWith(
-                fontSize: kBodyFontSize - 1,
-                color: AColors.danger,
-              ),
+              // 解析失败时别炸整个气泡，退回源码显示
+              onError: (_) => _fallback(tex),
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _fallback(String raw) => Text(
+        raw,
+        style: kMonoBase.copyWith(
+          fontSize: kBodyFontSize - 1,
+          color: AColors.danger,
+        ),
+      );
 }
 
 /// 行内公式的 WidgetSpan 版本。
 ///
 /// 【为什么用 WidgetSpan 而不是 TextSpan】
-///   Math.tex 返回的是 Widget（内部是 RichText），没法直接塞进 TextSpan；
+///   katex 的 Math 是 Widget，没法直接塞进 TextSpan；
 ///   WidgetSpan 允许把任意 Widget 按基线嵌进行内，是标准做法。
-///   alignment 用 middle：公式的字面中心对齐正文中线，
-///   比 baseline 更稳（baseline 在分式/根号上会明显偏）。
+///   katex 的 mathSpan() 内部已经用
+///   WidgetSpan(alignment: PlaceholderAlignment.baseline,
+///              baseline: TextBaseline.alphabetic)
+///   并上报了自己的字母基线，所以分式/根号也不会跑偏
+///   —— 之前用 middle 对齐的土办法在分式上会明显偏，现在不需要了。
 class MdInlineMath extends StatelessWidget {
   const MdInlineMath({super.key, required this.tex, this.fontSize});
 
   final String tex;
   final double? fontSize;
 
-  /// 生成可直接放进 TextSpan.children 的 WidgetSpan。
+  /// 生成可直接放进 TextSpan.children 的 InlineSpan。
   ///
   /// 调用方拿到的就是 InlineSpan，不用关心内部是不是 Widget。
   static InlineSpan spanOf(String tex, {double? fontSize}) {
@@ -146,20 +157,15 @@ class MdInlineMath extends StatelessWidget {
     if (body.isEmpty) {
       return TextSpan(text: tex, style: bodyStyle);
     }
+    // fontSize 与正文一致，公式才会跟着正文字号缩放
     final size = fontSize ?? kBodyFontSize;
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 1.5),
-        child: Math.tex(
-          body,
-          mathStyle: MathStyle.text,
-          textStyle: TextStyle(fontSize: size, color: AColors.ink),
-          onErrorFallback: (err) => Text(
-            tex,
-            style: kMonoBase.copyWith(fontSize: size - 1, color: AColors.danger),
-          ),
-        ),
+    return kx.mathSpan(
+      body,
+      fontSize: size,
+      color: AColors.ink,
+      onError: (err) => TextSpan(
+        text: tex,
+        style: kMonoBase.copyWith(fontSize: size - 1, color: AColors.danger),
       ),
     );
   }
@@ -167,14 +173,11 @@ class MdInlineMath extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = extractLatex(tex);
-    return Math.tex(
+    return kx.Math(
       body,
-      mathStyle: MathStyle.text,
-      textStyle: TextStyle(
-        fontSize: fontSize ?? kBodyFontSize,
-        color: AColors.ink,
-      ),
-      onErrorFallback: (err) => Text(
+      fontSize: fontSize ?? kBodyFontSize,
+      color: AColors.ink,
+      onError: (_) => Text(
         tex,
         style: kMonoBase.copyWith(
           fontSize: (fontSize ?? kBodyFontSize) - 1,
