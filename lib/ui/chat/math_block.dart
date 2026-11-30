@@ -45,6 +45,7 @@ String extractLatex(String raw) {
       s = s.substring(open.length, s.length - close.length).trim();
       return true;
     }
+    return false;
   }
 
   // 顺序敏感：$$ 必须早于 $
@@ -116,7 +117,7 @@ class MdMathBlock extends StatelessWidget {
               fontSize: kBodyFontSize + 2,
               color: AColors.ink,
               // 解析失败时别炸整个气泡，退回源码显示
-              onError: (_) => _fallback(tex),
+              onError: (_, __) => _fallback(tex),
             ),
           ),
         ),
@@ -177,7 +178,7 @@ class MdInlineMath extends StatelessWidget {
       body,
       fontSize: fontSize ?? kBodyFontSize,
       color: AColors.ink,
-      onError: (_) => Text(
+      onError: (_, __) => Text(
         tex,
         style: kMonoBase.copyWith(
           fontSize: (fontSize ?? kBodyFontSize) - 1,

@@ -700,11 +700,11 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
                   SizedBox(
                     width: 18,
                     child: widget.streaming
-                        ? const ReasoningBreathingDot(
+                        ? ReasoningBreathingDot(
                             size: 6,
                             color: AColors.violet,
                           )
-                        : const Icon(
+                        : Icon(
                             Icons.lightbulb_outline,
                             size: 15,
                             color: AColors.violet,
@@ -723,7 +723,7 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
                         label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11.5,
                           height: 1.2,
                           fontWeight: FontWeight.w500,
@@ -800,7 +800,7 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
   /// 这里复用同一个 MarkdownBody，字体略小、颜色偏 muted。
   Widget _body({required bool selectable}) {
     return DefaultTextStyle.merge(
-      style: const TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
+      style: TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
       child: MarkdownBody(data: widget.text.trim(), selectable: selectable),
     );
   }
