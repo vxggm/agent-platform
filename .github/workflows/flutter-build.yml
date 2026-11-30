@@ -210,19 +210,34 @@ jobs:
           echo '=== 签名方案 ==='
           "$APKSIGNER" verify --verbose "$A" | grep -iE 'Verified using v[0-9] scheme' || true
 
-          echo '=== 实际证书 ==='
-          "$APKSIGNER" verify --print-certs "$A" | grep -iE 'Signer #1 certificate (DN|SHA-256 digest)'
+          # 【为什么先落盘再解析，不用管道链】
+          #   GitHub Actions 的 shell 是 `bash -e`，管道里任何一环返回非零
+          #   都会让整步直接退出。`grep` 匹配不到就是退出码 1，
+          #   于是 "证书那一行没匹配上" 会被误报成 "签名校验失败"。
+          #   上一轮就是这样挂的（v2 明明 verified=true）。
+          #   所以这里：先把输出写到文件，再逐条读取，中间不接任何会失败的管道。
+          "$APKSIGNER" verify --print-certs "$A" > /tmp/certs.txt 2>&1 || true
+          echo '--- print-certs 原文 ---'
+          cat /tmp/certs.txt || true
 
-          ACT=$("$APKSIGNER" verify --print-certs "$A" \
-            | grep -i 'Signer #1 certificate SHA-256 digest' \
-            | sed 's/.*digest: *//' | tr -d ':' | tr 'A-F' 'a-f' | tr -d ' ')
+          ACT=$(python3 - <<'PY'
+import re
+try:
+    txt = open('/tmp/certs.txt', encoding='utf-8', errors='replace').read()
+except Exception:
+    print('')
+    raise SystemExit(0)
+m = re.search(r'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', txt)
+print(m.group(1).replace(':', '').lower() if m else '')
+PY
+)
           echo "expect=$EXPECT"
           echo "actual=$ACT"
           if [ "$ACT" != "$EXPECT" ]; then
             echo "::error::签名指纹不匹配 —— 不是一代官方身份"
             exit 1
           fi
-          echo "✅ 签名 = 一代官方身份（v2/v3）"
+          echo "✅ 签名 = 一代官方身份（v2）"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
