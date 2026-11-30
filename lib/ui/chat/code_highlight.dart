@@ -85,14 +85,14 @@ class CodePalette {
       plain: AColors.ink,
       keyword: a,
       string: AColors.success,
-      number: AColors.warn,
+      number: AColors.warning,
       comment: AColors.muted.withValues(alpha: 0.45),
       func: bright,
       type: deep,
       operator: AColors.muted,
       punct: AColors.muted,
       literal: AColors.danger,
-      annotation: AColors.warn,
+      annotation: AColors.warning,
       variable: AColors.ink,
     );
   }
@@ -744,5 +744,31 @@ class CodeHighlighter {
   static bool _isUpperStart(String w) {
     final u = w.codeUnitAt(0);
     return u >= 0x41 && u <= 0x5A;
+  }
+
+  /// 把一行的 token 列表转成可渲染的 TextSpan 列表。
+  ///
+  /// 【为什么要单独一个方法】
+  ///   highlight() 只负责语义分类（跟 UI 无关，方便单测）；
+  ///   颜色和样式由渲染层决定，所以拆成两步。
+  ///   baseStyle 传来代码块的等宽样式，颜色按 token 类别覆盖。
+  static List<InlineSpan> spansOf(
+    List<CodeToken> tokens,
+    TextStyle baseStyle,
+    CodePalette palette,
+  ) {
+    // 空行必须给一个占位 span，否则这一行高度塌成 0，行号会错位
+    if (tokens.isEmpty) {
+      return [TextSpan(text: ' ', style: baseStyle)];
+    }
+    return [
+      for (final t in tokens)
+        TextSpan(
+          text: t.text,
+          style: t.kind == TokKind.plain
+              ? baseStyle
+              : baseStyle.copyWith(color: palette.colorOf(t.kind)),
+        ),
+    ];
   }
 }

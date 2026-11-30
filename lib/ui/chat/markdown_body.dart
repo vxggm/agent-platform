@@ -241,32 +241,85 @@ class MarkdownBody extends StatelessWidget {
         continue;
       }
 
-      // --- 段落：收集到空行或下一个块起始 ---
+      // --- 段落：收集到空行或下一个「确实有分支认领」的块起始 ---
+      //
+      // 【⚠️ 这里是上一版卡死黑屏的根因，务必看清楚】
+      //   旧写法 break 条件是「看起来像块」的宽松前缀判断
+      //   （t.startsWith('#') / startsWith('|') / 正则 ^[-*+]\s+ 等），
+      //   但上游的分支判定比它严格得多（比如表格还要求下一行是分隔行、
+      //   标题要求 # 后有空格）。于是出现这种行：
+      //     |           ← 像表格，但没有分隔行，表格分支不认领
+      //     #标题       ← 像标题，但 # 后没空格，标题分支不认领
+      //     -abc        ← 像列表，但 - 后没空格，列表分支不认领
+      //   段落的 while 立刻 break → buf 为空 → 既不产出 Widget 也不 i++
+      //   → 外层 while 的 i 原地不动 → UI 线程死循环 → 一渲染就黑屏卡死。
+      //
+      //   现在改成：break 条件由 _startsKnownBlock() 统一判定，
+      //   它和上游每个分支的判定逻辑一一对应；并且最后加了「保底吃掉一行」，
+      //   保证任何输入下 i 都必然推进，结构上不可能再死循环。
       final buf = <String>[];
       while (i < lines.length) {
-        final t = lines[i].trim();
-        if (t.isEmpty ||
-            t.startsWith('```') ||
-            t.startsWith('|') ||
-            t.startsWith('#') ||
-            t.startsWith('>') ||
-            RegExp(r'^[-*+]\s+').hasMatch(t) ||
-            RegExp(r'^\d+\.\s+').hasMatch(t) ||
-            RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(t)) {
-          break;
-        }
+        if (_startsKnownBlock(lines, i)) break;
         buf.add(lines[i]);
         i++;
       }
-      if (buf.isNotEmpty) {
-        out.add(_InlineText(
-          text: buf.join('\n'),
-          base: bodyStyle,
-          selectable: selectable,
-        ));
+      if (buf.isEmpty) {
+        // 保底：这一行不属于任何已知块，也要强行消费掉，绝不允许 i 不前进
+        buf.add(lines[i]);
+        i++;
       }
+      out.add(_InlineText(
+        text: buf.join('\n'),
+        base: bodyStyle,
+        selectable: selectable,
+      ));
     }
     return out;
+  }
+
+  /// 判断 lines[i] 是否真的是「另一个分支会认领的块起始」。
+  ///
+  /// 【为什么必须精确】见上面段落分支的注释：这个函数一旦比上游分支宽松，
+  /// 就会出现「A break 了但 B 不接」的空档，直接把主线程锁死。
+  /// 所以这里的每个条件都必须与 _parse 里的分支判定逐字对齐。
+  static bool _startsKnownBlock(List<String> lines, int i) {
+    final t = lines[i].trim();
+
+    // 空行：段落结束
+    if (t.isEmpty) return true;
+
+    // 代码围栏
+    if (t.startsWith('```')) return true;
+
+    // 表格：必须以 | 开头 **且** 下一行是分隔行，与上游分支完全同条件
+    if (t.startsWith('|') &&
+        i + 1 < lines.length &&
+        _isTableSeparator(lines[i + 1])) {
+      return true;
+    }
+
+    // 独立图片：整行只有一个 ![alt](url)
+    if (RegExp(r'^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$')
+        .hasMatch(t)) {
+      return true;
+    }
+
+    // 标题：必须是 1~6 个 # 后面跟空白
+    if (RegExp(r'^#{1,6}\s+').hasMatch(t)) return true;
+
+    // 分割线：整行只有 - * _
+    if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(t)) return true;
+
+    // 引用
+    if (t.startsWith('>')) return true;
+
+    // 无序列表：- * + 后必须跟空白
+    if (RegExp(r'^[-*+]\s+').hasMatch(t)) return true;
+
+    // 有序列表：数字 + 点 + 空白
+    if (RegExp(r'^\d+\.\s+').hasMatch(t)) return true;
+
+    return false;
   }
 
   static bool _isTableSeparator(String line) {
