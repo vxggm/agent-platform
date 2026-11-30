@@ -314,45 +314,6 @@ class _AiConfigPageState extends State<AiConfigPage> {
           QSpace.xxl,
         ),
         children: [
-          // ---------------- 快捷预设 ----------------
-          const QSectionTitle('快捷预设'),
-          QStaggeredIn(
-            index: 0,
-            child: QCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '官方模型（自建网关，按余额计费）',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: AColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    kHubBaseUrl,
-                    style: TextStyle(fontSize: 10.5, color: AColors.muted),
-                  ),
-                  const SizedBox(height: QSpace.md),
-                  QButton(
-                    label: '一键填入官方网关',
-                    style: QButtonStyle.outline,
-                    icon: Icons.bolt,
-                    onTap: () {
-                      setState(() {
-                        _kind = ProviderKind.openaiChat;
-                        _baseUrlCtrl.text = kHubBaseUrl;
-                        _testResult = null;
-                      });
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-
           // ---------------- 协议 ----------------
           const QSectionTitle('协议'),
           QStaggeredIn(
@@ -527,7 +488,6 @@ class _AiConfigPageState extends State<AiConfigPage> {
           // 切协议时，如果 baseUrl 还是上一个的默认值，就自动换成新的
           final oldDefaults = [
             ...ProviderKind.values.map((e) => e.defaultBaseUrl),
-            kHubBaseUrl,
           ];
           if (oldDefaults.contains(_baseUrlCtrl.text.trim())) {
             _baseUrlCtrl.text = k.defaultBaseUrl;
