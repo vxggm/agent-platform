@@ -214,23 +214,21 @@ jobs:
           #   GitHub Actions 的 shell 是 `bash -e`，管道里任何一环返回非零
           #   都会让整步直接退出。`grep` 匹配不到就是退出码 1，
           #   于是 "证书那一行没匹配上" 会被误报成 "签名校验失败"。
-          #   上一轮就是这样挂的（v2 明明 verified=true）。
-          #   所以这里：先把输出写到文件，再逐条读取，中间不接任何会失败的管道。
+          #   所以这里：先把输出写到文件，再逐条读取。
+          #
+          # 【为什么不用 python3 heredoc 解析】
+          #   heredoc 里的 python 代码必须顶格写，而 YAML 的 `run: |` 块
+          #   要求每一行都保持相同缩进；一旦顶格，YAML 立刻解析失败，
+          #   表现为 run 秒挂、一个 job 都不产生。所以这里全部用纯 shell。
           "$APKSIGNER" verify --print-certs "$A" > /tmp/certs.txt 2>&1 || true
           echo '--- print-certs 原文 ---'
           cat /tmp/certs.txt || true
 
-          ACT=$(python3 - <<'PY'
-import re
-try:
-    txt = open('/tmp/certs.txt', encoding='utf-8', errors='replace').read()
-except Exception:
-    print('')
-    raise SystemExit(0)
-m = re.search(r'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)', txt)
-print(m.group(1).replace(':', '').lower() if m else '')
-PY
-)
+          # 抽 SHA-256：形如
+          #   Signer #1 certificate SHA-256 digest: 986e7b18...
+          # 先取含关键字的行，再取冒号后那段，最后去掉分隔冒号和空格。
+          ACT=$(sed -n 's/.*Signer #1 certificate SHA-256 digest: *//p' /tmp/certs.txt \
+                | head -1 | tr -d ':[:space:]' | tr 'A-F' 'a-f')
           echo "expect=$EXPECT"
           echo "actual=$ACT"
           if [ "$ACT" != "$EXPECT" ]; then
