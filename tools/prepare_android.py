@@ -62,31 +62,39 @@ GROOVY_INSIDE = '''    // ======================================================
 
 # ---- Kotlin DSL 版 ----
 #
-# 【为什么要拆成「块外读属性」+「块内 signingConfigs」】
-#   Flutter 3.50.1 带的 AGP 9.0 默认开启 android.newDsl=true。
-#   在 newDsl 下 `android { }` 收到的类型是
-#   `com.android.build.api.dsl.ApplicationExtension`，
-#   **它不是 Kotlin 脚本的普通 lambda 作用域**：
-#     · 里面声明 `val x = ...` 会报 "Unresolved reference" 一类的
-#       script compilation error（实测 12 个错全挤在这几行）；
-#     · 顶层 import 也不再能"漂"到 plugins{} 之前去。
-#   所以写法必须改成：
-#     ① 属性读取放到 `android { }` **外面**，用顶层 val；
-#     ② 全部用**全限定名**（java.util.Properties / java.io.FileInputStream），
-#        这样根本不需要任何 import，绕开 import 位置争议；
-#     ③ `android { }` 里面只留 signingConfigs（干净的 DSL 调用）。
+# 【为什么不能用 java.util.Properties（这是踩穿的坑）】
+#   Flutter 3.50.1 的 android/app/build.gradle.kts 是 **Kotlin 脚本**。
+#   Kotlin 脚本里 `java` 会被解析成一个隐式接收者（类似的还有 `plugins`、
+#   `project` 等脚本作用域成员），所以 `java.util.Properties` 直接报
+#       Unresolved reference 'util'
+#       Unresolved reference 'io'
+#   连锁导致 .use{load(it)} / getProperty 全部无法解析（实测 12 个错）。
+#   在 .gradle（Groovy）里没这个问题，但 Flutter 3.50 生成的是 .kts。
+#
+# 【现在的做法：不碰 java.*，全部走 Gradle 自己的 API】
+#   rootProject.file(...)   → Gradle 的 Project.file，读路径
+#   file.text               → java.io.File.text 扩展（Gradle 已注入）
+#   .trim().lines()         → 纯 Kotlin 解析 key=value，不用 Properties
+#   这样既没有 java.* 引用，也不需要任何 import。
 KTS_BEFORE = '''// ============================================================
 // CI 注入（tools/prepare_android.py）
-// 签名属性在 android {} 之外读取：AGP 9 的 newDsl 不允许在
-// android {} 里声明局部变量。全部用全限定名，因此无需 import。
+//
+// 签名配置读取：不用 java.util.Properties（Kotlin 脚本里 `java` 会被
+// 解析成脚本作用域的隐式接收者，导致 Unresolved reference 'util'）。
+// 这里用 Gradle 的 Project.file + File.text 读原文，手工 split 成 Map。
 // ============================================================
-val ws2Props = java.util.Properties().apply {
+val ws2Signing: Map<String, String> = run {
     val f = rootProject.file("key.properties")
-    if (f.exists()) {
-        java.io.FileInputStream(f).use { load(it) }
-    }
+    if (!f.exists()) return@run emptyMap()
+    f.readText()
+        .lines()
+        .map { it.trim() }
+        .filter { it.contains('=') && !it.startsWith('#') }
+        .associate {
+            val i = it.indexOf('=')
+            it.substring(0, i).trim() to it.substring(i + 1).trim()
+        }
 }
-val ws2HasStore = ws2Props.getProperty("storeFile") != null
 
 '''
 
@@ -94,12 +102,12 @@ KTS_INSIDE = '''    // ========================================================
     // CI 注入（tools/prepare_android.py）
     // ========================================================
     signingConfigs {
-        if (ws2HasStore) {
+        if (ws2Signing["storeFile"] != null) {
             create("%s") {
-                storeFile = file(ws2Props.getProperty("storeFile")!!)
-                storePassword = ws2Props.getProperty("storePassword")
-                keyAlias = ws2Props.getProperty("keyAlias")
-                keyPassword = ws2Props.getProperty("keyPassword")
+                storeFile = file(ws2Signing["storeFile"]!!)
+                storePassword = ws2Signing["storePassword"]
+                keyAlias = ws2Signing["keyAlias"]
+                keyPassword = ws2Signing["keyPassword"]
             }
         }
     }
