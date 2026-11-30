@@ -66,6 +66,42 @@ class ProviderConfig {
   final String? reasoningEffort;
   final Map<String, String> extraHeaders;
 
+  /// 复制并覆盖部分字段。
+  ///
+  /// 【为什么必须有它】
+  ///   调思考深度只需要改 reasoningEffort 一个字段，但 ProviderConfig
+  ///   是 const 不可变的。没有 copyWith 就只能手写全部 8 个字段，
+  ///   一旦将来加字段就漏 —— 已经踩过一次（加 extraHeaders 时）。
+  ///   ⚠ reasoningEffort 用哨兵值区分「不改」与「改成 null」：
+  ///     不传 = 保持原值；显式传 null = 清空（关闭思考深度时要这样）。
+  ProviderConfig copyWith({
+    ProviderKind? kind,
+    String? baseUrl,
+    String? apiKey,
+    String? model,
+    int? maxTokens,
+    double? temperature,
+    String? systemPrompt,
+    Object? reasoningEffort = _unset,
+    Map<String, String>? extraHeaders,
+  }) {
+    return ProviderConfig(
+      kind: kind ?? this.kind,
+      baseUrl: baseUrl ?? this.baseUrl,
+      apiKey: apiKey ?? this.apiKey,
+      model: model ?? this.model,
+      maxTokens: maxTokens ?? this.maxTokens,
+      temperature: temperature ?? this.temperature,
+      systemPrompt: systemPrompt ?? this.systemPrompt,
+      reasoningEffort: identical(reasoningEffort, _unset)
+          ? this.reasoningEffort
+          : reasoningEffort as String?,
+      extraHeaders: extraHeaders ?? this.extraHeaders,
+    );
+  }
+
+  static const Object _unset = Object();
+
   String get trimmedBase {
     var b = baseUrl.trim();
     while (b.endsWith('/')) {

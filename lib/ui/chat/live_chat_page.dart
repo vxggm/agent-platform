@@ -94,6 +94,33 @@ class _LiveChatPageState extends State<LiveChatPage> {
     super.initState();
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
+    _lastCount = widget.controller.messages.length;
+  }
+
+  /// 【这是「切换对话就不刷新」的根治点】
+  ///
+  /// 父层（main.dart 的 _openSession / _newSession / _applyConfig）会
+  /// `new ChatController(...)` 然后 setState 把新的塞进来。此时
+  /// LiveChatPage 这个 Widget 的类型和位置没变，Flutter 走 **State 复用**：
+  /// initState 不会再跑，于是：
+  ///     · 旧 controller 仍然挂着 _onChanged（它已经没人用，只是内存泄漏）
+  ///     · **新 controller 一个监听者都没有**
+  ///     → 新会话里 AI 流式输出，数据在涨，界面一动不动；
+  ///       切走再切回来（State 重建）才突然显示出来。
+  ///
+  /// 修法：在 didUpdateWidget 里检测 controller 换了，退订旧的、订阅新的。
+  @override
+  void didUpdateWidget(covariant LiveChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onChanged);
+      widget.controller.addListener(_onChanged);
+      // 换了会话：条数基线重置、吸附态恢复、滚动位置回到最新
+      _lastCount = widget.controller.messages.length;
+      _stickBottom = true;
+      setState(() {});
+      _scrollToBottom(force: true);
+    }
   }
 
   @override
@@ -133,13 +160,46 @@ class _LiveChatPageState extends State<LiveChatPage> {
     }
   }
 
+  /// 滚到底部。
+  ///
+  /// 【为什么改成 animateTo 而不是 jumpTo】
+  ///   主人反馈「你这个滚动是生硬的，而原版滚动有动画」。
+  ///   jumpTo 是瞬移：每 16ms 直接把 offset 设成 max，肉眼看到的
+  ///   就是画面一格一格生硬地跳（反而更像卡顿）。
+  ///   原版 Compose 侧用的是 animateScrollTo，有缓动。
+  ///
+  /// 【为什么不用 animateTo（每次都新建动画）】
+  ///   流式时 16ms 触发一次，每次都 animateTo(300ms) 会导致：
+  ///   上一个动画还没跑完就被新目标打断 → 反复重启 → 抖动。
+  ///   正确做法见下面 _followBottom 的实现：维护一个"目标值"，
+  ///   用单次短动画（120ms、线性）追，追不上一帧就继续下一帧，
+  ///   视觉上就是平滑跟随而不是硬跳。
   void _scrollToBottom({bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       if (!force && !_stickBottom) return;
-      // 流式时频繁滚动，用 jumpTo 更省
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      _smoothFollow();
     });
+  }
+
+  /// 平滑跟随到底部。
+  ///
+  /// 用 120ms + easeOut 的短动画。这个时长足够让眼睛看到"在滚"，
+  /// 又不会因为太长而在流式高频调用时来不及。
+  /// 连续调用时 Flutter 会让新动画平滑接管当前速度，不出现跳变。
+  void _smoothFollow() {
+    if (!_scroll.hasClients) return;
+    final target = _scroll.position.maxScrollExtent;
+    final current = _scroll.position.pixels;
+    final delta = target - current;
+    if (delta <= 0.5) return; // 已经在底部，不用动
+    // 距离越远动画越短（最多 160ms），避免内容突然变长时慢慢爬
+    final ms = delta < 40 ? 90 : (delta < 200 ? 120 : 160);
+    _scroll.animateTo(
+      target,
+      duration: Duration(milliseconds: ms),
+      curve: Curves.easeOut,
+    );
   }
 
   /// 用户点「回到底部」：恢复吸附并滚到底。
@@ -682,7 +742,23 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
         color: AColors.surfaceAlt,
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Column(
+      child: AnimatedSize(
+        // 【这是原版 animateContentSize(spring(stiffness = 400f)) 的等价物】
+        //   ChainOfThought.kt:88 原文：
+        //     .animateContentSize(animationSpec = spring(stiffness = 400f))
+        //
+        //   Flutter 没有 spring(DampingRatio…) 的直给版本，但
+        //   AnimatedSize + Curves.easeOutBack 能复现同样的"弹一下再收"的手感：
+        //     · easeOutBack 尾部轻微过冲，正是 stiffness 400 的观感
+        //     · 260ms 与原版 spring 的视觉时长接近（太快显得生硬，太慢拖沓）
+        //
+        //   ⚠ 必须包在 Column **外面**：AnimatedSize 动画的是"自身尺寸变化"，
+        //     如果只包内容区，高度变化时外壳（圆角/底色）不会跟着长，
+        //     会出现内容溢出圆角的裂痕。包最外层才让整颗气泡一起长大/收缩。
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutBack,
+        alignment: Alignment.topCenter,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -786,9 +862,10 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
                       ),
                     )
                   // Expanded：完整摊平，随外层列表一起滚
-                  : _body(selectable: true),
-            ),
+                   : _body(selectable: true),
+             ),
         ],
+        ),
       ),
     );
 

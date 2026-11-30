@@ -20,6 +20,7 @@ import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
 import 'ui/chat/chat_controller.dart';
 import 'ui/chat/live_chat_page.dart';
+import 'ui/chat/reasoning_picker.dart';
 import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
@@ -197,6 +198,14 @@ class _RootHostState extends State<_RootHost> {
   /// 首帧之前先别渲染，避免闪一下占位页。
   bool _booting = true;
 
+  /// 当前思考深度档位。
+  ///
+  /// 【为什么放在 main 而不是 ChatController 里】
+  ///   思考深度是**跨会话共享的用户偏好**（换对话不该重置），
+  ///   而 ChatController 是「一个会话一个」，放进去会被会话切换清掉。
+  ///   它是发送参数的一部分，会随 ProviderConfig.reasoningEffort 传给 AiClient。
+  ReasoningLevel _reasoning = ReasoningLevel.medium;
+
   /// 对话控制器。配置变更时重建。
   ChatController? _chat;
 
@@ -302,6 +311,36 @@ class _RootHostState extends State<_RootHost> {
       await _newSession();
     } else {
       await _reloadSessions();
+    }
+  }
+
+  /// 弹出思考深度选择器，并把结果写进当前渠道配置（会持久化）。
+  ///
+  /// 【为什么要写进 ProviderConfig 而不是只存本地变量】
+  ///   AiClient 发请求时读的是 config.reasoningEffort：
+  ///     OpenAI 系 → reasoning_effort 字段
+  ///     Claude  → thinking.budget_tokens
+  ///     Gemini  → thinkingBudget
+  ///   所以必须把档位换算成 wire 值塞进 config，否则设了也不生效。
+  ///   同时 ConfigStore.save 落盘，重启后保持。
+  Future<void> _pickReasoning() async {
+    final picked = await showReasoningPicker(context, current: _reasoning);
+    if (picked == null || !mounted) return;
+
+    setState(() => _reasoning = picked);
+
+    // 同步进当前配置并持久化。没配置时（跳过了）也要记住档位，
+    // 等用户正式配置渠道后再一起写。
+    final base = _config;
+    if (base != null) {
+      final next = base.copyWith(
+        // OFF 时传 null，这样 AiClient 完全不发思考参数
+        reasoningEffort:
+            picked == ReasoningLevel.off ? null : picked.wireEffort,
+      );
+      setState(() => _config = next);
+      await ConfigStore.save(next);
+      _chat?.updateConfig(next);
     }
   }
 
@@ -521,7 +560,8 @@ class _RootHostState extends State<_RootHost> {
               onBack: openSidebar,
               onOpenMenu: openSidebar,
               onPickModel: () => _pushRoute(AppRoute.aiConfig),
-              onPickReasoning: () {},
+              reasoningLabel: _reasoning.label,
+              onPickReasoning: _pickReasoning,
               onNewChat: _newSession,
             );
 
