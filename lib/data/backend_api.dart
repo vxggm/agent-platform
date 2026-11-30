@@ -1,0 +1,484 @@
+// 账号 / 论坛 后端客户端。
+//
+// 【重要：本文件是照一代原版 Kotlin 代码抄的，不是照文档抄的】
+//   主人明确说过：「文档很有可能过时，不要完全按文档的来看原版代码里面怎么接后台端」。
+//   对照的一代源码：
+//     app/src/main/java/com/agentpad/workspace/data/UserStore.kt   (243 行)
+//     app/src/main/java/com/agentpad/workspace/data/ForumStore.kt  (185 行)
+//
+// 【原版与文档不一致的地方（以原版为准，这几条都已在代码里核对过）】
+//   1. 注册 / 登录 **不传 client_app**
+//      UserStore.kt:189 login 的 body 只有 username + password
+//      UserStore.kt:229 registerWithCode 的 body 只有 username/email/code/password
+//      文档 §2.2/§2.3 要求传，但线上实际不需要 —— 服务端不认这个字段。
+//
+//   2. 心跳是**双通道**：Authorization: Bearer 头 **+** body 里的 token
+//      UserStore.kt:203-206 注释原文：
+//        「Bearer header + body token 双通道（部分主机丢弃 Authorization 头）」
+//      只发 header 在某些网关下会 401。
+//
+//   3. 论坛发帖的 action 是 "post"，不是文档写的 "new_post"
+//      ForumStore.kt:147/151 → put("action", "post")
+//
+//   4. 论坛「我的身份」用 query 传 token，不是 header
+//      ForumStore.kt:79 → GET /api/forum_list.php?scope=me&token=$token
+//
+//   5. 论坛列表/详情返回体是 { code, data: { boards: [...] } }
+//      文档没写 data 里的键名，原版 ForumStore.kt:47-75 用的是
+//      optJSONArray("boards") / ("posts") / ("post") / ("replies")。
+//
+// 【已废弃的东西（别再捡回来）】
+//   一代 UserStore.kt:58-98 有一套 InfinityFree 免费主机的 JS 挑战处理
+//   （/aes.js + toNumbers 三段 hex 做 AES-CBC 解出 __test cookie 再重试）。
+//   主人已说明：「那套是以前用不起服务器的时候，用免费主机做后端的，
+//   现在已经是 VPS 了」——所以这里**完全不实现**挑战处理。
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// 后端根地址（与一代 UserStore.BASE_URL 一致）。
+const String kBackendBase = 'https://agentpad.ddns.ge';
+
+/// 后端业务错误。
+class ApiException implements Exception {
+  ApiException(this.code, this.message);
+  final int code;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// 当前登录用户。
+class AccountUser {
+  const AccountUser({
+    required this.username,
+    this.email = '',
+    this.createdAt = '',
+  });
+
+  final String username;
+  final String email;
+  final String createdAt;
+
+  static AccountUser fromJson(Map<String, dynamic> m) => AccountUser(
+        username: (m['username'] as String?) ?? '',
+        email: (m['email'] as String?) ?? '',
+        createdAt: (m['created_at'] as String?) ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'username': username,
+        'email': email,
+        'created_at': createdAt,
+      };
+}
+
+/// 账号接口（对应一代 UserStore）。
+class BackendApi {
+  BackendApi({http.Client? client}) : _http = client ?? http.Client();
+
+  final http.Client _http;
+
+  static const _kToken = 'backend_token_v1';
+  static const _kUser = 'backend_user_v1';
+
+  String _token = '';
+  AccountUser? _user;
+
+  String get token => _token;
+  AccountUser? get user => _user;
+  bool get loggedIn => _token.isNotEmpty;
+
+  // ---------------- 本地持久化 ----------------
+
+  Future<void> restore() async {
+    final sp = await SharedPreferences.getInstance();
+    _token = sp.getString(_kToken) ?? '';
+    final raw = sp.getString(_kUser);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final m = jsonDecode(raw);
+        if (m is Map) _user = AccountUser.fromJson(Map<String, dynamic>.from(m));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _save(String token, AccountUser u) async {
+    _token = token;
+    _user = u;
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_kToken, token);
+    await sp.setString(_kUser, jsonEncode(u.toJson()));
+  }
+
+  /// 清本地登录态（一代 UserStore.logout 就是 prefs.clear()）。
+  Future<void> logout() async {
+    _token = '';
+    _user = null;
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_kToken);
+    await sp.remove(_kUser);
+  }
+
+  // ---------------- 网络层 ----------------
+
+  Map<String, String> _headers({bool auth = false, bool json = false}) {
+    final h = <String, String>{
+      'Accept': '*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+    };
+    if (json) h['Content-Type'] = 'application/json; charset=utf-8';
+    // 一代是 Bearer header；注意心跳还会额外在 body 里带一份
+    if (auth && _token.isNotEmpty) h['Authorization'] = 'Bearer $_token';
+    return h;
+  }
+
+  Uri _uri(String path, [Map<String, String>? query]) =>
+      Uri.parse('$kBackendBase$path').replace(queryParameters: query);
+
+  /// 统一解析：**同时**看 HTTP 状态码与 body 里的 code。
+  ///
+  /// 一代 parse() 只是 JSONObject(text)，然后各处自己判
+  /// `code in 200..299 && resp.code == 200`。这里收拢成一处。
+  Map<String, dynamic> _parse(http.Response r) {
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(utf8.decode(r.bodyBytes));
+      if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      throw ApiException(
+        r.statusCode,
+        '服务器返回异常，请稍后再试（HTTP ${r.statusCode}）',
+      );
+    }
+
+    final bizCode = body?['code'] is int ? body!['code'] as int : r.statusCode;
+    final msg = (body?['msg'] as String?) ??
+        (body?['error'] as String?) ??
+        '';
+
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      throw ApiException(r.statusCode, msg.isEmpty ? 'HTTP ${r.statusCode}' : msg);
+    }
+    if (bizCode != 200) {
+      throw ApiException(bizCode, msg.isEmpty ? '错误 $bizCode' : msg);
+    }
+    final data = body?['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  Future<Map<String, dynamic>> _post(
+    String path,
+    Map<String, dynamic> payload, {
+    bool auth = false,
+  }) async {
+    final r = await _http.post(
+      _uri(path),
+      headers: _headers(auth: auth, json: true),
+      body: jsonEncode(payload),
+    );
+    return _parse(r);
+  }
+
+  Future<Map<String, dynamic>> _get(
+    String path, {
+    Map<String, String>? query,
+    bool auth = false,
+  }) async {
+    final r = await _http.get(_uri(path, query), headers: _headers(auth: auth));
+    return _parse(r);
+  }
+
+  // ---------------- 业务 ----------------
+
+  /// 发注册验证码。一代 sendCode:220。
+  Future<void> sendCode(String email) async {
+    await _post('/api/send_code.php', {'email': email.trim()});
+  }
+
+  /// 注册（注册即登录）。一代 registerWithCode:229 —— **不传 client_app**。
+  Future<AccountUser> register({
+    required String username,
+    required String email,
+    required String code,
+    required String password,
+  }) async {
+    final data = await _post('/api/register.php', {
+      'username': username.trim(),
+      'email': email.trim(),
+      'code': code.trim(),
+      'password': password,
+    });
+    return _accept(data, username.trim());
+  }
+
+  /// 登录。一代 login:188 —— body 只有 username + password。
+  Future<AccountUser> login({
+    required String username,
+    required String password,
+  }) async {
+    final data = await _post('/api/login.php', {
+      'username': username.trim(),
+      'password': password,
+    });
+    return _accept(data, username.trim());
+  }
+
+  Future<AccountUser> _accept(
+    Map<String, dynamic> data,
+    String fallbackName,
+  ) async {
+    final t = (data['token'] as String?) ?? '';
+    if (t.isEmpty) throw ApiException(500, '服务端没有返回 token');
+    final u = AccountUser(
+      username: (data['username'] as String?) ?? fallbackName,
+    );
+    await _save(t, u);
+    return u;
+  }
+
+  /// 当前用户信息。一代没有单独的 me()，
+  /// 但文档 /api/me.php 是实测可用的，保留作为「校验 token 是否还有效」。
+  Future<AccountUser> me() async {
+    try {
+      final data = await _get('/api/me.php', auth: true);
+      final u = AccountUser.fromJson(data);
+      await _save(_token, u);
+      return u;
+    } on ApiException catch (e) {
+      if (e.code == 401 || e.code == 403) await logout();
+      rethrow;
+    }
+  }
+
+  /// 心跳：**Bearer 头 + body token 双通道**（一代 heartbeat:203）。
+  /// 返回 24h 活跃数；token 失效会自动登出。
+  Future<int> heartbeat() async {
+    try {
+      final data = await _post(
+        '/api/heartbeat.php',
+        {'token': _token},
+        auth: true,
+      );
+      final v = data['active_count'];
+      if (v is int) return v;
+      return int.tryParse('$v') ?? 0;
+    } on ApiException catch (e) {
+      if (e.code == 401 || e.code == 403) await logout();
+      rethrow;
+    }
+  }
+}
+
+// ============================================================
+// 论坛
+// ============================================================
+
+class ForumBoard {
+  const ForumBoard({
+    required this.id,
+    required this.name,
+    this.description = '',
+  });
+
+  final int id;
+  final String name;
+  final String description;
+
+  static ForumBoard fromJson(Map<String, dynamic> m) => ForumBoard(
+        id: _asInt(m['id']),
+        name: (m['name'] as String?) ?? (m['title'] as String?) ?? '未命名',
+        description: (m['description'] as String?) ?? (m['desc'] as String?) ?? '',
+      );
+}
+
+class ForumPost {
+  const ForumPost({
+    required this.id,
+    required this.title,
+    this.author = '',
+    this.content = '',
+    this.boardId = 0,
+    this.createdAt = '',
+    this.replyCount = 0,
+    this.replies = const [],
+  });
+
+  final int id;
+  final String title;
+  final String author;
+  final String content;
+  final int boardId;
+  final String createdAt;
+  final int replyCount;
+  final List<ForumReply> replies;
+
+  static ForumPost fromJson(Map<String, dynamic> m) {
+    final rawReplies = m['replies'];
+    final replies = <ForumReply>[];
+    if (rawReplies is List) {
+      for (final e in rawReplies) {
+        if (e is Map) {
+          replies.add(ForumReply.fromJson(Map<String, dynamic>.from(e)));
+        }
+      }
+    }
+    return ForumPost(
+      id: _asInt(m['id']),
+      title: (m['title'] as String?) ?? '',
+      author: (m['author'] as String?) ?? (m['username'] as String?) ?? '',
+      content: (m['content'] as String?) ?? '',
+      boardId: _asInt(m['board_id']),
+      createdAt: (m['created_at'] as String?) ?? '',
+      replyCount: _asInt(m['reply_count']),
+      replies: replies,
+    );
+  }
+}
+
+class ForumReply {
+  const ForumReply({
+    required this.id,
+    this.author = '',
+    this.content = '',
+    this.createdAt = '',
+  });
+
+  final int id;
+  final String author;
+  final String content;
+  final String createdAt;
+
+  static ForumReply fromJson(Map<String, dynamic> m) => ForumReply(
+        id: _asInt(m['id']),
+        author: (m['author'] as String?) ?? (m['username'] as String?) ?? '',
+        content: (m['content'] as String?) ?? '',
+        createdAt: (m['created_at'] as String?) ?? '',
+      );
+}
+
+/// 论坛接口（对应一代 ForumStore）。
+class ForumApi {
+  ForumApi(this._api);
+
+  final BackendApi _api;
+
+  /// 板块列表。一代 ForumStore.boards:47 → scope=boards。
+  Future<List<ForumBoard>> boards() async {
+    final data = await _api._get(
+      '/api/forum_list.php',
+      query: {'scope': 'boards'},
+    );
+    return _list(data, 'boards', ForumBoard.fromJson);
+  }
+
+  /// 帖子列表。一代 posts:55 → scope=posts（可选 board_id）。
+  Future<List<ForumPost>> posts({int? boardId}) async {
+    final q = <String, String>{'scope': 'posts'};
+    if (boardId != null && boardId > 0) q['board_id'] = '$boardId';
+    final data = await _api._get('/api/forum_list.php', query: q);
+    return _list(data, 'posts', ForumPost.fromJson);
+  }
+
+  /// 帖子详情 + 回复。一代 postDetail:65 → scope=post&id=N。
+  ///
+  /// 返回体：data 里有 post 对象，replies 可能是同级的数组。
+  Future<ForumPost> postDetail(int id) async {
+    final data = await _api._get(
+      '/api/forum_list.php',
+      query: {'scope': 'post', 'id': '$id'},
+    );
+    final raw = data['post'];
+    final map = raw is Map ? Map<String, dynamic>.from(raw) : data;
+
+    // replies 可能在 data.replies，也可能在 post 里
+    if (!map.containsKey('replies') && data['replies'] is List) {
+      map['replies'] = data['replies'];
+    }
+    return ForumPost.fromJson(map);
+  }
+
+  /// 我的论坛身份。一代 myRole:79 → **query 传 token**，不是 header。
+  Future<int> myRole() async {
+    final data = await _api._get(
+      '/api/forum_list.php',
+      query: {'scope': 'me', 'token': _api.token},
+    );
+    return _asInt(data['role']);
+  }
+
+  /// 发帖。一代 createPost:144 → action = "post"（不是 new_post）。
+  Future<void> createPost({
+    required int boardId,
+    required String title,
+    required String content,
+  }) async {
+    await _api._post(
+      '/api/forum_action.php',
+      {
+        'action': 'post',
+        'board_id': boardId,
+        'title': title,
+        'content': content,
+        'token': _api.token,
+      },
+      auth: true,
+    );
+  }
+
+  /// 回帖。一代 reply:161。
+  Future<void> reply({required int postId, required String content}) async {
+    await _api._post(
+      '/api/forum_action.php',
+      {
+        'action': 'reply',
+        'post_id': postId,
+        'content': content,
+        'token': _api.token,
+      },
+      auth: true,
+    );
+  }
+
+  /// 通用动作（删帖/置顶/加精）。一代 action:178。
+  /// idName 一般是 "post_id"；value 用于置顶/加精的 0/1。
+  Future<void> action(
+    String action, {
+    String idName = 'post_id',
+    required int id,
+    int? value,
+  }) async {
+    final payload = <String, dynamic>{
+      'action': action,
+      idName: id,
+      'token': _api.token,
+    };
+    if (value != null) payload['value'] = value;
+    await _api._post('/api/forum_action.php', payload, auth: true);
+  }
+
+  // ---------------- 工具 ----------------
+
+  /// 从 data 里取数组并映射。兼容几种可能的键名与直接返回数组的情况。
+  static List<T> _list<T>(
+    Map<String, dynamic> data,
+    String key,
+    T Function(Map<String, dynamic>) map,
+  ) {
+    final raw = data[key] ?? data['list'] ?? data['items'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => map(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+}
+
+/// 后端经常把数字写成字符串，统一转换。
+int _asInt(Object? v) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse('${v ?? ''}') ?? 0;
+}
