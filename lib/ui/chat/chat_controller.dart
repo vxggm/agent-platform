@@ -108,6 +108,14 @@ class ChatController extends ChangeNotifier {
   StreamMessageAccumulator? _acc;
   ChatMessage? _streamingMessage;
 
+  /// 进行中那次 send() 的完成信号。
+  ///
+  /// 【为什么提到字段层】
+  ///   原来它是 send() 里的局部 Completer：只有 onDone/onError 能完成，
+  ///   stop() 碰不到它 → 中断后 send() 永远挂在 await 上，
+  ///   finally 不执行、isBusy 降不下来。详见 stop() 的注释。
+  Completer<void>? _completer;
+
   // 节流：16ms 内多次变化只通知一次
   Timer? _notifyTimer;
   bool _notifyPending = false;
@@ -246,7 +254,9 @@ class ChatController extends ChangeNotifier {
 
       // 4. 订阅流
       final stream = _client.stream(history, config);
+      // 提到字段层，让 stop() 也能完成它（否则中断后 send 永远不返回）
       final completer = Completer<void>();
+      _completer = completer;
 
       _sub = stream.listen(
         (chunk) {
@@ -294,12 +304,27 @@ class ChatController extends ChangeNotifier {
       _acc = null;
       _streamingMessage = null;
       if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
+      _completer = null;
       notifyListeners();
       flush();
     }
   }
 
   /// 中断当前生成（保留已收到的内容）。
+  ///
+  /// 【为什么必须把 completer 也完成掉，否则「中断」是假的】
+  ///   send() 的流程是：
+  ///       _sub = stream.listen(...);
+  ///       await completer.future;   // ← 只有 onDone / onError 会完成它
+  ///
+  ///   stop() 如果只做 _sub.cancel()，那么：
+  ///     · 订阅被取消，onDone **不会**再触发
+  ///     · completer 永远悬着 → send() 里的 await 永远不返回
+  ///     · finally 段（取消订阅、释放 accumulator、置 idle、flush）全部不执行
+  ///   表现就是：点了停止，界面看似停了，但 controller 内部一直挂在
+  ///   streaming 状态，下一句话发不出去（isBusy 恒真）。
+  ///
+  ///   修法：把 completer 提到字段层，stop() 里显式 complete 它。
   Future<void> stop() async {
     if (!isBusy) return;
     await _sub?.cancel();
@@ -312,6 +337,12 @@ class ChatController extends ChangeNotifier {
     }
     _phase = ChatPhase.idle;
     notifyListeners();
+
+    // 关键：放掉 send() 里的 await，让 finally 正常收尾
+    final c = _completer;
+    if (c != null && !c.isCompleted) c.complete();
+    _completer = null;
+
     await flush();
   }
 
