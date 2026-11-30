@@ -29,9 +29,40 @@ class MarkdownBody extends StatelessWidget {
   final String data;
   final bool selectable;
 
+  /// 解析结果缓存。
+  ///
+  /// 【这是「流式卡卡」的根治点】
+  ///   之前每次 build 都从头跑 _parse：逐行正则 + 逐字符扫描行内样式。
+  ///   流式时页面每 16ms setState 一次，十几条历史消息全部重解析，
+  ///   一条长回答就是几万字符 × 十几条 —— UI 线程被解析喂满，
+  ///   表现就是「明明 60fps 却一顿一顿」。
+  ///
+  ///   Flutter 没有 Compose 的 remember，所以自己做一个按文本内容做键的
+  ///   LRU：历史消息文本不变 → 永远命中；只有正在流式的那条会 miss。
+  static final Map<String, List<Widget>> _cache = <String, List<Widget>>{};
+  static const int _cacheMax = 40;
+
+  static List<Widget> _parseCached(String src, bool selectable) {
+    final key = selectable ? '1\u0000$src' : '0\u0000$src';
+    final hit = _cache[key];
+    if (hit != null) return hit;
+
+    final blocks = _parseStatic(src, selectable);
+
+    // 超出上限就丢掉最早插入的一批（InsertionOrder 天然近似 LRU）
+    if (_cache.length >= _cacheMax) {
+      final drop = _cache.keys.take(_cacheMax ~/ 2).toList();
+      for (final k in drop) {
+        _cache.remove(k);
+      }
+    }
+    _cache[key] = blocks;
+    return blocks;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final blocks = _parse(data);
+    final blocks = _parseCached(data, selectable);
     if (blocks.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -50,9 +81,107 @@ class MarkdownBody extends StatelessWidget {
   }
 
   // ============================================================
-  // 块级解析
+  // 列表解析相关（嵌套支持）
   // ============================================================
-  List<Widget> _parse(String src) {
+
+  /// 列表行正则：前导空白 + 标记 + 内容。
+  ///
+  /// 捕获组：1 = 前导空白，2 = 标记（- * + 或 1. / 2)），3 = 内容。
+  /// 【注意用未 trim 的原始行匹配】——
+  ///   层级完全靠捕获组 1 的长度还原，trim 一次信息就没了。
+  static final RegExp _listRe = RegExp(r'^(\s*)([-*+]|\d+[.)])\s+(.*)$');
+
+  /// 按缩进把扁平节点表建成树，再渲染成 Widget。
+  ///
+  /// 【算法：缩进栈】
+  ///   用一个「最后一次出现该缩进的节点」栈：
+  ///     遇到 indent > 栈顶缩进 → 挂到栈顶节点的 children，入栈
+  ///     遇到 indent == 栈顶缩进 → 同级，把栈顶换成当前节点
+  ///     遇到 indent < 栈顶缩进  → 弹栈直到找到合适层级
+  ///   这是所有 markdown 解析器处理嵌套列表的标准做法，
+  ///   好处是对「2 空格」「4 空格」「混合 tab」都自适应。
+  static Widget _renderListTree(List<_ListNode> flat, bool selectable) {
+    final roots = _buildListTree(flat);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final n in roots) _renderListNode(n, selectable, 0),
+      ],
+    );
+  }
+
+  static List<_ListNode> _buildListTree(List<_ListNode> flat) {
+    final roots = <_ListNode>[];
+    // 栈里存 (节点, 它的缩进)，栈底永远是第一个根节点
+    final stack = <_ListNode>[];
+
+    for (final node in flat) {
+      // 弹栈：找到第一个缩进严格小于当前节点的祖先
+      while (stack.isNotEmpty && stack.last.indent >= node.indent) {
+        stack.removeLast();
+      }
+      if (stack.isEmpty) {
+        roots.add(node);
+      } else {
+        stack.last.children.add(node);
+      }
+      stack.add(node);
+    }
+    return roots;
+  }
+
+  /// 渲染单个节点（含递归渲染子节点）。
+  ///
+  /// 缩进规则：每层 14dp（比正文行高略小，视觉上收得紧一些）；
+  /// 项目符号用 MdBullet 统一画，任务框用 MdTaskBox。
+  static Widget _renderListNode(
+    _ListNode node,
+    bool selectable,
+    int depth,
+  ) {
+    // 防御性深度上限：真遇到病态输入（几万层缩进）也不会把栈撑爆
+    if (depth > 8) {
+      return _InlineText(
+        text: node.content,
+        base: bodyStyle,
+        selectable: selectable,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(
+            left: depth * 14.0,
+            bottom: 3,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (node.isTask)
+                MdTaskBox(checked: node.checked)
+              else
+                MdBullet(ordered: node.ordered, index: node.ordinal),
+              Expanded(
+                child: _InlineText(
+                  text: node.content,
+                  base: bodyStyle,
+                  selectable: selectable,
+                ),
+              ),
+            ],
+          ),
+        ),
+        for (final child in node.children)
+          _renderListNode(child, selectable, depth + 1),
+      ],
+    );
+  }
+
+  static List<Widget> _parseStatic(String src, bool selectable) {
     final lines = src.replaceAll('\r\n', '\n').split('\n');
     final out = <Widget>[];
     var i = 0;
@@ -187,90 +316,79 @@ class MarkdownBody extends StatelessWidget {
         continue;
       }
 
-      // --- 无序列表（含任务框） ---
-      if (RegExp(r'^[-*+]\s+').hasMatch(trimmed)) {
-        final items = <Widget>[];
-        while (i < lines.length && RegExp(r'^[-*+]\s+').hasMatch(lines[i].trim())) {
-          var content = lines[i].trim().replaceFirst(RegExp(r'^[-*+]\s+'), '');
-          final task = RegExp(r'^\[([ xX])\]\s+(.*)$').firstMatch(content);
-          if (task != null) {
-            final checked = task.group(1)!.toLowerCase() == 'x';
-            content = task.group(2)!;
-            items.add(Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  MdTaskBox(checked: checked),
-                  Expanded(
-                    child: _InlineText(
-                      text: content,
-                      base: bodyStyle,
-                      selectable: selectable,
-                    ),
-                  ),
-                ],
-              ),
-            ));
-          } else {
-            items.add(Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const MdBullet(),
-                  Expanded(
-                    child: _InlineText(
-                      text: content,
-                      base: bodyStyle,
-                      selectable: selectable,
-                    ),
-                  ),
-                ],
-              ),
-            ));
-          }
-          i++;
-        }
-        out.add(Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: items,
-        ));
-        continue;
-      }
+      // --- 列表（无序 / 有序 / 任务框，支持任意层级嵌套） ---
+      //
+      // 【为什么重写：之前缩进被彻底丢弃】
+      //   旧实现用 lines[i].trim() 后匹配 ^[-*+]\s+，
+      //   trim 把缩进吃掉了，于是
+      //     - 父项
+      //       - 子项
+      //   两行都被当成同级，渲染成扁平的圆点列 —— 这就是
+      //   主人说的「输出格式无法嵌套」。
+      //
+      //   现做法：用**未 trim 的原始行**量出前导空格数作为层级，
+      //   先收集成扁平节点表，再按缩进栈递归建树。
+      //   制表符统一按 4 空格折算（tab 宽度不固定，必须先归一）。
+      if (_listRe.hasMatch(line)) {
+        final nodes = <_ListNode>[];
+        var orderedCounter = <int, int>{}; // 缩进 → 当前序号
 
-      // --- 有序列表 ---
-      if (RegExp(r'^\d+\.\s+').hasMatch(trimmed)) {
-        final items = <Widget>[];
-        var n = 1;
-        while (i < lines.length && RegExp(r'^\d+\.\s+').hasMatch(lines[i].trim())) {
-          final content =
-              lines[i].trim().replaceFirst(RegExp(r'^\d+\.\s+'), '');
-          items.add(Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                MdBullet(ordered: true, index: n),
-                Expanded(
-                  child: _InlineText(
-                    text: content,
-                    base: bodyStyle,
-                    selectable: selectable,
-                  ),
-                ),
-              ],
-            ),
-          ));
-          n++;
-          i++;
+        while (i < lines.length) {
+          final raw = lines[i];
+          final m = _listRe.firstMatch(raw);
+          if (m != null) {
+            final indentWidth =
+                m.group(1)!.replaceAll('\t', '    ').length;
+            final marker = m.group(2)!;
+            final isOrdered = !RegExp(r'^[-*+]$').hasMatch(marker);
+            var content = m.group(3)!;
+
+            // 任务框：- [ ] / - [x]
+            var isTask = false;
+            var checked = false;
+            final task =
+                RegExp(r'^\[([ xX])\]\s+(.*)$').firstMatch(content);
+            if (task != null) {
+              isTask = true;
+              checked = task.group(1)!.toLowerCase() == 'x';
+              content = task.group(2)!;
+            }
+
+            // 有序列表的序号按「同缩进层级」独立计数
+            final ordinal = isOrdered
+                ? (orderedCounter[indentWidth] =
+                    (orderedCounter[indentWidth] ?? 0) + 1)
+                : 0;
+
+            nodes.add(_ListNode(
+              indent: indentWidth,
+              ordered: isOrdered,
+              ordinal: ordinal,
+              content: content,
+              isTask: isTask,
+              checked: checked,
+            ));
+            i++;
+            continue;
+          }
+
+          // 空行：列表结束
+          if (raw.trim().isEmpty) break;
+
+          // 续行：缩进更深、且不是另一个块的开头 → 并入上一项
+          //   （markdown 常见的「列表项里换行继续写」）
+          if (RegExp(r'^\s+').hasMatch(raw) &&
+              nodes.isNotEmpty &&
+              !_startsKnownBlock(lines, i)) {
+            nodes.last.content = '${nodes.last.content} ${raw.trim()}';
+            i++;
+            continue;
+          }
+
+          break;
         }
-        out.add(Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: items,
-        ));
+
+        out.add(_renderListTree(nodes, selectable));
         continue;
       }
 
@@ -355,6 +473,11 @@ class MarkdownBody extends StatelessWidget {
     // 有序列表：数字 + 点 + 空白
     if (RegExp(r'^\d+\.\s+').hasMatch(t)) return true;
 
+    // 嵌套列表：原始行（未 trim）能匹配 _listRe 也算块起始。
+    // ⚠ 这一条必须加：上面两条用的是 trim 后的文本，只认顶层；
+    //   嵌套子项（有前导空格）会漏判，然后被段落分支当成普通文字吃掉。
+    if (_listRe.hasMatch(t)) return true;
+
     return false;
   }
 
@@ -385,8 +508,46 @@ class MarkdownBody extends StatelessWidget {
   }
 }
 
-/// 行内样式渲染：粗体 / 斜体 / 删除线 / 行内代码 / 链接。
+/// 列表节点（解析期中间结构）。
 ///
+/// 【为什么要先收集再建树】
+///   Markdown 的嵌套靠「缩进宽度」隐式表达，没有闭合标记。
+///   逐行扫描时无法预先知道某节点有没有子节点，
+///   所以先铺平成带 indent 的节点表，再按缩进栈一次性建树。
+///   这样任意深度都能正确嵌套，也不依赖固定的 2/4 空格约定。
+class _ListNode {
+  _ListNode({
+    required this.indent,
+    required this.ordered,
+    required this.ordinal,
+    required this.content,
+    required this.isTask,
+    required this.checked,
+  });
+
+  /// 前导空格宽度（tab 已折算成 4 空格）。
+  final int indent;
+
+  /// true = 有序列表，false = 无序列表。
+  final bool ordered;
+
+  /// 有序列表在本层级内的序号（从 1 开始）。
+  final int ordinal;
+
+  /// 该项正文（已剥掉标记与任务框）。
+  String content;
+
+  /// 是否任务框项。
+  final bool isTask;
+
+  /// 任务框是否勾选。
+  final bool checked;
+
+  /// 子节点（解析阶段为空，建树阶段填充）。
+  final List<_ListNode> children = <_ListNode>[];
+}
+
+/// 行内样式渲染：粗体 / 斜体 / 删除线 / 行内代码 / 链接。
 /// 用 TextSpan 手工拼：段落之间保留换行（softWrap），
 /// 整块可选（selectable）时用 SelectableText.rich。
 class _InlineText extends StatelessWidget {

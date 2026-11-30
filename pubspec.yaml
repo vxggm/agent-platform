@@ -37,7 +37,13 @@ dependencies:
   # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
   # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
   # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
-  flutter_math_fork: ^0.7.4
+  # ⚠ 版本必须锁死 0.7.2，不能用 ^：
+  #   0.7.3/0.7.4 引入了对 Flutter 内部 API
+  #   `RenderObjectWithLayoutCallbackMixin` 的依赖，而该 mixin 在
+  #   Flutter 3.27（我们 CI 的版本）里已被移除，编译直接报
+  #   "Type 'RenderObjectWithLayoutCallbackMixin' not found"，
+  #   六个平台全挂。0.7.2 是最后一个不依赖它的版本。
+  flutter_math_fork: 0.7.2
 
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。
