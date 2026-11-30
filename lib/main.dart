@@ -25,6 +25,7 @@ import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
 import 'ui/pages/ai_config_page.dart';
+import 'ui/pages/profile_picker.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';
@@ -323,6 +324,46 @@ class _RootHostState extends State<_RootHost> {
   ///     Gemini  → thinkingBudget
   ///   所以必须把档位换算成 wire 值塞进 config，否则设了也不生效。
   ///   同时 ConfigStore.save 落盘，重启后保持。
+  /// 点输入区的模型名 → 弹方案选择器（不再直接跳配置页）。
+  ///
+  /// 【为什么这是关键修复】
+  ///   原来 onPickModel 直接 _pushRoute(aiConfig)，用户只是想换个模型，
+  ///   却被扔进配置页重填一遍 key。一代的做法是「点一条即切换」，
+  ///   只有点「编辑」才进配置页。这里照一代语义实现。
+  ///
+  /// 【为什么切完要 _applyConfig】
+  ///   ChatController 持有 config 的副本，不重建就不会用新渠道。
+  ///   _applyConfig 会保留 sessionId / 标题 / 已有消息，只换 config，
+  ///   所以对话内容不会因为换模型而丢失。
+  Future<void> _pickProfile() async {
+    final profiles = await ConfigStore.loadProfiles();
+    final activeName = await ConfigStore.loadActiveProfileName();
+    if (!mounted) return;
+
+    // 一个方案都没有：直接进配置页新建，没有可选项可展示
+    if (profiles.isEmpty) {
+      _pushRoute(AppRoute.aiConfig);
+      return;
+    }
+
+    final picked = await showProfilePicker(
+      context,
+      profiles: profiles,
+      activeName: activeName,
+      onManage: () => _pushRoute(AppRoute.aiConfig),
+    );
+    if (picked == null || !mounted) return;
+
+    final target = profiles.firstWhere(
+      (p) => p.name == picked,
+      orElse: () => profiles.first,
+    );
+    // 记住选中项，重启后仍是这条
+    await ConfigStore.setActiveProfile(target.name);
+    if (!mounted) return;
+    _applyConfig(target.config);
+  }
+
   Future<void> _pickReasoning() async {
     final picked = await showReasoningPicker(context, current: _reasoning);
     if (picked == null || !mounted) return;
@@ -559,7 +600,7 @@ class _RootHostState extends State<_RootHost> {
               legacyUi: store.legacyUi,
               onBack: openSidebar,
               onOpenMenu: openSidebar,
-              onPickModel: () => _pushRoute(AppRoute.aiConfig),
+              onPickModel: _pickProfile,
               reasoningLabel: _reasoning.label,
               onPickReasoning: _pickReasoning,
               onNewChat: _newSession,
