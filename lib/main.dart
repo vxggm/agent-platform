@@ -5,9 +5,11 @@
 //   · AI 配置页可填 key（绝不硬编码）
 //   · 首次启动若没配 key，对话页提示去配置
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 
 import 'ai/ai_client.dart';
+import 'data/config_store.dart';
 import 'theme/palette.dart';
 import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
@@ -15,6 +17,7 @@ import 'ui/chat/chat_controller.dart';
 import 'ui/chat/live_chat_page.dart';
 import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
+import 'ui/design/q_design.dart';
 import 'ui/pages/ai_config_page.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
@@ -47,6 +50,24 @@ class AgentPlatformApp extends StatelessWidget {
     return MaterialApp(
       title: 'Workspace2',
       debugShowCheckedModeBanner: false,
+      // 【中文本地化】
+      //   不加这三个字段，系统内置控件（长按文本的 复制/粘贴/全选、
+      //   日期选择器、返回按钮 tooltip 等）会一路回落英文。
+      //   flutter_localizations 里带了 zh 的完整翻译，直接挂上即可，
+      //   不需要自己写 SelectionToolbar。
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('zh', 'CN'),
+        Locale('zh', 'TW'),
+        Locale('en', 'US'),
+      ],
+      // 强制中文：本 App 面向中文用户，不跟系统语言走，
+      // 避免「系统是英文时整个 App 又变英文」。
+      locale: const Locale('zh', 'CN'),
       themeMode: store.isDark ? ThemeMode.dark : ThemeMode.light,
       theme: _buildTheme(store.palette, Brightness.light),
       darkTheme: _buildTheme(store.palette, Brightness.dark),
@@ -94,18 +115,60 @@ class _RootHost extends StatefulWidget {
 }
 
 class _RootHostState extends State<_RootHost> {
-  /// 当前 AI 配置。默认空 —— 用户必须自己去配置页填。
+  /// 当前 AI 配置。冷启动时从 ConfigStore 读回——这是「每次进入都要重配」的修复点。
   ///
   /// ⚠ 绝不在这里写死任何 apiKey（= 主人的铁律）。
   ProviderConfig? _config;
+
+  /// 用户是否点了「跳过」。跳过时即便没配置也进对话页，
+  /// 只是顶部会提示去配置，发送时会报「未配置」。
+  bool _skipped = false;
+
+  /// 「跳过」时用的空配置。
+  /// 【为什么要给一个空配置而不是留 null】
+  ///   LiveChatPage 必须拿到一个 ChatController 才能渲染输入区。
+  ///   如果跳过时 _chat 还是 null，就只能继续显示占位页，跳过按钮等于白给。
+  ///   给空配置后界面完全可用，真发送时由 AiClient 抛错，
+  ///   _friendlyError 会把「Base URL 为空」这类原因明确显示出来。
+  static const _emptyConfig = ProviderConfig(
+    kind: ProviderKind.openaiChat,
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+  );
+
+  /// 首帧之前先别渲染，避免闪一下占位页。
+  bool _booting = true;
 
   /// 对话控制器。配置变更时重建。
   ChatController? _chat;
 
   /// 键：让 AppShell 能响应「跳转到某页」。
-  /// 用 GlobalKey 而不是把栈状态提到父层，
-  /// 因为 AppShell 是唯一知道当前栈的地方。
   final _shellKey = GlobalKey<AppShellState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
+
+  /// 启动时把上次的配置读回来。
+  Future<void> _boot() async {
+    final cfg = await ConfigStore.load();
+    final skipped = await ConfigStore.loadSkipped();
+    if (!mounted) return;
+    setState(() {
+      _config = cfg;
+      _skipped = skipped;
+      if (cfg != null) {
+        _chat = ChatController(config: cfg);
+      } else if (skipped) {
+        // 之前点过跳过：也给一个空配置的 controller，界面直接可用
+        _chat = ChatController(config: _emptyConfig);
+      }
+      _booting = false;
+    });
+  }
 
   @override
   void dispose() {
@@ -116,12 +179,16 @@ class _RootHostState extends State<_RootHost> {
   void _applyConfig(ProviderConfig cfg) {
     setState(() {
       _config = cfg;
+      _skipped = false;
       _chat?.dispose();
       _chat = ChatController(config: cfg);
     });
   }
 
   bool get _hasConfig => _config != null;
+
+  /// 是否可以直接进对话页：有配置，或用户主动跳过。
+  bool get _canEnterChat => _hasConfig || _skipped;
 
   /// 跳到指定页面（通过 AppShell 的公开方法）。
   void _go(AppRoute r) => _shellKey.currentState?.push(r);
@@ -231,6 +298,19 @@ class _RootHostState extends State<_RootHost> {
   Widget build(BuildContext context) {
     final store = context.watch<ThemeStore>();
 
+    // 读 prefs 是异步的，首帧先给个纯净的背景，避免闪一下占位页。
+    if (_booting) {
+      return Scaffold(
+        backgroundColor: AColors.paper,
+        body: Center(
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: AColors.accent,
+          ),
+        ),
+      );
+    }
+
     return AppShell(
       key: _shellKey,
       loggedIn: true,
@@ -248,6 +328,17 @@ class _RootHostState extends State<_RootHost> {
               initialBaseUrl: _config?.baseUrl ?? '',
               initialApiKey: _config?.apiKey ?? '',
               initialModel: _config?.model ?? '',
+              onBack: () => _shellKey.currentState?.pop(),
+              // 「跳过」：不保存，直接进对话页（提示条会告诉用户还没配）
+              onSkip: () {
+                setState(() {
+                  _skipped = true;
+                  if (_chat == null) {
+                    _chat = ChatController(config: _emptyConfig);
+                  }
+                });
+                _goChat();
+              },
               onSaved: (cfg) {
                 _applyConfig(cfg);
                 // 【为什么不能 Navigator.maybePop()】
@@ -259,17 +350,20 @@ class _RootHostState extends State<_RootHost> {
 
           // ---------------- 对话 ----------------
           case AppRoute.chat:
-            if (!_hasConfig || _chat == null) {
+            // 没配置且没跳过 → 才显示「先配置」占位
+            if (!_canEnterChat || _chat == null) {
               return _needConfig();
             }
             return LiveChatPage(
               controller: _chat!,
               title: '新对话',
-              subtitle: '${_config!.kind.label} · ${_config!.model}',
+              subtitle: _config == null
+                  ? '未配置 AI 渠道'
+                  : '${_config!.kind.label} · ${_config!.model}',
               legacyUi: store.legacyUi,
               onBack: openSidebar,
               onOpenMenu: openSidebar,
-              onPickModel: () {},
+              onPickModel: () => _pushRoute(AppRoute.aiConfig),
               onPickReasoning: () {},
               onNewChat: () => _chat?.clear(),
             );
@@ -306,33 +400,53 @@ class _RootHostState extends State<_RootHost> {
             );
 
           // ---------------- 其它页 ----------------
+          // 【为什么每一页都要传 onBack】
+          //   QScaffold 的返回箭头是 `if (onBack != null)` 才渲染的。
+          //   之前这些页面一个都没传，所以顶栏压根没有返回按钮 ——
+          //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
-            return SettingsPage(version: '6.0.0');
+            return SettingsPage(
+              version: '6.0.0',
+              onBack: () => _shellKey.currentState?.pop(),
+              onOpenModelChannels: () => _pushRoute(AppRoute.aiConfig),
+              onOpenProfile: () => _pushRoute(AppRoute.profile),
+            );
 
           case AppRoute.profile:
-            return const ProfilePage(
+            return ProfilePage(
               loggedIn: true,
               userName: '演示用户',
               sessionCount: 0,
               messageCount: 0,
               usedDays: 0,
+              onBack: () => _shellKey.currentState?.pop(),
             );
 
           case AppRoute.market:
-            return const MarketPage(plugins: []);
+            return MarketPage(
+              plugins: const [],
+              onBack: () => _shellKey.currentState?.pop(),
+            );
 
           case AppRoute.files:
-            return const FilesPage(
-              pathSegments: ['存储空间'],
-              entries: [],
+            return FilesPage(
+              pathSegments: const ['存储空间'],
+              entries: const [],
+              onBack: () => _shellKey.currentState?.pop(),
             );
 
           case AppRoute.forum:
-            return const ForumPage(topics: []);
+            return ForumPage(
+              topics: const [],
+              onBack: () => _shellKey.currentState?.pop(),
+            );
 
           case AppRoute.terminal:
-            return const Scaffold(
-              body: Center(child: Text('终端页待接入 backend')),
+            return QScaffold(
+              title: '终端',
+              subtitle: 'shell 待接入',
+              onBack: () => _shellKey.currentState?.pop(),
+              child: const Center(child: Text('终端页待接入 backend')),
             );
         }
       },

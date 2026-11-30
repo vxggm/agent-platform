@@ -193,8 +193,93 @@ def patch_manifests(root: pathlib.Path) -> None:
         s = p.read_text(encoding="utf-8")
         new, n = re.subn(r'android:label="[^"]*"', f'android:label="{LABEL}"', s)
         if n:
-            p.write_text(new, encoding="utf-8")
+            s = new
             print(f"  {p.name}: label -> {LABEL}")
+
+        # ---- INTERNET 权限 ----
+        # 【为什么必须加】
+        #   Flutter 模板的 src/main/AndroidManifest.xml **不带 INTERNET 权限**，
+        #   只有 debug/profile 的清单带。release 包因此完全没有网络能力，
+        #   所有 http 请求直接 SocketException —— 主人看到的
+        #   「每次都是网络连接失败」就是这么来的。
+        if "android.permission.INTERNET" not in s:
+            if "</manifest>" in s:
+                s = s.replace(
+                    "</manifest>",
+                    '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+                    "</manifest>",
+                )
+            else:
+                # 没有 manifest 结束标签：插在 <application 之前
+                s = s.replace(
+                    "<application",
+                    '<uses-permission android:name="android.permission.INTERNET"/>\n'
+                    "    <application",
+                    1,
+                )
+            print(f"  {p.name}: +INTERNET")
+
+        # ---- 允许明文 HTTP ----
+        # 用户可能把 Base URL 填成本机/局域网 http 地址（如 127.0.0.1:8080 的
+        # 中转网关）。Android 9+ 默认禁止明文，需要显式打开。
+        if "usesCleartextTraffic" not in s:
+            if "<application" in s:
+                s = re.sub(
+                    r"<application(\s|\n)",
+                    '<application android:usesCleartextTraffic="true"\\1',
+                    s,
+                    count=1,
+                )
+                print(f"  {p.name}: +usesCleartextTraffic")
+
+        p.write_text(s, encoding="utf-8")
+
+
+# ============================================================
+# 应用图标
+# ============================================================
+# 【为什么在这里做】
+#   android/ 目录是 CI 里 flutter create 现生成的，工作区里没有，
+#   所以图标只能在生成之后覆盖。
+#   源图放 assets/branding/ic_launcher.png（工作区里 应用图标_512_1.png 的副本）。
+ICON_SRC = "assets/branding/ic_launcher.png"
+
+# Flutter 生成的五个密度目录。直接把源图铺到每个目录里，
+# Android 运行时会按目标密度缩放，视觉上没问题；
+# 不想在这里做 5 套缩图是为了避免依赖 PIL/ImageMagick。
+ICON_DIRS = (
+    "mipmap-mdpi",
+    "mipmap-hdpi",
+    "mipmap-xhdpi",
+    "mipmap-xxhdpi",
+    "mipmap-xxxhdpi",
+)
+
+
+def patch_icon(root: pathlib.Path) -> None:
+    src = root / ICON_SRC
+    if not src.is_file():
+        print(f"  WARN: 找不到 {ICON_SRC}，跳过图标替换")
+        return
+    res = root / "android/app/src/main/res"
+    if not res.is_dir():
+        print("  WARN: android/app/src/main/res 不存在，跳过图标替换")
+        return
+    data = src.read_bytes()
+    done = 0
+    for d in ICON_DIRS:
+        folder = res / d
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ic_launcher.png").write_bytes(data)
+        done += 1
+    # 自适应图标（Android 8+）：删掉模板生成的 XML 指向，
+    # 否则 anydpi-v26 会优先生效、盖住我们刚铺的 PNG。
+    anydpi = res / "mipmap-anydpi-v26"
+    if anydpi.is_dir():
+        for f in anydpi.glob("ic_launcher*.xml"):
+            f.unlink()
+            print(f"  删除 {f.name}（避免盖住位图图标）")
+    print(f"  图标已铺到 {done} 个 mipmap 目录（{len(data)} B/份）")
 
 
 def main() -> int:
@@ -210,6 +295,7 @@ def main() -> int:
 
     print(f"gradle 文件: {gradle} (kts={is_kts})")
     patch_manifests(root)
+    patch_icon(root)
     rc = patch_gradle(gradle, is_kts)
 
     final = gradle.read_text(encoding="utf-8")

@@ -245,14 +245,39 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 把异常翻译成「人话 + 原始信息」。
+  ///
+  /// 【为什么不能只给一句“网络连接失败”】
+  ///   之前的实现把 SocketException 统一换成「网络连接失败，请检查网络或代理」，
+  ///   原始信息（哪个域名、哪个端口、什么 errno）全被吃掉，主人根本没法排查。
+  ///   现在：前缀给结论，换行后附原始异常文本 + 目标 URL。
   String _friendlyError(Object e) {
-    if (e is AiHttpException) return e.readableMessage;
+    if (e is AiHttpException) {
+      // 带上请求 URL，方便判断是打到了真实端点还是打错了
+      final u = e.url;
+      final base = e.readableMessage;
+      return u == null ? base : '$base\n$u';
+    }
     if (e is AiProtocolException) return e.message;
+
     final s = e.toString();
-    if (s.contains('SocketException')) return '网络连接失败，请检查网络或代理';
-    if (s.contains('TimeoutException')) return '请求超时，请重试';
-    if (s.contains('HandshakeException')) return 'TLS 握手失败，可能是代理证书问题';
-    return s;
+    final url = config.trimmedBase;
+
+    if (s.contains('HandshakeException')) {
+      return 'TLS 握手失败（代理证书 / 系统时间 / SNI 拦截）\n目标: $url\n原始: $s';
+    }
+    if (s.contains('SocketException')) {
+      return 'TCP 连接失败（域名不通 / 端口被封 / 无网络 / 缺 INTERNET 权限）\n'
+          '目标: $url\n原始: $s';
+    }
+    if (s.contains('TimeoutException')) {
+      return '请求超时\n目标: $url\n原始: $s';
+    }
+    if (s.contains('FormatException')) {
+      return '响应不是合法 JSON（可能被网关/代理返回了 HTML 错误页）\n'
+          '目标: $url\n原始: $s';
+    }
+    return '${e.runtimeType}: $s\n目标: $url';
   }
 
   @override

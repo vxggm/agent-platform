@@ -1,21 +1,21 @@
-// AI 渠道配置页。填 baseUrl / apiKey / model，选协议，测试连通。
+// AI 渠道配置页。填 baseUrl / apiKey / model，选协议，测试连通，拉模型列表。
 //
 // 【为什么必须有这一页】
 //   主人在 11-10 明确要求「绝不硬编码 API Key」，
 //   key 一律由用户自己填、存本地。这一页就是那个入口。
 //
-// 【协议选择】
-//   四个选项对应 ai_client.dart 的 ProviderKind：
-//     OpenAI 兼容 / Claude / Gemini / Grok
-//   选中后自动填对应默认 baseUrl（用户可改）。
-//
-// 【连通测试】
-//   发一条最短的 "hi" 流式请求，只关心是否收到第一个事件。
-//   不消耗太多 token（maxTokens: 8）。
+// 【6.0.1 改进（真机反馈）】
+//   1. 加「跳过」——主人可以先去逛界面，回头再配。
+//   2. 加「获取模型列表」——不再手打模型名。
+//   3. 错误不再只说「网络连接失败」——把原始异常 + 目标 URL 一起显示。
+//   4. 加「官方模型」预设——点一下就把 Base URL 填成自建网关。
+//   5. 保存后由父层落盘到 ConfigStore，冷启动不用重配。
 import 'package:flutter/material.dart';
 
 import '../../ai/ai_client.dart';
+import '../../ai/model_list_service.dart';
 import '../../ai/models.dart';
+import '../../data/config_store.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
@@ -23,6 +23,7 @@ class AiConfigPage extends StatefulWidget {
   const AiConfigPage({
     super.key,
     this.onBack,
+    this.onSkip,
     this.initialKind = ProviderKind.openaiChat,
     this.initialBaseUrl = '',
     this.initialApiKey = '',
@@ -31,12 +32,16 @@ class AiConfigPage extends StatefulWidget {
   });
 
   final VoidCallback? onBack;
+
+  /// 「跳过」：不保存配置，直接进对话页。
+  final VoidCallback? onSkip;
+
   final ProviderKind initialKind;
   final String initialBaseUrl;
   final String initialApiKey;
   final String initialModel;
 
-  /// 保存回调（父层负责持久化）。
+  /// 保存回调（父层负责持久化 + 重建 ChatController）。
   final void Function(ProviderConfig config)? onSaved;
 
   @override
@@ -55,8 +60,12 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
   bool _obscureKey = true;
   bool _testing = false;
+  bool _loadingModels = false;
   String? _testResult;
   bool _testOk = false;
+
+  /// 拉到的模型列表（弹出选择用）。
+  List<String> _models = const [];
 
   @override
   void dispose() {
@@ -74,13 +83,15 @@ class _AiConfigPageState extends State<AiConfigPage> {
         maxTokens: maxTokens,
       );
 
-  bool get _canSave =>
+  bool get _canTest =>
       _baseUrlCtrl.text.trim().isNotEmpty &&
-      _apiKeyCtrl.text.trim().isNotEmpty &&
-      _modelCtrl.text.trim().isNotEmpty;
+      _apiKeyCtrl.text.trim().isNotEmpty;
 
+  bool get _canSave => _canTest && _modelCtrl.text.trim().isNotEmpty;
+
+  /// 测试连通。
   Future<void> _test() async {
-    if (!_canSave || _testing) return;
+    if (!_canTest || _testing) return;
     setState(() {
       _testing = true;
       _testResult = null;
@@ -89,7 +100,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
     final client = AiClient();
     final sw = Stopwatch()..start();
     try {
-      // 发一条最短请求，只看能不能收到第一个事件
+      final cfg = _buildConfig(maxTokens: 8);
       final stream = client.stream(
         [
           UIMessage(
@@ -97,7 +108,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
             parts: const [TextPart('hi')],
           ),
         ],
-        _buildConfig(maxTokens: 8),
+        cfg,
       );
 
       var got = 0;
@@ -126,20 +137,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
       if (!mounted) return;
       setState(() {
         _testOk = false;
-        if (e is AiHttpException) {
-          _testResult = e.readableMessage;
-        } else if (e is AiProtocolException) {
-          _testResult = e.message;
-        } else {
-          final s = e.toString();
-          if (s.contains('SocketException')) {
-            _testResult = '网络连接失败，请检查网络或代理';
-          } else if (s.contains('HandshakeException')) {
-            _testResult = 'TLS 握手失败，可能是代理证书问题';
-          } else {
-            _testResult = s;
-          }
-        }
+        _testResult = _describeError(e, _baseUrlCtrl.text.trim());
       });
     } finally {
       client.close();
@@ -147,15 +145,149 @@ class _AiConfigPageState extends State<AiConfigPage> {
     }
   }
 
-  void _save() {
+  /// 拉模型列表。
+  Future<void> _loadModels() async {
+    if (!_canTest || _loadingModels) return;
+    setState(() {
+      _loadingModels = true;
+      _testResult = null;
+    });
+
+    final svc = ModelListService();
+    try {
+      final list = await svc.fetch(_buildConfig());
+      if (!mounted) return;
+      setState(() {
+        _models = list;
+        _testOk = true;
+        _testResult = '拉到 ${list.length} 个模型，点「模型名」右侧按钮或下方链接选择';
+      });
+      _showModelPicker();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testOk = false;
+        _testResult = e is ModelListException
+            ? e.message
+            : _describeError(e, _baseUrlCtrl.text.trim());
+      });
+    } finally {
+      svc.close();
+      if (mounted) setState(() => _loadingModels = false);
+    }
+  }
+
+  void _showModelPicker() {
+    if (_models.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                child: Row(
+                  children: [
+                    Text(
+                      '选择模型（${_models.length}）',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.close, size: 18),
+                      color: AColors.muted,
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _models.length,
+                  itemBuilder: (c, i) {
+                    final name = _models[i];
+                    final selected = _modelCtrl.text.trim() == name;
+                    return ListTile(
+                      dense: true,
+                      title: Text(
+                        name,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AColors.ink,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                        ),
+                      ),
+                      trailing: selected
+                          ? Icon(Icons.check, size: 16, color: AColors.accent)
+                          : null,
+                      onTap: () {
+                        setState(() => _modelCtrl.text = name);
+                        Navigator.of(ctx).pop();
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _save() async {
     if (!_canSave) return;
-    widget.onSaved?.call(_buildConfig());
+    final cfg = _buildConfig();
+    // 先落盘再回调，保证父层重建时读到的是已存的值
+    await ConfigStore.save(cfg);
+    await ConfigStore.setSkipped(false);
+    if (!mounted) return;
+    widget.onSaved?.call(cfg);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('已保存'),
+        content: Text('已保存，下次启动不用再填'),
         duration: Duration(seconds: 1),
       ),
     );
+  }
+
+  Future<void> _skip() async {
+    await ConfigStore.setSkipped(true);
+    if (!mounted) return;
+    widget.onSkip?.call();
+  }
+
+  /// 把异常拆成「结论 + 原始信息」两段，方便排查。
+  String _describeError(Object e, String baseUrl) {
+    if (e is AiHttpException) {
+      final u = e.url ?? baseUrl;
+      return '${e.readableMessage}\n目标: $u';
+    }
+    if (e is AiProtocolException) return e.message;
+
+    final s = e.toString();
+    if (s.contains('HandshakeException')) {
+      return 'TLS 握手失败（代理证书 / 系统时间 / SNI 拦截）\n目标: $baseUrl\n原始: $s';
+    }
+    if (s.contains('SocketException')) {
+      return 'TCP 连接失败（域名不通 / 端口被封 / 无网络）\n目标: $baseUrl\n原始: $s';
+    }
+    if (s.contains('TimeoutException')) {
+      return '请求超时\n目标: $baseUrl\n原始: $s';
+    }
+    return s;
   }
 
   @override
@@ -164,6 +296,16 @@ class _AiConfigPageState extends State<AiConfigPage> {
       title: 'AI 渠道',
       subtitle: 'API Key 只存在本机，不会上传',
       onBack: widget.onBack,
+      actions: [
+        if (widget.onSkip != null)
+          TextButton(
+            onPressed: _skip,
+            child: Text(
+              '跳过',
+              style: TextStyle(fontSize: 13, color: AColors.muted),
+            ),
+          ),
+      ],
       child: ListView(
         padding: const EdgeInsets.fromLTRB(
           QSpace.page,
@@ -172,10 +314,49 @@ class _AiConfigPageState extends State<AiConfigPage> {
           QSpace.xxl,
         ),
         children: [
+          // ---------------- 快捷预设 ----------------
+          const QSectionTitle('快捷预设'),
+          QStaggeredIn(
+            index: 0,
+            child: QCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '官方模型（自建网关，按余额计费）',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    kHubBaseUrl,
+                    style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                  ),
+                  const SizedBox(height: QSpace.md),
+                  QButton(
+                    label: '一键填入官方网关',
+                    style: QButtonStyle.outline,
+                    icon: Icons.bolt,
+                    onTap: () {
+                      setState(() {
+                        _kind = ProviderKind.openaiChat;
+                        _baseUrlCtrl.text = kHubBaseUrl;
+                        _testResult = null;
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+
           // ---------------- 协议 ----------------
           const QSectionTitle('协议'),
           QStaggeredIn(
-            index: 0,
+            index: 1,
             child: QCard(
               padding: EdgeInsets.zero,
               child: Column(
@@ -192,7 +373,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
           // ---------------- 连接 ----------------
           const QSectionTitle('连接'),
           QStaggeredIn(
-            index: 1,
+            index: 2,
             child: QCard(
               child: Column(
                 children: [
@@ -224,7 +405,36 @@ class _AiConfigPageState extends State<AiConfigPage> {
                     label: '模型名',
                     controller: _modelCtrl,
                     hint: 'gpt-4o-mini / claude-3-5-sonnet / gemini-2.0-flash',
+                    trailing: IconButton(
+                      onPressed:
+                          _canTest && !_loadingModels ? _loadModels : null,
+                      tooltip: '获取模型列表',
+                      icon: _loadingModels
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.download_outlined, size: 18),
+                      color: AColors.accent,
+                    ),
                   ),
+                  if (_models.isNotEmpty) ...[
+                    const SizedBox(height: QSpace.sm),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: _showModelPicker,
+                        child: Text(
+                          '从已拉取的 ${_models.length} 个模型里选',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AColors.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -251,13 +461,12 @@ class _AiConfigPageState extends State<AiConfigPage> {
                   ),
                   const SizedBox(width: QSpace.sm),
                   Expanded(
-                    child: Text(
+                    child: SelectableText(
                       _testResult!,
                       style: TextStyle(
-                        fontSize: 12,
-                        height: 1.4,
-                        color:
-                            _testOk ? AColors.success : AColors.danger,
+                        fontSize: 11.5,
+                        height: 1.45,
+                        color: _testOk ? AColors.success : AColors.danger,
                       ),
                     ),
                   ),
@@ -275,7 +484,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
                   style: QButtonStyle.outline,
                   expand: true,
                   loading: _testing,
-                  onTap: _canSave ? _test : null,
+                  onTap: _canTest ? _test : null,
                 ),
               ),
               const SizedBox(width: QSpace.md),
@@ -288,6 +497,16 @@ class _AiConfigPageState extends State<AiConfigPage> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: QSpace.md),
+          Center(
+            child: TextButton(
+              onPressed: _skip,
+              child: Text(
+                '先跳过，稍后再配',
+                style: TextStyle(fontSize: 12, color: AColors.muted),
+              ),
+            ),
           ),
         ],
       ),
@@ -306,12 +525,15 @@ class _AiConfigPageState extends State<AiConfigPage> {
         setState(() {
           _kind = k;
           // 切协议时，如果 baseUrl 还是上一个的默认值，就自动换成新的
-          final oldDefaults =
-              ProviderKind.values.map((e) => e.defaultBaseUrl).toList();
+          final oldDefaults = [
+            ...ProviderKind.values.map((e) => e.defaultBaseUrl),
+            kHubBaseUrl,
+          ];
           if (oldDefaults.contains(_baseUrlCtrl.text.trim())) {
             _baseUrlCtrl.text = k.defaultBaseUrl;
           }
           _testResult = null;
+          _models = const [];
         });
       },
       child: Padding(

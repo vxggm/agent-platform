@@ -16,6 +16,7 @@
 //   用一个简单的 List<AppRoute> 做前进/后退，不引第三方路由库。
 //   理由：全项目只有 8 个页面，引 go_router 属于过度设计。
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/theme_store.dart';
 import 'chat/responsive_shell.dart';
@@ -107,6 +108,48 @@ class AppShellState extends State<AppShell> {
     setState(() => _navStack.removeLast());
   }
 
+  /// 上一次按返回键的时间。用于「再按一次退出」的二次确认。
+  DateTime? _lastBackAt;
+
+  /// 系统返回键处理。
+  ///
+  /// 【为什么必须有】
+  ///   6.0.0 里 AppShell 只是个 Scaffold，没有 PopScope，
+  ///   安卓返回键事件没人接，直接交给系统 → 退到桌面。
+  ///   主人反馈「点一下系统返回键，apk 就直接跑路了」就是它。
+  ///
+  /// 【规则】
+  ///   · 栈深 > 1：拦截，回上一页。
+  ///   · 栈深 == 1：第一次拦下并提示「再按一次退出」，2 秒内再按才真的退出。
+  void _handleSystemBack() {
+    // 当前有 dialog / drawer 打开时，先让它们关
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+      return;
+    }
+
+    if (_navStack.length > 1) {
+      _back();
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastBackAt != null &&
+        now.difference(_lastBackAt!) < const Duration(seconds: 2)) {
+      // 真的退出
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackAt = now;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('再按一次返回键退出'),
+        duration: Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   void _openSidebar() {
     if (sizeClassOf(MediaQuery.of(context).size.width) == SizeClass.compact) {
       _scaffoldKey.currentState?.openDrawer();
@@ -120,8 +163,22 @@ class AppShellState extends State<AppShell> {
 
     final page = widget.builder(context, _current, _openSidebar);
 
+    // 【PopScope 的作用】
+    //   canPop:false 表示「别让系统自己 pop」，所有返回键事件都走 onPopInvoked。
+    //   注意：Flutter 3.27 用 onPopInvokedWithResult，旧名已废弃。
+    Widget wrap(Widget child) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          _handleSystemBack();
+        },
+        child: child,
+      );
+    }
+
     if (sc == SizeClass.compact) {
-      return Scaffold(
+      return wrap(Scaffold(
         key: _scaffoldKey,
         backgroundColor: AColors.paper,
         drawer: Drawer(
@@ -130,12 +187,12 @@ class AppShellState extends State<AppShell> {
           child: _sidebar(false),
         ),
         body: page,
-      );
+      ));
     }
 
     // 宽屏：侧栏常驻
     final sidebarWidth = sc == SizeClass.medium ? 240.0 : kSidebarWidth;
-    return Scaffold(
+    return wrap(Scaffold(
       backgroundColor: AColors.paper,
       body: Row(
         children: [
@@ -152,7 +209,7 @@ class AppShellState extends State<AppShell> {
           ),
         ],
       ),
-    );
+    ));
   }
 
   Widget _sidebar(bool persistent) {

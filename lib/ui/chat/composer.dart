@@ -88,7 +88,6 @@ class AgentComposer extends StatefulWidget {
 class _AgentComposerState extends State<AgentComposer> {
   final _focusNode = FocusNode();
   bool _focused = false;
-  bool _fullScreen = false;
 
   @override
   void initState() {
@@ -158,26 +157,40 @@ class _AgentComposerState extends State<AgentComposer> {
                 ),
               ),
             ),
-            // 全屏编辑器（覆盖在输入区之上，0.9 屏高）
-            if (_fullScreen) _fullScreenEditor(),
+            // ⚠ 全屏编辑器不放在这个 Stack 里！
+            // 这个 Stack 的高度只有「输入框 + 工具条」那么高，
+            // Positioned.fill 会被压成一条，看起来就是「全屏编辑有 bug」。
+            // 改成 showDialog 走独立路由，覆盖整屏才正常。
           ],
         );
       },
     );
   }
 
-  /// 全屏编辑器：0.9 屏高 + 32dp 圆角面板。
-  /// 对应 Kotlin AgentComposer 里的 FullScreenEditor
-  /// （BasicAlertDialog + fillMaxHeight(0.9f) + 32dp 圆角 TextField）。
-  Widget _fullScreenEditor() {
-    final maxH = MediaQuery.of(context).size.height * 0.9;
-    return Positioned.fill(
-      child: Material(
-        color: Colors.black.withValues(alpha: 0.32),
-        child: Center(
+  /// 全屏编辑：0.9 屏高 + 32dp 圆角面板。
+  ///
+  /// 【为什么用 showDialog 而不是内嵌 Stack】
+  ///   composer 自身在页面底部，宽度满屏但高度只有 ~100px。
+  ///   之前把面板 Positioned.fill 塞进它的 Stack，等于把面板压成 100px 高，
+  ///   键盘一弹就整块被顶飞。走 dialog 路由后布局与 composer 完全解耦。
+  Future<void> _openFullScreenEditor() async {
+    // 先收键盘，避免 dialog 在键盘顶起时跳位置
+    _focusNode.unfocus();
+
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.32),
+      useSafeArea: false,
+      builder: (ctx) {
+        final maxH = MediaQuery.of(ctx).size.height * 0.9;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 12),
           child: Container(
-            constraints: BoxConstraints(maxHeight: maxH),
-            margin: const EdgeInsets.symmetric(horizontal: 12),
+            constraints: BoxConstraints(
+              maxHeight: maxH,
+              minHeight: maxH * 0.55,
+            ),
             decoration: BoxDecoration(
               color: AColors.surface,
               borderRadius: BorderRadius.circular(32),
@@ -199,8 +212,11 @@ class _AgentComposerState extends State<AgentComposer> {
                     ),
                     const Spacer(),
                     TextButton(
-                      onPressed: () => setState(() => _fullScreen = false),
-                      child: Text('完成', style: TextStyle(color: AColors.accent)),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text(
+                        '完成',
+                        style: TextStyle(color: AColors.accent),
+                      ),
                     ),
                   ],
                 ),
@@ -225,9 +241,12 @@ class _AgentComposerState extends State<AgentComposer> {
               ],
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
+
+    // 关掉面板后把焦点还回原输入框（方便继续打字）
+    if (mounted) _focusNode.requestFocus();
   }
 
   /// 外层容器：圆角 24dp + 1dp Line(alpha .5) 描边 + Surface 底色。
@@ -291,7 +310,7 @@ class _AgentComposerState extends State<AgentComposer> {
         // 只有聚焦且非小窗才显示全屏按钮
         if (_focused && !widget.floatingMode)
           _ActionIconButton(
-            onTap: () => setState(() => _fullScreen = true),
+            onTap: _openFullScreenEditor,
             icon: Icons.fullscreen,
             tooltip: '全屏编辑',
           ),
