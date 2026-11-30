@@ -15,6 +15,7 @@
 //   保持 Q 弹圆角风格，不引入新视觉。
 import 'package:flutter/material.dart';
 
+import '../../ai/ai_client.dart';
 import '../../ai/models.dart';
 import '../../data/config_store.dart';
 import '../../theme/theme_store.dart';

@@ -24,6 +24,7 @@ import 'ui/chat/reasoning_picker.dart';
 import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
+import 'data/backend_api.dart';
 import 'ui/pages/ai_config_page.dart';
 import 'ui/pages/profile_picker.dart';
 import 'ui/pages/files_page.dart';
@@ -222,6 +223,141 @@ class _RootHostState extends State<_RootHost> {
   /// 键：让 AppShell 能响应「跳转到某页」。
   final _shellKey = GlobalKey<AppShellState>();
 
+  // ============================================================
+  // 后端账号态（对应一代 UserStore + WalletStore）
+  // ============================================================
+  //
+  // 【为什么放在这里而不是各页面自己 new】
+  //   token 是全局唯一的一份（一代存 SharedPreferences），
+  //   每个页面各 new 一个 BackendApi 会各自持一份 _token，
+  //   登录后别的页面还是未登录态。所以只在这里建一个，往下传。
+
+  final BackendApi _api = BackendApi();
+
+  /// 钱包接口（复用同一个 BackendApi，共享 token）。
+  late final WalletApi _walletApi = WalletApi(_api);
+
+  /// 已登录用户名（一代只存 username，没有邮箱）。
+  String? _userName;
+
+  /// 是否已登录（= 本地 token 非空）。
+  bool get _loggedIn => _api.loggedIn;
+
+  /// 心跳返回的在线人数（/api/heartbeat.php → data.active_count）。
+  String? _activeCount;
+
+  /// 心跳错误文本。
+  String? _heartbeatError;
+
+  /// 钱包余额与累计充值（/kami/api/wallet → data.balance / data.total）。
+  double? _balance;
+  double? _totalTopUp;
+
+  /// 钱包错误（未登录 / 接口失败）。
+  String? _walletError;
+
+  /// 拉账号 + 钱包数据。登录态变化后都调它。
+  ///
+  /// 【为什么失败不弹窗】
+  ///   一代也是静默：网络抖一下不该打断用户。错误文本只写到
+  ///   对应字段上，界面自己决定怎么显示（个人页会用灰字说明）。
+  Future<void> _loadAccount() async {
+    await _api.restore();
+    if (!mounted) return;
+    setState(() {
+      _userName = _api.user?.username;
+    });
+    if (!_api.loggedIn) {
+      if (!mounted) return;
+      setState(() {
+        _activeCount = null;
+        _heartbeatError = null;
+        _balance = null;
+        _totalTopUp = null;
+        _walletError = null;
+      });
+      return;
+    }
+    await Future.wait([_refreshHeartbeat(), _refreshWallet()]);
+  }
+
+  /// 心跳：Bearer + body token 双通道（一代注释：部分主机丢弃 Authorization 头）。
+  Future<void> _refreshHeartbeat() async {
+    try {
+      final count = await _api.heartbeat();
+      if (!mounted) return;
+      setState(() {
+        _activeCount = '$count';
+        _heartbeatError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _heartbeatError = _friendlyApiError(e);
+      });
+    }
+  }
+
+  /// 钱包：GET /kami/api/wallet（Bearer）。
+  Future<void> _refreshWallet() async {
+    try {
+      final w = await _walletApi.wallet();
+      if (!mounted) return;
+      setState(() {
+        _balance = w.balance;
+        _totalTopUp = w.total;
+        _walletError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _walletError = _friendlyApiError(e);
+      });
+    }
+  }
+
+  /// 后端异常翻成人话。
+  static String _friendlyApiError(Object e) {
+    if (e is ApiException) return e.message;
+    final s = e.toString();
+    if (s.contains('SocketException')) return '网络不通，检查连接后重试';
+    if (s.contains('TimeoutException')) return '请求超时';
+    if (s.contains('HandshakeException')) return 'TLS 握手失败';
+    return s;
+  }
+
+  /// 打开卡密购买页。
+  ///
+  /// 【为什么不引入 url_launcher】
+  ///   多一个依赖就多一份编译风险（这轮已经因为 const/getter 炸了两次）。
+  ///   一代 WalletActivity 走的是 startActivity(ACTION_VIEW)，本质也是
+  ///   调系统。这里先把地址显示给用户，等确认要跳浏览器再接。
+  void _openShop() {
+    const shopUrl = 'https://agentpad.ddns.ge/shop';
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('卡密购买页：$shopUrl'),
+        duration: const Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// 退出登录：清本地 token（一代 UserStore.logout = prefs.clear()）。
+  Future<void> _logout() async {
+    await _api.logout();
+    if (!mounted) return;
+    setState(() {
+      _userName = null;
+      _activeCount = null;
+      _heartbeatError = null;
+      _balance = null;
+      _totalTopUp = null;
+      _walletError = null;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -237,6 +373,12 @@ class _RootHostState extends State<_RootHost> {
   Future<void> _boot() async {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
+
+    // 账号态：restore 本地 token → 有心跳则拉在线数 → 有钱包则拉余额。
+    // 【为什么在 _boot 里而不是每个页面 initState】
+    //   token 是全局的，早点恢复好，任何页面进来都已是正确登录态。
+    //   失败静默（_loadAccount 内部已 try/catch），不阻塞启动。
+    await _loadAccount();
 
     // 会话索引（可能为空：第一次启动 / 用户删光了）
     List<SessionMeta> sessions = const [];
@@ -666,13 +808,32 @@ class _RootHostState extends State<_RootHost> {
             );
 
           case AppRoute.profile:
+            // 【为什么全部来自真实接口】
+            //   旧版这里写死 `loggedIn: true, userName: '演示用户', sessionCount: 0`，
+            //   属于纯占位 —— 主人反馈「后端还没接上」在界面上就是这个样子。
+            //   现在 loggedIn / userName / 在线数 / 余额全部来自
+            //   BackendApi.restore + heartbeat + WalletApi.wallet。
             return ProfilePage(
-              loggedIn: true,
-              userName: '演示用户',
-              sessionCount: 0,
-              messageCount: 0,
-              usedDays: 0,
+              loggedIn: _loggedIn,
+              userName: _userName,
+              activeCount: _activeCount,
+              heartbeatError: _heartbeatError,
+              balance: _balance,
+              totalTopUp: _totalTopUp,
+              walletError: _walletError,
               onBack: () => _shellKey.currentState?.pop(),
+              onRefresh: () {
+                _refreshHeartbeat();
+                _refreshWallet();
+              },
+              onLogout: () async {
+                await _logout();
+                if (!mounted) return;
+                _shellKey.currentState?.pop();
+              },
+              onOpenWallet: () => _openShop(),
+              onOpenMarket: () => _pushRoute(AppRoute.market),
+              onOpenForum: () => _pushRoute(AppRoute.forum),
             );
 
           case AppRoute.market:
