@@ -21,6 +21,7 @@
 import 'package:flutter/material.dart';
 
 import 'markdown.dart';
+import 'math_block.dart';
 
 class MarkdownBody extends StatelessWidget {
   const MarkdownBody({super.key, required this.data, this.selectable = true});
@@ -63,6 +64,38 @@ class MarkdownBody extends StatelessWidget {
       // 空行跳过
       if (trimmed.isEmpty) {
         i++;
+        continue;
+      }
+
+      // --- 块级公式：$$ ... $$ 或 \[ ... \] ---
+      //
+      // 【为什么必须放在表格之前】
+      //   公式内容里可能含 `|`（如集合 \{x \mid x>0\}、绝对值 |x|），
+      //   若先走表格分支会被拆成单元格。公式优先级必须最高。
+      if (trimmed.startsWith(r'$$') || trimmed.startsWith(r'\[')) {
+        final isBracket = trimmed.startsWith(r'\[');
+        final open = isBracket ? r'\[' : r'$$';
+        final close = isBracket ? r'\]' : r'$$';
+
+        // 单行完整形式：$$ x=1 $$
+        if (trimmed.length > open.length + close.length &&
+            trimmed.endsWith(close)) {
+          out.add(MdMathBlock(tex: trimmed));
+          i++;
+          continue;
+        }
+
+        // 多行形式：收集到闭合定界符
+        final buf = <String>[trimmed];
+        var closed = trimmed.endsWith(close) && trimmed.length > open.length;
+        i++;
+        while (i < lines.length && !closed) {
+          final l = lines[i];
+          buf.add(l);
+          if (l.trim().endsWith(close)) closed = true;
+          i++;
+        }
+        out.add(MdMathBlock(tex: buf.join('\n')));
         continue;
       }
 
@@ -288,6 +321,9 @@ class MarkdownBody extends StatelessWidget {
     // 空行：段落结束
     if (t.isEmpty) return true;
 
+    // 块级公式：与上游分支同条件
+    if (t.startsWith(r'$$') || t.startsWith(r'\[')) return true;
+
     // 代码围栏
     if (t.startsWith('```')) return true;
 
@@ -471,6 +507,49 @@ class _InlineText extends StatelessWidget {
               style: linkStyle,
             ));
             i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+
+      // 行内公式 \( ... \)
+      //
+      // 【注意 r'\' 是非法的】
+      //   Dart 的原始字符串（raw string）不允许以反斜杠结尾，
+      //   写 r'\' 会让解析器认为字符串未闭合，后续整个文件括号全乱。
+      //   所以这里用普通字符串 '\\' 表示单个反斜杠。
+      if (src[i] == '\\' && i + 1 < src.length && src[i + 1] == '(') {
+        final end = src.indexOf(r'\)', i + 2);
+        if (end > i + 1) {
+          flush();
+          final tex = src.substring(i, end + 2);
+          if (looksLikeLatex(extractLatex(tex))) {
+            spans.add(MdInlineMath.spanOf(tex, fontSize: base.fontSize));
+          } else {
+            spans.add(TextSpan(text: tex, style: base));
+          }
+          i = end + 2;
+          continue;
+        }
+      }
+
+      // 行内公式 $ ... $
+      //
+      // 【为什么要做 looksLikeLatex 判定】
+      //   正文里常有「价格 $5 到 $10」这种，如果无脑配对，
+      //   「5 到 」会被当成公式渲染成乱码。所以配对成功后还要看
+      //   内容像不像数学式，不像就原样保留美元符号。
+      if (src[i] == r'$') {
+        final end = src.indexOf(r'$', i + 1);
+        if (end > i + 1) {
+          final inner = src.substring(i + 1, end);
+          // 排除跨行、超长（一行内价格区间误判的典型是跨段）
+          if (!inner.contains('\n') &&
+              inner.length <= 200 &&
+              looksLikeLatex(inner)) {
+            flush();
+            spans.add(MdInlineMath.spanOf(inner, fontSize: base.fontSize));
+            i = end + 1;
             continue;
           }
         }

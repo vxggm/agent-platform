@@ -31,6 +31,14 @@ dependencies:
   #   一代 Kotlin 版正是因为 ImageVector 不支持渐变才专门上 androidsvg。
   flutter_svg: ^2.0.17
 
+  # ---- 数学公式（LaTeX）----
+  # 为什么必须引：AI 回答数学/物理问题时大量输出 $...$ 与 $$...$$，
+  # 不渲染就变成一堆反斜杠乱码（主人反馈「没支持渲染公式」就是这个）。
+  # 不用自研 TeX 排版引擎：那是几千行的字形度量 + 上下标 + 根号/分式/矩阵
+  # 排版系统，自研不现实。flutter_math_fork 是 flutter_math 的活跃维护分支，
+  # Operit 2.0 也在用它（见其 MarkdownLatexBlock.dart）。
+  flutter_math_fork: ^0.7.4
+
   # ---- 持久化 ----
   # 主题、AI 配置、会话元数据。
   # 键名与 Android 侧 SharedPreferences 保持一致，方便将来迁移。

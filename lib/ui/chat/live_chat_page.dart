@@ -20,11 +20,13 @@ import 'package:flutter/material.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
+import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
 import 'chat_controller.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
+import 'protocol_clean.dart';
 import 'top_bar.dart';
 
 class LiveChatPage extends StatefulWidget {
@@ -214,6 +216,14 @@ class _MessageRow extends StatelessWidget {
     final isUser = msg.isUser;
     final maxWidth = MediaQuery.of(context).size.width * (isUser ? 0.85 : 0.92);
 
+    // 正文先剥协议信封，再判断是否有内容可画。
+    //
+    // 【为什么不直接用 msg.text.trim().isNotEmpty 判断】
+    //   整条消息可能全是工具信封（比如一次纯工具调用），
+    //   剥完是空字符串。若用原始文本判断非空，就会渲染一个
+    //   只有模型名、正文空白的空壳，观感像卡住了。
+    final cleanText = isUser ? msg.text : stripProtocolWrappers(msg.text);
+
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -242,8 +252,13 @@ class _MessageRow extends StatelessWidget {
           const SizedBox(height: 8),
         ],
         // 正文（Markdown）
-        if (msg.text.trim().isNotEmpty)
-          MarkdownBody(data: msg.text),
+        //
+        // 【必须先过 stripProtocolWrappers】
+        //   后端会把工具执行结果信封（tool_result / file-diff / CDATA）
+        //   直接塞进助手正文。不清洗就原样渲染，用户看到的就是一屏 XML。
+        //   清洗放在渲染前而不是数据层，理由与 Kotlin 原版一致：
+        //   数据层要保留原始文本给模型看，只有展示时才需要人话。
+        if (cleanText.isNotEmpty) MarkdownBody(data: cleanText),
         // 流式呼吸点
         if (msg.streaming) ...[
           const SizedBox(height: 4),
@@ -317,24 +332,49 @@ class _MessageRow extends StatelessWidget {
 
     final bubbleColor = msg.errorText != null
         ? AColors.dangerSoft
-        : (isUser ? AColors.accent : AColors.surface);
+        : AColors.accent;
 
-    final showAvatar = !legacyUi && !isUser;
+    // ============================================================
+    // 【为什么 AI 消息不套气泡】
+    //   原版（RikkaHub / 一代 Kotlin）里，助手回复是「无容器」的：
+    //   正文直接在页面底色上全宽平铺，只有用户消息才是右侧气泡。
+    //   原因很实际：
+    //     · AI 会输出表格/代码块/公式，这些自带底色容器，
+    //       再套一层气泡 → 双层底色 + 双层圆角，观感脏且挤压宽度；
+    //     · 气泡限宽 92% 会让表格横向滚动区变窄，列一多体验崩；
+    //     · 长回答被「一张大气泡」包住，视觉上像一大块色块，很闷。
+    //   所以这里按原版：AI = 无容器平铺，User = 右对齐气泡。
+    // ============================================================
 
+    if (!isUser) {
+      // ---------------- 助手消息：全宽平铺 ----------------
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 顶部：模型标识行（头像 + 名字），比气泡更轻盈
+            if (!legacyUi && msg.text.trim().isNotEmpty) ...[
+              _ModelHeader(model: msg.message.model),
+              const SizedBox(height: 6),
+            ],
+            content,
+          ],
+        ),
+      );
+    }
+
+    // ---------------- 用户消息：右对齐气泡 ----------------
     return Row(
-      mainAxisAlignment:
-          isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.end,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (showAvatar) ...[
-          _Avatar(name: msg.message.model ?? 'AI'),
-          const SizedBox(width: 8),
-        ],
         Flexible(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxWidth),
             child: RikkaBubble(
-              isUser: isUser,
+              isUser: true,
               color: bubbleColor,
               child: content,
             ),
@@ -354,6 +394,45 @@ class _MessageRow extends StatelessWidget {
     } catch (_) {
       return Uint8List(0);
     }
+  }
+}
+
+/// 助手消息顶部的模型标识行。
+///
+/// 【为什么不做成大气泡的头像】
+///   原版 AI 消息无容器，所以这里只是一行「小图标 + 模型名」，
+///   字号 11.5、颜色 muted，视觉上退到背景里，不抢正文注意力。
+///   图标复用 AutoModelLogo（55 个品牌图标 + 文字头像兜底），
+///   所以 DeepSeek / Gemini / Claude 都能自动显示对应 logo。
+class _ModelHeader extends StatelessWidget {
+  const _ModelHeader({this.model});
+
+  final String? model;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (model == null || model!.trim().isEmpty)
+        ? 'AI'
+        : model!.trim();
+    return Padding(
+      padding: const EdgeInsets.only(left: 1),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AutoModelLogo(name: name, size: 15),
+          const SizedBox(width: 5),
+          Text(
+            name,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.2,
+              fontWeight: FontWeight.w500,
+              color: AColors.muted.withValues(alpha: 0.85),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
