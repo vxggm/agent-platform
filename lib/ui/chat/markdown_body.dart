@@ -99,6 +99,24 @@ class MarkdownBody extends StatelessWidget {
         continue;
       }
 
+      // --- 独立图片：整行只有一个 ![alt](url) ---
+      //
+      // 【为什么必须单独处理】
+      //   之前 md 解析器只认代码块/表格/标题/列表，
+      //   AI 输出 `![示意图](https://...)` 时会被当成普通段落，
+      //   整串 markdown 源码原样显示出来 —— 这就是「图片渲染不了」。
+      //   MdImage 组件早就写好了，只是没被调用。
+      final imgOnly = RegExp(r'^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$')
+          .firstMatch(trimmed);
+      if (imgOnly != null) {
+        out.add(MdImage(
+          url: imgOnly.group(2)!,
+          alt: imgOnly.group(1) ?? '',
+        ));
+        i++;
+        continue;
+      }
+
       // --- 标题 ---
       final h = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
       if (h != null) {

@@ -4,11 +4,15 @@
 //   · ChatController 驱动 LiveChatPage
 //   · AI 配置页可填 key（绝不硬编码）
 //   · 首次启动若没配 key，对话页提示去配置
+import 'dart:async';
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 
 import 'ai/ai_client.dart';
+import 'data/app_log.dart';
 import 'data/config_store.dart';
 import 'theme/palette.dart';
 import 'theme/theme_store.dart';
@@ -27,15 +31,67 @@ import 'ui/pages/profile_page.dart';
 import 'ui/pages/settings_page.dart';
 
 Future<void> main() async {
+  // 【崩溃/日志捕获必须在 runApp 之前装好】
+  //
+  // 一代 Kotlin 在 AgentApplication.onCreate 里装
+  // Thread.setDefaultUncaughtExceptionHandler；Dart 侧的等价物是
+  //   · FlutterError.onError        → Widget 层异常（build/layout/paint）
+  //   · PlatformDispatcher.onError  → 引擎/异步未捕获异常
+  //   · runZonedGuarded             → 整个 App 跑在可捕获 Zone 里
+  // 三个都装，才能覆盖到 Kotlin 版能接到的那些崩溃。
+  //
+  // ⚠ 原始崩溃信息一定要落盘。主人明确要求继承原版「写进私有目录」的行为，
+  //   所以这里同时写：
+  //     · getApplicationSupportDirectory()/logs/app.log（滚动日志）
+  //     · getApplicationSupportDirectory()/crash/crash_<时间戳>.txt
+  //     · getApplicationSupportDirectory()/crash/latest.txt
+  //     · 能拿到外部目录时，额外写 /sdcard/Android/data/<pkg>/（文件管理器可见）
+  //   后两条与一代 AgentApplication.writeText() 的优先级完全一致。
   WidgetsFlutterBinding.ensureInitialized();
-  final themeStore = ThemeStore();
-  await themeStore.load();
-  AColors.sync(themeStore.palette);
-  runApp(
-    ChangeNotifierProvider<ThemeStore>.value(
-      value: themeStore,
-      child: const AgentPlatformApp(),
-    ),
+
+  // 日志中心先起：后面的错误才有地方落
+  await appLog.start();
+
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    appLog.e(
+      'FlutterError',
+      details.context?.toString() ?? 'widget 层异常',
+      details.exception,
+      details.stack,
+    );
+    // 落盘崩溃文件（不 await，避免阻塞 UI 线程）
+    appLog.crash(
+      details.exception,
+      details.stack,
+      context: details.context?.toString() ?? 'FlutterError',
+    );
+  };
+
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    appLog.e('PlatformDispatcher', '引擎层未捕获异常', error, stack);
+    appLog.crash(error, stack, context: 'PlatformDispatcher');
+    // 返回 true 表示已处理，不让引擎再抛给系统
+    return true;
+  };
+
+  runZonedGuarded<Future<void>>(
+    () async {
+      final themeStore = ThemeStore();
+      await themeStore.load();
+      AColors.sync(themeStore.palette);
+      runApp(
+        ChangeNotifierProvider<ThemeStore>.value(
+          value: themeStore,
+          child: const AgentPlatformApp(),
+        ),
+      );
+      appLog.i('main', 'App 已启动');
+    },
+    (Object error, StackTrace stack) {
+      appLog.e('Zone', '未捕获的 Zone 异常', error, stack);
+      appLog.crash(error, stack, context: 'runZonedGuarded');
+    },
   );
 }
 
