@@ -72,7 +72,7 @@ class _ProfileSheet extends StatelessWidget {
             profiles.isEmpty
                 ? '还没有保存任何方案。点下方「管理方案」新建一条。'
                 : '点一条即可切换，不会改动已保存的配置。',
-            style: const TextStyle(fontSize: 12, color: AColors.muted),
+            style: TextStyle(fontSize: 12, color: AColors.muted),
           ),
           const SizedBox(height: 14),
           if (profiles.isNotEmpty)

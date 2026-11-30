@@ -152,7 +152,7 @@ class ProfilePage extends StatelessWidget {
         Container(
           width: 84,
           height: 84,
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: AColors.accentSoft,
             shape: BoxShape.circle,
           ),
@@ -180,7 +180,7 @@ class ProfilePage extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             '当前在线 $activeCount 人',
-            style: const TextStyle(fontSize: 12, color: AColors.muted),
+            style: TextStyle(fontSize: 12, color: AColors.muted),
           ),
         ],
         if (heartbeatError != null) ...[
@@ -188,7 +188,7 @@ class ProfilePage extends StatelessWidget {
           Text(
             heartbeatError!,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12, color: AColors.danger),
+            style: TextStyle(fontSize: 12, color: AColors.danger),
           ),
         ],
       ],
@@ -204,7 +204,7 @@ class ProfilePage extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [AColors.accent, AColors.violet],
