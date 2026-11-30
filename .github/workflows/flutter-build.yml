@@ -224,10 +224,14 @@ jobs:
           echo '--- print-certs 原文 ---'
           cat /tmp/certs.txt || true
 
-          # 抽 SHA-256：形如
-          #   Signer #1 certificate SHA-256 digest: 986e7b18...
-          # 先取含关键字的行，再取冒号后那段，最后去掉分隔冒号和空格。
-          ACT=$(sed -n 's/.*Signer #1 certificate SHA-256 digest: *//p' /tmp/certs.txt \
+          # 抽 SHA-256。
+          #
+          # ⚠ 实际输出格式（build-tools 37.0.0 实测）是：
+          #     V2 Signer: certificate SHA-256 digest: 986e7b18...
+          #   不是文档里常见的 "Signer #1 certificate SHA-256 digest:"。
+          #   之前按 "Signer #1" 去 sed，永远匹配不到 → ACT 为空 → 误报
+          #   "签名指纹不匹配"。这里两种格式都认，且只取 digest 行。
+          ACT=$(sed -n 's/.*certificate SHA-256 digest: *//p' /tmp/certs.txt \
                 | head -1 | tr -d ':[:space:]' | tr 'A-F' 'a-f')
           echo "expect=$EXPECT"
           echo "actual=$ACT"
@@ -235,7 +239,7 @@ jobs:
             echo "::error::签名指纹不匹配 —— 不是一代官方身份"
             exit 1
           fi
-          echo "✅ 签名 = 一代官方身份（v2）"
+          echo "✅ 签名 = 一代官方身份（v2，986e7b18…）"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
