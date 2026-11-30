@@ -243,25 +243,59 @@ class _LiveChatPageState extends State<LiveChatPage> {
               Expanded(
                 child: messages.isEmpty
                     ? _emptyState()
-                    : ListView.builder(
-                        controller: _scroll,
-                        padding: EdgeInsets.only(
-                          top: kToolbarHeight +
-                              MediaQuery.of(context).padding.top +
-                              8,
-                          bottom: 8,
-                          left: 12,
-                          right: 12,
-                        ),
-                        itemCount: messages.length,
-                        itemBuilder: (_, i) => Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: _MessageRow(
-                            msg: messages[i],
-                            legacyUi: widget.legacyUi,
-                            onRetry: c.phase == ChatPhase.error
-                                ? c.retry
-                                : null,
+                    // ============================================================
+                    // 顶部渐隐（抄袭原版 AgentChatMessages.kt:110-128 的规格）
+                    // ============================================================
+                    //
+                    // 【主人反馈】「顶部的状态栏你做的不错，是透明的消息可以透过去，
+                    //   但是你忘记做原版的淡出了，导致视觉冲突」
+                    //
+                    // 【原版的实现（ChatList.kt:194-209 → AgentChatMessages.kt）】
+                    //   graphicsLayer { compositingStrategy = Offscreen }
+                    //   drawRect(brush, size = Size(w, fadeHeight), blendMode = DstIn)
+                    //   brush = verticalGradient(
+                    //       0f   → Color.Transparent,
+                    //       0.6f → Color.Black.copy(alpha = 0.15f),
+                    //       1f   → Color.Black,
+                    //       startY = 0f, endY = fadeHeight)
+                    //
+                    // 【为什么用 DstIn 掩码而不是盖一层渐变背景色】
+                    //   盖背景色会把**背景图**也一起糊掉（我们有 background 层）；
+                    //   DstIn 是「按渐变的 alpha 擦除内容自身的 alpha」，
+                    //   内容渐隐但背景完整保留 —— 这才是对的做法。
+                    //
+                    // 【Flutter 的等价写法】
+                    //   ShaderMask + BlendMode.dstIn 完全等价于 Compose 的
+                    //   Offscreen + drawRect(DstIn)。
+                    //   关键：渐变只在顶部 fadeHeight 内变化，之后必须**全不透明**，
+                    //   否则整片内容都会变淡。所以 stops 要按比例算出来：
+                    //     f = fadeHeight / 总高度
+                    //     stops = [0, f*0.6, f, 1]
+                    //     colors = [透明, 15%黑, 全黑, 全黑]
+                    : _TopFade(
+                        // fadeHeight = 状态栏 + 标题栏高度，正好等于列表 padding.top
+                        height: kToolbarHeight +
+                            MediaQuery.of(context).padding.top,
+                        child: ListView.builder(
+                          controller: _scroll,
+                          padding: EdgeInsets.only(
+                            top: kToolbarHeight +
+                                MediaQuery.of(context).padding.top +
+                                8,
+                            bottom: 8,
+                            left: 12,
+                            right: 12,
+                          ),
+                          itemCount: messages.length,
+                          itemBuilder: (_, i) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _MessageRow(
+                              msg: messages[i],
+                              legacyUi: widget.legacyUi,
+                              onRetry: c.phase == ChatPhase.error
+                                  ? c.retry
+                                  : null,
+                            ),
                           ),
                         ),
                       ),
@@ -879,6 +913,66 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
     return DefaultTextStyle.merge(
       style: TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
       child: MarkdownBody(data: widget.text.trim(), selectable: selectable),
+    );
+  }
+}
+
+/// 顶部渐隐遮罩。
+///
+/// 完全按原版 AgentChatMessages.kt:110-128 的规格实现：
+///   0f   → Transparent
+///   0.6f → Black alpha 0.15
+///   1f   → Black
+///   只作用于顶部 [height] 高度，其余区域全不透明。
+///
+/// 【为什么用 ShaderMask + dstIn】
+///   这是 Compose `CompositingStrategy.Offscreen + drawRect(DstIn)` 的等价物：
+///   用渐变的 **alpha** 去裁剪子内容自身的 alpha，
+///   不引入新的不透明颜色。
+///
+///   ⚠ 不能用「盖一层表面色渐变」的土办法：
+///     那样会把背景图也糊掉（我们有 widget.background 层），
+///     而且主题切换时渐变色会跟背景色对不上，出现一条脏边。
+class _TopFade extends StatelessWidget {
+  const _TopFade({required this.height, required this.child});
+
+  final double height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final total = constraints.maxHeight;
+        // f = 渐隐区占整体高度的比例。
+        // 必须 clamp，否则当内容比 fadeHeight 还矮时
+        //（比如只有一条消息）stops 会跑到 1 以外，Flutter 直接报错。
+        final f = total <= 0 ? 0.0 : (height / total).clamp(0.0, 1.0);
+
+        return ShaderMask(
+          // dstIn：保留子内容的形状，用 shader 的 alpha 决定可见度
+          blendMode: BlendMode.dstIn,
+          // 渐变沿 Y 轴：顶部透明 → 到 fadeHeight 处完全不透明
+          shaderCallback: (rect) => LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: const [
+              Color(0x00000000), // 0f   完全透明
+              Color(0x26000000), // 0.6f 15% 黑（0x26 = 38 ≈ 255*0.15）
+              Color(0xFF000000), // 1f   完全不透明
+              Color(0xFF000000), // 渐隐区之后保持完全不透明
+            ],
+            // 关键：把原版的绝对像素比例换算成整体比例
+            stops: [
+              0.0,
+              f * 0.6,
+              f,
+              1.0,
+            ],
+          ).createShader(rect),
+          child: child,
+        );
+      },
     );
   }
 }
