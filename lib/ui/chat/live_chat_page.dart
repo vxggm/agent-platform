@@ -30,6 +30,8 @@ import 'bubble.dart';
 import 'chat_controller.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
+import 'message_actions.dart';
+import 'nerd_line.dart';
 import 'protocol_clean.dart';
 import 'top_bar.dart';
 
