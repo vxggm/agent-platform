@@ -33,6 +33,11 @@ APP_ID = "com.agentpad.workspace2"
 LABEL = "Workspace2"
 SIGNING_NAME = "workspace2Release"
 
+# AGP 9.3.2 修了 JDK17 下 lint 的 JavaDocParser 崩溃
+AGP_VERSION = "9.3.2"
+# AGP 9.x 要求 Gradle 8.13+
+GRADLE_VERSION = "8.13"
+
 # ---- Groovy 版：变量 + signingConfigs，全部塞进 android { } 里 ----
 GROOVY_INSIDE = '''    // ========================================================
     // CI 注入（tools/prepare_android.py）
@@ -312,11 +317,95 @@ def patch_icon(root: pathlib.Path) -> None:
     print(f"  图标已铺到 {done} 个 mipmap 目录（{len(data)} B/份）")
 
 
+# 把 android 工程的 AGP 版本升到 9.3.2。
+#
+# 【为什么要升级 AGP】
+#   image_picker_android 的 release lint 会触发 Android Lint 内部崩溃：
+#       NoSuchMethodError: JavaDocParser.parseDataItem(JavaDocParser.kt:117)
+#   官方发布说明确认这是 **JDK 17 下的特定 Bug**，
+#   已在 AGP 9.3.2 专门修复。
+#
+#   所以正确做法是升级 AGP，而不是关掉 lint：
+#   lint 能查出真实存在的性能/正确性问题（尤其 Flutter 插件层），
+#   关掉等于把体检也一起砍了。
+def upgrade_agp(root: pathlib.Path) -> bool:
+    """把 settings.gradle(.kts) 里的 AGP 版本改成 9.3.2。"""
+    settings = None
+    for name in ("settings.gradle.kts", "settings.gradle"):
+        p = root / "android" / name
+        if p.is_file():
+            settings = p
+            break
+    if settings is None:
+        print("  ⚠ 找不到 settings.gradle，跳过 AGP 升级")
+        return False
+
+    text = settings.read_text(encoding="utf-8")
+    # 匹配: id("com.android.application") version "8.7.0"
+    #      id 'com.android.application' version '8.7.0'
+    patterns = [
+        r'(id\s*\(?\s*["\']com\.android\.application["\']\s*\)?\s*version\s*["\'])([^"\']+)(["\'])',
+        r'(id\s*\(?\s*["\']com\.android\.library["\']\s*\)?\s*version\s*["\'])([^"\']+)(["\'])',
+    ]
+    changed = 0
+    for pat in patterns:
+        def repl(m):
+            nonlocal changed
+            old = m.group(2)
+            if old == AGP_VERSION:
+                return m.group(0)
+            changed += 1
+            print(f"  AGP {old} -> {AGP_VERSION}")
+            return f"{m.group(1)}{AGP_VERSION}{m.group(3)}"
+
+        text = re.sub(pat, repl, text)
+
+    if changed:
+        settings.write_text(text, encoding="utf-8")
+        print(f"  已升级 AGP（{settings.name}，{changed} 处）")
+    else:
+        print(f"  AGP 已是 {AGP_VERSION} 或未找到声明")
+    return True
+
+
+def bump_gradle_wrapper(root: pathlib.Path) -> None:
+    """AGP 9.x 要求 Gradle 8.13+。若 wrapper 版本更低就升上去。"""
+    prop = root / "android" / "gradle" / "wrapper" / "gradle-wrapper.properties"
+    if not prop.is_file():
+        print("  ⚠ 找不到 gradle-wrapper.properties")
+        return
+    text = prop.read_text(encoding="utf-8")
+    m = re.search(r'distributionUrl=.*gradle-([\d.]+)-', text)
+    if not m:
+        print("  ⚠ 无法解析 distributionUrl")
+        return
+    old = m.group(1)
+    # 逐段比较版本号
+    if tuple(int(x) for x in old.split(".")) >= tuple(
+        int(x) for x in GRADLE_VERSION.split(".")
+    ):
+        print(f"  Gradle {old} 已满足（需要 >= {GRADLE_VERSION}）")
+        return
+    url = (
+        "https://services.gradle.org/distributions/"
+        f"gradle-{GRADLE_VERSION}-all.zip"
+    )
+    text = re.sub(r"distributionUrl=.*", f"distributionUrl={url}", text)
+    prop.write_text(text, encoding="utf-8")
+    print(f"  Gradle {old} -> {GRADLE_VERSION}")
+
+
 def main() -> int:
     root = pathlib.Path(".")
     if not (root / "android").is_dir():
         print("ERROR: android/ 不存在")
         return 1
+
+    # 先升级 AGP / Gradle：lint 的 JavaDocParser 崩溃是 JDK17+AGP<9.3.2
+    # 的已知 bug，升级后 lint 能正常跑，不需要关掉它。
+    print("--- 升级 AGP / Gradle ---")
+    upgrade_agp(root)
+    bump_gradle_wrapper(root)
 
     gradle, is_kts = find_gradle(root)
     if gradle is None:
