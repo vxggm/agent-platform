@@ -551,15 +551,6 @@ class _RootHostState extends State<_RootHost> {
     setState(() {});
   }
 
-  /// 重新读会话索引（侧栏立刻反映新标题）。
-  Future<void> _reloadSessions() async {
-    try {
-      final list = await SessionStore.list();
-      if (!mounted) return;
-      setState(() => _sessions = list);
-    } catch (_) {}
-  }
-
   /// 退出登录：清本地 token（一代 UserStore.logout = prefs.clear()）。
   Future<void> _logout() async {
     await _api.logout();

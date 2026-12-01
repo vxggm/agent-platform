@@ -230,8 +230,8 @@ class SessionSidebar extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             child: InkWell(
               onTap: () => onOpen(s),
-              onLongPress: _showMenu(context, s),
-              onSecondaryTap: _showMenu(context, s),
+              onLongPress: () => _showMenu(context, s),
+              onSecondaryTap: () => _showMenu(context, s),
               borderRadius: BorderRadius.circular(10),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
