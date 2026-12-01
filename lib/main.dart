@@ -27,6 +27,7 @@ import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
 import 'data/backend_api.dart';
 import 'ui/pages/ai_config_page.dart';
+import 'ui/pages/auth_page.dart';
 import 'ui/pages/profile_picker.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
@@ -361,6 +362,70 @@ class _RootHostState extends State<_RootHost> {
         ),
       );
     }
+  }
+
+  // ============================================================
+  // 论坛数据（对应一代 ForumStore + ui/ForumPage.kt）
+  // ============================================================
+
+  /// 论坛接口（复用同一个 BackendApi 以共享 token）。
+  late final ForumApi _forumApi = ForumApi(_api);
+
+  /// 帖子列表（论坛页直接渲染）。
+  List<ForumTopic> _forumTopics = const [];
+  bool _forumLoading = false;
+  String? _forumError;
+
+  /// 拉帖子列表。
+  ///
+  /// 【为什么不读板块再读帖子】
+  ///   一代 ForumPage 首屏也是直接 scope=posts（不传 board_id = 全部），
+  ///   板块只是筛选胶囊。两步串行会让首屏多等一个 RTT。
+  Future<void> _loadForum() async {
+    if (_forumLoading) return;
+    setState(() {
+      _forumLoading = true;
+      _forumError = null;
+    });
+    try {
+      final posts = await _forumApi.posts();
+      if (!mounted) return;
+      setState(() {
+        _forumTopics = posts.map(_toTopic).toList();
+        _forumLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _forumError = _friendlyApiError(e);
+        _forumLoading = false;
+      });
+    }
+  }
+
+  /// ForumPost → ForumTopic（论坛页面的展示模型）。
+  ///
+  /// 【为什么要有这一层转换】
+  ///   数据层 ForumPost 是对后端字段的忠实映射（含 attach_name 等），
+  ///   而 ForumTopic 是 UI 模型（category 用中文标签、timeLabel 已格式化）。
+  ///   让 UI 直接吃后端字段会导致两处都要跟着后端改，容易漏。
+  static ForumTopic _toTopic(ForumPost p) {
+    return ForumTopic(
+      id: '${p.id}',
+      title: p.title,
+      excerpt: p.content.isEmpty
+          ? null
+          : (p.content.length <= 80
+              ? p.content
+              : '${p.content.substring(0, 80)}…'),
+      author: p.author,
+      category: p.boardName.isEmpty ? '闲聊' : p.boardName,
+      replies: p.replyCount,
+      views: p.viewCount,
+      timeLabel: p.createdAt,
+      pinned: p.pinned,
+      solved: p.essence,
+    );
   }
 
   /// 退出登录：清本地 token（一代 UserStore.logout = prefs.clear()）。
@@ -853,6 +918,9 @@ class _RootHostState extends State<_RootHost> {
               onOpenWallet: () => _openShop(),
               onOpenMarket: () => _pushRoute(AppRoute.market),
               onOpenForum: () => _pushRoute(AppRoute.forum),
+              // 未登录时的入口：直接进登录页；注册页用 initialRegister 切过去
+              onLogin: () => _pushRoute(AppRoute.auth),
+              onRegister: () => _pushRoute(AppRoute.auth),
             );
 
           case AppRoute.market:
@@ -868,10 +936,36 @@ class _RootHostState extends State<_RootHost> {
               onBack: () => _shellKey.currentState?.pop(),
             );
 
-          case AppRoute.forum:
-            return ForumPage(
-              topics: const [],
+          case AppRoute.auth:
+            return AuthPage(
+              api: _api,
               onBack: () => _shellKey.currentState?.pop(),
+              onSuccess: () async {
+                // 登录/注册成功：重新拉账号态（心跳 + 钱包），再回个人页
+                await _loadAccount();
+                if (!mounted) return;
+                _shellKey.currentState?.pop();
+                _pushRoute(AppRoute.profile);
+              },
+            );
+
+          case AppRoute.forum:
+            // 【为什么在这里触发加载】
+            //   AppShell 的 builder 是同步的，不能 await。
+            //   用 addPostFrameCallback 把加载排到本帧渲染之后，
+            //   避免「build 期间 setState」的报错。
+            if (_forumTopics.isEmpty && !_forumLoading && _forumError == null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _loadForum();
+              });
+            }
+            return ForumPage(
+              topics: _forumTopics,
+              loading: _forumLoading,
+              errorText: _forumError,
+              onBack: () => _shellKey.currentState?.pop(),
+              onRefresh: () => _loadForum(),
+              onRetry: () => _loadForum(),
             );
 
           case AppRoute.terminal:

@@ -433,7 +433,9 @@ class ForumApi {
       '/api/forum_list.php',
       query: {'scope': 'me', 'token': _api.token},
     );
-    return _asInt(data['role']);
+    // ⚠ 一代 ForumStore.kt:83 读的是 data.forum_role，不是 role。
+    //   读错字段会永远返回 0（普通用户），版主/管理员功能全部失效。
+    return _asInt(data['forum_role']);
   }
 
   /// 发帖。一代 createPost:144 → action = "post"（不是 new_post）。

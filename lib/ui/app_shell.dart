@@ -40,7 +40,8 @@ enum AppRoute {
   market('市场'),
   profile('个人'),
   settings('设置'),
-  aiConfig('AI 渠道');
+  aiConfig('AI 渠道'),
+  auth('登录');
 
   const AppRoute(this.label);
   final String label;
