@@ -28,6 +28,13 @@ class AiConfigPage extends StatefulWidget {
     this.initialBaseUrl = '',
     this.initialApiKey = '',
     this.initialModel = '',
+    /// 正在编辑的方案名。
+    ///
+    /// 【为什么必须有】
+    ///   之前 _save() 只写 ConfigStore.save()（v1 单配置），
+    ///   从不写 v2 多方案存储 → 无论配多少次都只有「默认」一条。
+    ///   带上名字后保存走 upsertProfile，同名覆盖 / 新名新增。
+    this.profileName,
     this.onSaved,
   });
 
@@ -40,6 +47,9 @@ class AiConfigPage extends StatefulWidget {
   final String initialBaseUrl;
   final String initialApiKey;
   final String initialModel;
+
+  /// 正在编辑的方案名（null = 新建，保存时用输入的名字）。
+  final String? profileName;
 
   /// 保存回调（父层负责持久化 + 重建 ChatController）。
   final void Function(ProviderConfig config)? onSaved;
@@ -57,6 +67,11 @@ class _AiConfigPageState extends State<AiConfigPage> {
   );
   late final _apiKeyCtrl = TextEditingController(text: widget.initialApiKey);
   late final _modelCtrl = TextEditingController(text: widget.initialModel);
+
+  /// 方案名输入框（新建时可改，编辑时预填）。
+  late final _profileNameCtrl = TextEditingController(
+    text: widget.profileName ?? '',
+  );
 
   bool _obscureKey = true;
   bool _testing = false;
@@ -249,16 +264,31 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
   Future<void> _save() async {
     if (!_canSave) return;
+
+    // 方案名：编辑时预填可改；新建时必须起名（空则给默认名）
+    final name = _profileNameCtrl.text.trim().isNotEmpty
+        ? _profileNameCtrl.text.trim()
+        : (widget.profileName ??
+            '方案 ${DateTime.now().month}-${DateTime.now().day}');
+
     final cfg = _buildConfig();
-    // 先落盘再回调，保证父层重建时读到的是已存的值
+
+    // 【多方案写入】upsertProfile 按 name 匹配：同名覆盖 / 新名新增。
+    //   再 setActiveProfile 让它立即生效 —— 与一代
+    //   ApiConfigActivity「保存即切换」的语义一致。
+    //   ConfigStore.save(v1) 也同步写一份：冷启动兼容读旧键。
+    await ConfigStore.upsertProfile(
+      ProviderProfile(name: name, config: cfg),
+    );
+    await ConfigStore.setActiveProfile(name);
     await ConfigStore.save(cfg);
     await ConfigStore.setSkipped(false);
     if (!mounted) return;
     widget.onSaved?.call(cfg);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('已保存，下次启动不用再填'),
-        duration: Duration(seconds: 1),
+      SnackBar(
+        content: Text('已保存方案「$name」'),
+        duration: const Duration(seconds: 1),
       ),
     );
   }
@@ -314,6 +344,35 @@ class _AiConfigPageState extends State<AiConfigPage> {
           QSpace.xxl,
         ),
         children: [
+          // ---------------- 方案名 ----------------
+          //
+          // 【为什么放最顶上】
+          //   用户第一个要想清楚的就是「这套配置叫什么」——
+          //   比如填完 key 才想起来没起名，回滚到这里很别扭。
+          QStaggeredIn(
+            index: 0,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const QSectionTitle('方案'),
+                QCard(
+                  child: TextField(
+                    controller: _profileNameCtrl,
+                    maxLength: 20,
+                    style: TextStyle(fontSize: 14, color: AColors.ink),
+                    decoration: InputDecoration(
+                      hintText: '给这套配置起个名字（如：中转站A / 官方直连）',
+                      counterStyle:
+                          TextStyle(fontSize: 10, color: AColors.faint),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           // ---------------- 协议 ----------------
           const QSectionTitle('协议'),
           QStaggeredIn(

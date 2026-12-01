@@ -358,7 +358,23 @@ class ChatController extends ChangeNotifier {
     // 用户消息立即落盘：哪怕后续流失败，用户输入也不该丢
     await flush();
 
-    // 2. 建占位的助手消息
+    await _startAssistantTurn();
+  }
+
+  /// 发起一轮助手回复（建占位 + 订阅流 + 收尾）。
+  ///
+  /// 【为什么抽出来】
+  ///   sendWithImages / editUserMessage / regenerate 都需要
+  ///   「以当前 _messages 为历史发起一轮流式请求」。
+  ///   之前这段逻辑内联在 sendWithImages 里，编辑/重新生成
+  ///   只能曲线救国再调一次 sendWithImages —— 结果就是
+  ///   _messages.add() 把用户消息重复加了一遍（主人反馈的
+  ///   「两条消息重复」的根源）。
+  ///
+  /// 【前提】
+  ///   调用方保证：用户消息已在 _messages 里，且 !isBusy。
+  Future<void> _startAssistantTurn() async {
+    // 建占位的助手消息
     final assistantId = 'a-${DateTime.now().microsecondsSinceEpoch}';
     final placeholder = ChatMessage(
       id: assistantId,
@@ -368,6 +384,13 @@ class ChatController extends ChangeNotifier {
     );
     _messages.add(placeholder);
     _streamingMessage = placeholder;
+
+    // regenerate/edit 之后的新回复：把新 id 映射到分支 key（用户消息 id）。
+    // UI 的 branchCountOf(回复id) 靠这个映射才能查到分支数。
+    if (_lastRegenUserKey != null) {
+      _replyToUserKey[assistantId] = _lastRegenUserKey!;
+      _lastRegenUserKey = null; // 一次性
+    }
 
     final acc = StreamMessageAccumulator(model: config.model);
     _acc = acc;
@@ -523,59 +546,98 @@ class ChatController extends ChangeNotifier {
   //   本会话内可来回切分支；切换会话 / 重启 App 后分支丢失。
   //   这是**已知的简化**，不伪装成已持久化。
 
-  /// 分支仓库：助手消息 id → 该位置的历史版本。
-  final Map<String, List<ChatMessage>> _branchStore = {};
-
-  /// 某个位置共有几条分支（UI 的分支选择器用）。
-  int branchCountOf(String messageId) => _branchStore[messageId]?.length ?? 1;
-
-  /// 切换到某条分支。
-  void selectBranch(String messageId, int index) {
-    final versions = _branchStore[messageId];
-    if (versions == null || index < 0 || index >= versions.length) return;
-    final i = _messages.indexWhere((m) => m.id == messageId);
-    if (i < 0) return;
-    // 当前显示的这条也存进版本库（第一次切换时），否则回不来了
-    if (!_branchStore[messageId]!.any((m) => identical(m, _messages[i]))) {
-      _branchStore[messageId]!.add(_messages[i]);
-    }
-    _messages[i] = versions[index];
-    notifyListeners();
-    flush();
-  }
-
-  /// 重新生成：旧回复存为分支，对同一条用户消息重新请求。
+  /// 重新生成：把「用户消息 + 助手回复」这一整对都摘下来，
+  /// 旧回复存为分支，然后以**原用户消息**重新请求一条新回复。
+  ///
+  /// 【为什么必须连用户消息一起摘】
+  ///   之前的写法只删助手回复，然后调 sendWithImages() ——
+  ///   而它会 _messages.add() 一条**新的用户消息**。
+  ///   原来的用户消息还留在数组里 → 界面上同一个问题出现两次。
+  ///   主人反馈的「两条消息重复」就是这个。
+  ///
+  /// 【分支怎么挂】
+  ///   分支挂在新回复将出现的位置。这里用「用户消息 id」做 key
+  ///   （位置稳定，回复换 id 也不乱），切分支时找到它后面那条。
   Future<void> regenerate() async {
     if (isBusy) return;
-    final lastAi = _messages.lastWhere(
-      (m) => !m.isUser,
-      orElse: () => ChatMessage(
-        id: '',
-        isUser: false,
-        message: UIMessage(role: MessageRole.assistant, parts: const []),
-      ),
-    );
-    if (lastAi.id.isEmpty) return;
-    final aiIdx = _messages.indexOf(lastAi);
-    String? userText;
-    List<String> userImages = const [];
-    for (var i = aiIdx - 1; i >= 0; i--) {
+
+    // 找最后一条助手回复
+    final lastAiIdx = _messages.lastIndexWhere((m) => !m.isUser);
+    if (lastAiIdx < 0) return;
+    final lastAi = _messages[lastAiIdx];
+
+    // 它前面的用户消息
+    var userIdx = -1;
+    for (var i = lastAiIdx - 1; i >= 0; i--) {
       if (_messages[i].isUser) {
-        userText = _messages[i].text;
-        userImages = _messages[i]
-            .message.parts.whereType<ImagePart>()
-            .map((p) => p.url)
-            .toList();
+        userIdx = i;
         break;
       }
     }
-    if (userText == null) return;
+    if (userIdx < 0) return;
+    final userMsg = _messages[userIdx];
+    final userText = userMsg.text;
+    final userImages = userMsg.message.parts
+        .whereType<ImagePart>()
+        .map((p) => p.url)
+        .toList();
 
-    // 旧回复入分支库；新回复会拿到新 id，成为该位置的另一条分支
-    _branchStore[lastAi.id] ??= [lastAi];
-    _messages.removeAt(aiIdx);
+    // 旧回复入分支库（key 用用户消息 id：位置稳定）
+    final versions = _branchStore.putIfAbsent(userMsg.id, () => <ChatMessage>[]);
+    if (!versions.any((m) => identical(m, lastAi))) {
+      versions.add(lastAi);
+    }
+
+    // 一整对摘掉
+    _messages.removeRange(userIdx, lastAiIdx + 1);
     notifyListeners();
+
+    // 记住位置对应的分支 key，sendWithImages 的新回复结束后
+    // UI 就能用 userMsg.id 查到分支数。
+    _lastRegenUserKey = userMsg.id;
+
     await sendWithImages(userText, userImages);
+  }
+
+  /// 最近一次 regenerate 对应的用户消息 id（分支 key）。
+  ///
+  /// 【为什么需要它】
+  ///   新回复拿到的是新 id，而分支库的 key 是用户消息 id。
+  ///   UI 查 branchCountOf(回复id) 查不到 —— 需要把回复 id
+  ///   映射到它的用户消息 id。这里记最近一次的映射。
+  String? _lastRegenUserKey;
+  final Map<String, String> _replyToUserKey = {};
+
+  /// 查某条助手消息的分支数。
+  ///
+  /// 【兼容两种 key】
+  ///   · regenerate 后的新回复：经 _replyToUserKey 映射到用户消息 id
+  ///   · 历史回复：直接用自己的 id（老数据可能直接存过）
+  int branchCountOf(String messageId) {
+    final key = _replyToUserKey[messageId] ?? messageId;
+    return _branchStore[key]?.length ?? 1;
+  }
+
+  /// 切分支。这里的 messageId 是**当前显示的回复**的 id。
+  void selectBranch(String messageId, int index) {
+    final key = _replyToUserKey[messageId] ?? messageId;
+    final versions = _branchStore[key];
+    if (versions == null || index < 0 || index >= versions.length) return;
+
+    final i = _messages.indexWhere((m) => m.id == messageId);
+    if (i < 0) return;
+    final current = _messages[i];
+
+    // 当前显示的也入版本库（第一次切换时），保证能切回来
+    if (!versions.any((m) => identical(m, current))) {
+      versions.add(current);
+    }
+    final target = versions[index];
+    _messages[i] = target;
+    // id 可能变了，更新映射
+    _replyToUserKey[target.id] = key;
+    notifyListeners();
+    flush();
   }
 
   /// 删除消息。删用户消息时连带同轮的助手回复（避免悬空回答）。
@@ -591,7 +653,19 @@ class ChatController extends ChangeNotifier {
     await flush();
   }
 
-  /// 编辑用户消息：改完以新内容重新请求；旧问答摘下存为分支。
+  /// 编辑用户消息：原地改文本 + 摘掉后面的旧回复，再重新请求。
+  ///
+  /// 【为什么不能调 sendWithImages】
+  ///   它会 _messages.add() 一条新用户消息，而原消息还在原地 →
+  ///   界面上出现两条（改前的 + 改后的）。这就是主人看到的重复。
+  ///
+  ///   正确流程：
+  ///     1. 摘掉这条消息后面的旧回复（入分支库）
+  ///     2. **原地**改这条用户消息的文本（不 add 新的）
+  ///     3. 用内部请求流程重建助手占位并流式接收
+  ///
+  ///   第 3 步不能走 sendWithImages（会 add 用户消息），所以把
+  ///   请求部分抽成 _startAssistantTurn 供两处复用。
   Future<void> editUserMessage(String messageId, String newText) async {
     if (isBusy) return;
     final i = _messages.indexWhere((m) => m.id == messageId);
@@ -601,15 +675,18 @@ class ChatController extends ChangeNotifier {
     final trimmed = newText.trim();
     if (trimmed.isEmpty || trimmed == m.text) return;
 
-    // 摘下这条消息之后的所有内容（旧问答对）
+    // 1. 摘掉后面的旧回复，入分支库
     final removed = _messages.sublist(i + 1);
     _messages.removeRange(i + 1, _messages.length);
     for (final r in removed) {
       if (!r.isUser) {
-        _branchStore[r.id] ??= [r];
+        final versions = _branchStore.putIfAbsent(m.id, () => <ChatMessage>[]);
+        if (!versions.any((x) => identical(x, r))) versions.add(r);
+        _replyToUserKey[r.id] = m.id;
       }
     }
-    // 更新用户消息文本
+
+    // 2. 原地改文本（不 add 新消息！）
     m.message = UIMessage(
       role: MessageRole.user,
       parts: [TextPart(trimmed)],
@@ -617,29 +694,48 @@ class ChatController extends ChangeNotifier {
     );
     notifyListeners();
     await flush();
-    await sendWithImages(trimmed, const []);
+
+    // 3. 以编辑后的内容重新请求（不 add 用户消息）
+    await _startAssistantTurn();
   }
 
   /// 出错后重发最后一条用户消息。
+  ///
+  /// 【为什么重写】
+  ///   旧实现 `removeWhere(errorText != null)` 后，
+  ///   `_messages.last.isUser` 判断不可靠：如果这条用户消息
+  ///   前面还有一轮成功的问答，last 就不是它 → 不删 →
+  ///   send() 再 add 一条 → 用户消息重复。
+  ///   现在严格按「失败回复 → 往前找它对应的用户消息」成对摘。
   Future<void> retry() async {
     if (isBusy) return;
-    final lastUser = _messages.lastWhere(
-      (m) => m.isUser,
-      orElse: () => ChatMessage(
-        id: '',
-        isUser: true,
-        message: UIMessage(role: MessageRole.user, parts: const []),
-      ),
+
+    // 找最后一条出错的助手回复
+    final errIdx = _messages.lastIndexWhere(
+      (m) => !m.isUser && m.errorText != null,
     );
-    if (lastUser.id.isEmpty) return;
-    final text = lastUser.text;
-    // 移除那条失败的助手消息和最后一条用户消息，重新发
-    _messages.removeWhere((m) => !m.isUser && m.errorText != null);
-    if (_messages.isNotEmpty && _messages.last.isUser) {
-      _messages.removeLast();
+    if (errIdx < 0) return;
+
+    // 它前面的用户消息
+    var userIdx = -1;
+    for (var i = errIdx - 1; i >= 0; i--) {
+      if (_messages[i].isUser) {
+        userIdx = i;
+        break;
+      }
     }
+    if (userIdx < 0) return;
+
+    final text = _messages[userIdx].text;
+    final images = _messages[userIdx]
+        .message.parts.whereType<ImagePart>()
+        .map((p) => p.url)
+        .toList();
+
+    // 失败回复 + 用户消息一起摘（不存分支：失败内容没有保留价值）
+    _messages.removeRange(userIdx, errIdx + 1);
     notifyListeners();
-    await send(text);
+    await sendWithImages(text, images);
   }
 
   /// 清空会话。

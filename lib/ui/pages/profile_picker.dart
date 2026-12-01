@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import '../../ai/ai_client.dart';
 import '../../ai/models.dart';
 import '../../data/config_store.dart';
+import 'ai_config_page.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
@@ -230,7 +231,12 @@ class ProfileManagePage extends StatefulWidget {
 
   final VoidCallback? onBack;
 
-  /// 点「编辑」「新建」时交给调用方跳配置页。
+  /// 点「编辑」「新建」时交给调用方跳配置页（可选）。
+  ///
+  /// 【为什么默认内置跳转】
+  ///   编辑必须带方案名和已有配置进 AiConfigPage，外部调用方
+  ///   还得转发一次状态，容易漏。默认用 MaterialPageRoute
+  ///   直接推 AiConfigPage，保存后 pop 回来自动刷新列表。
   final void Function(ProviderProfile profile)? onEditProfile;
 
   @override
@@ -257,6 +263,30 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
       _active = active;
       _loading = false;
     });
+  }
+
+  /// 打开配置页编辑某方案（或新建）。
+  ///
+  /// 【为什么用 Navigator.push 而不是 AppShell 的栈】
+  ///   编辑页需要带 4 个初始值 + 方案名，走 AppShell 要在 main.dart
+  ///   挂一堆可空状态。MaterialPageRoute 是标准的 Flutter 传参方式，
+  ///   pop 回来 initState 不重跑没关系 —— await 拿到结果后手动 _load()。
+  Future<void> _openEditor([ProviderProfile? profile]) async {
+    if (widget.onEditProfile != null) {
+      widget.onEditProfile!(profile ?? _profiles.first);
+      return;
+    }
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => AiConfigPage(
+        profileName: profile?.name,
+        initialKind: profile?.config.kind ?? ProviderKind.openaiChat,
+        initialBaseUrl: profile?.config.baseUrl ?? '',
+        initialApiKey: profile?.config.apiKey ?? '',
+        initialModel: profile?.config.model ?? '',
+      ),
+    ));
+    // 回来后刷新（保存/没保存都可能变了）
+    await _load();
   }
 
   Future<void> _activate(ProviderProfile p) async {
@@ -369,7 +399,7 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                             children: [
                               _chip('切换', () => _activate(p)),
                               _chip('编辑',
-                                  () => widget.onEditProfile?.call(p)),
+                                  () => _openEditor(p)),
                               _chip('重命名', () => _rename(p)),
                               _chip('删除', () => _remove(p), danger: true),
                             ],
@@ -385,7 +415,7 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                   icon: Icons.add,
                   pill: true,
                   expand: true,
-                  onTap: () => widget.onEditProfile?.call(
+                  onTap: () => _openEditor(
                     ProviderProfile(
                       name: '新方案 ${_profiles.length + 1}',
                       // ProviderConfig 的 kind/baseUrl/apiKey/model 都是 required，
