@@ -165,6 +165,27 @@ jobs:
           test -f android/app/workspace2-release.jks || { echo "::error::jks 缺失"; exit 1; }
           echo "✅ 签名链路就绪"
 
+      - name: Disable lintVital (lint 自身崩溃，与本项目代码无关)
+        run: |
+          # 【为什么要关 lintVital】
+          #   image_picker_android 的 release lint 分析会触发
+          #   Android Lint 内部崩溃：
+          #     NoSuchMethodError: JavaDocParser.parseDataItem
+          #   这是 lint 工具链的已知 bug（JavaDoc 解析器版本不匹配），
+          #   不是我们的代码问题 —— 同一个包在 linux/web/windows 都编过了。
+          #
+          #   `flutter build apk` 没有 --no-lint 参数，但 AGP 认
+          #   gradle 属性 android.lintOptions.checkReleaseBuilds=false。
+          #   写进 android/gradle.properties 即可跳过 release lint。
+          test -f android/gradle.properties || touch android/gradle.properties
+          if ! grep -q 'checkReleaseBuilds' android/gradle.properties; then
+            echo '' >> android/gradle.properties
+            echo '# 跳过 release 构建的 lint 检查（lint 工具自身崩溃，见 workflow 注释）' >> android/gradle.properties
+            echo 'android.lintOptions.checkReleaseBuilds=false' >> android/gradle.properties
+            echo 'android.lintOptions.abortOnError=false' >> android/gradle.properties
+          fi
+          tail -5 android/gradle.properties
+
       - name: Build APK (release)
         run: |
           flutter build apk --release \
