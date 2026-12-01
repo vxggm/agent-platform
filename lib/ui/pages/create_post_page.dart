@@ -10,9 +10,9 @@
 //   所以进入本页时若没有板块数据，会先拉一次 boards()。
 import 'package:flutter/material.dart';
 
-import '../data/backend_api.dart';
-import '../theme/theme_store.dart';
-import 'design/q_design.dart';
+import '../../data/backend_api.dart';
+import '../../theme/theme_store.dart';
+import '../design/q_design.dart';
 
 class CreatePostPage extends StatefulWidget {
   const CreatePostPage({
