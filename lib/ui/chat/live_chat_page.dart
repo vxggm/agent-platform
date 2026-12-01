@@ -20,6 +20,7 @@ import 'dart:convert' show Base64Codec;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../ai/models.dart';
