@@ -156,7 +156,7 @@ class ProfilePage extends StatelessWidget {
             color: AColors.accentSoft,
             shape: BoxShape.circle,
           ),
-          child: const Icon(
+          child: Icon(
             Icons.person_outline,
             size: 40,
             color: AColors.accent,
@@ -165,14 +165,14 @@ class ProfilePage extends StatelessWidget {
         const SizedBox(height: 14),
         Text(
           name,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 21,
             fontWeight: FontWeight.bold,
             color: AColors.ink,
           ),
         ),
         const SizedBox(height: 4),
-        const Text(
+        Text(
           'Workspace 账号',
           style: TextStyle(fontSize: 12, color: AColors.muted),
         ),

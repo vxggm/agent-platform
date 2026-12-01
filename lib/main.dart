@@ -10,6 +10,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'ai/ai_client.dart';
 import 'data/app_log.dart';
@@ -328,20 +329,38 @@ class _RootHostState extends State<_RootHost> {
 
   /// 打开卡密购买页。
   ///
-  /// 【为什么不引入 url_launcher】
-  ///   多一个依赖就多一份编译风险（这轮已经因为 const/getter 炸了两次）。
-  ///   一代 WalletActivity 走的是 startActivity(ACTION_VIEW)，本质也是
-  ///   调系统。这里先把地址显示给用户，等确认要跳浏览器再接。
-  void _openShop() {
+  /// 【为什么用外部浏览器而不是内嵌 WebView】
+  ///   一代 WalletActivity 也是 startActivity(ACTION_VIEW)。
+  ///   支付页涉及第三方，内嵌 WebView 反而容易出问题（Cookie / 支付 SDK）。
+  ///
+  /// 【为什么 LaunchMode.externalApplication】
+  ///   默认的 platformDefault 在 Android 上可能走 Custom Tab，
+  ///   externalApplication 才是明确的「交给系统浏览器」，跨平台行为一致。
+  Future<void> _openShop() async {
+    // 一代常量：ChatStore.HUB_SHOP_URL
     const shopUrl = 'https://agentpad.ddns.ge/shop';
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('卡密购买页：$shopUrl'),
-        duration: const Duration(seconds: 5),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    final uri = Uri.parse(shopUrl);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('没有可用的浏览器，地址：$shopUrl'),
+            duration: const Duration(seconds: 6),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('打不开浏览器，地址：$shopUrl'),
+          duration: const Duration(seconds: 6),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   /// 退出登录：清本地 token（一代 UserStore.logout = prefs.clear()）。

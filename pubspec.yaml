@@ -72,6 +72,16 @@ dependencies:
   path_provider: ^2.1.5
   path: ^1.9.0
 
+  # ---- 外部应用跳转（卡密购买页 / 官网链接）----
+  # 【为什么用官方的 url_launcher 而不是自己写 MethodChannel】
+  #   主人明确说「不喜欢注入」。自己往 scaffold 生成的 android/ 里注入
+  #   MainActivity + MethodChannel 就等于改项目结构，还可能被
+  #   `flutter create --overwrite` 冲掉。
+  #   url_launcher 是 flutter.dev 官方维护的一等插件，内部就是
+  #   Intent.ACTION_VIEW，与一代 WalletActivity 的做法完全等价，
+  #   而且六平台通吃（Web 走 window.open、桌面走 xdg-open）。
+  url_launcher: ^6.3.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

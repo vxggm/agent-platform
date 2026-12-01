@@ -175,7 +175,7 @@ class _ProfileTile extends StatelessWidget {
                           profile.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: AColors.ink,
@@ -192,7 +192,7 @@ class _ProfileTile extends StatelessWidget {
                             color: AColors.accentSoft,
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
+                          child: Text(
                             '使用中',
                             style: TextStyle(
                               fontSize: 11,
@@ -207,7 +207,7 @@ class _ProfileTile extends StatelessWidget {
                     profile.subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
                       color: AColors.muted,
                     ),
@@ -338,7 +338,7 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                                   p.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600,
                                     color: AColors.ink,
@@ -346,7 +346,7 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                                 ),
                               ),
                               if (p.name == _active)
-                                const Text(
+                                Text(
                                   '使用中',
                                   style: TextStyle(
                                     fontSize: 11,
@@ -358,7 +358,7 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                           const SizedBox(height: 4),
                           Text(
                             p.subtitle,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
                               color: AColors.muted,
                             ),
@@ -388,8 +388,16 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                   onTap: () => widget.onEditProfile?.call(
                     ProviderProfile(
                       name: '新方案 ${_profiles.length + 1}',
+                      // ProviderConfig 的 kind/baseUrl/apiKey/model 都是 required，
+                      // 不能写 ProviderConfig() 空构造。这里给一个默认 openaiChat 空壳，
+                      // 用户在配置页里填。
                       config: _profiles.isEmpty
-                          ? ProviderConfig()
+                          ? const ProviderConfig(
+                              kind: ProviderKind.openaiChat,
+                              baseUrl: '',
+                              apiKey: '',
+                              model: '',
+                            )
                           : _profiles.first.config,
                     ),
                   ),
