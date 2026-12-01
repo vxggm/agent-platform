@@ -36,6 +36,19 @@ class StreamMessageAccumulator {
   /// 思考（按 id 累积）。
   final Map<String, StringBuffer> _reasonings = <String, StringBuffer>{};
 
+  /// 每段思考的**首次出现**时刻（createdAt）。
+  ///
+  /// 【为什么必须记录而不是 snapshot 时 DateTime.now()】
+  ///   旧实现 snapshot() 每次都写 createdAt: DateTime.now()：
+  ///     · UI 每 16ms 刷新一次 → createdAt 一直在变，永远是「现在」
+  ///     · 时长 = finishedAt - createdAt ≈ 0 → 界面恒显示 0.0 秒
+  ///     · 正文开始后 finishedAt 被重刷 → 时间还在走
+  ///   真实的时间是「第一个思考 delta 到达」那一刻。
+  final Map<String, DateTime> _reasoningStarts = <String, DateTime>{};
+
+  /// 每段思考的结束时刻（ReasoningEnd / Finish 时写一次，之后不再动）。
+  final Map<String, DateTime> _reasoningEnds = <String, DateTime>{};
+
   /// 工具（按 id 累积）。
   final Map<String, ToolPart> _tools = <String, ToolPart>{};
 
@@ -97,16 +110,25 @@ class StreamMessageAccumulator {
       case ReasoningStart(:final id):
         _kinds[id] = _PartKind.reasoning;
         _reasonings.putIfAbsent(id, StringBuffer.new);
+        // 思考开始时刻：只记第一次，之后不再覆盖
+        _reasoningStarts.putIfAbsent(id, DateTime.now);
         _touchOrder(id);
         _notify();
 
       case ReasoningDelta(:final id, :final text):
         _kinds[id] = _PartKind.reasoning;
         (_reasonings[id] ??= StringBuffer()).write(text);
+        // 有些 provider 不发 ReasoningStart，只在第一个 delta 出现。
+        // 这里兜底记一次开始时间（putIfAbsent 保证不覆盖）。
+        _reasoningStarts.putIfAbsent(id, DateTime.now);
         _touchOrder(id);
         _notify();
 
-      case ReasoningEnd():
+      case ReasoningEnd(:final id):
+        // 思考结束时刻：写一次后固定。旧实现什么都不做，
+        // snapshot 里 finishedAt 跟着 _done 走，导致正文期间
+        // 思考时长一直在涨 —— 主人反馈的「正文开始了还在计时」。
+        _reasoningEnds.putIfAbsent(id, DateTime.now);
         _notify();
 
       // ---------------- 工具 ----------------
@@ -194,7 +216,10 @@ class StreamMessageAccumulator {
       case Finish(:final finishReason):
         _finishReason = finishReason;
         _done = true;
-        // 把所有未结束的思考标记为完成
+        // 把所有未结束的思考标记为完成（只补漏，已记的不覆盖）
+        for (final id in _reasonings.keys) {
+          _reasoningEnds[id] ??= DateTime.now();
+        }
         _notify();
     }
   }
@@ -237,9 +262,11 @@ class StreamMessageAccumulator {
           if (buf != null && buf.isNotEmpty) {
             parts.add(ReasoningPart(
               buf.toString(),
-              createdAt: DateTime.now(),
-              // 已结束的标 finishedAt，未结束的留 null（UI 显示呼吸点）
-              finishedAt: _done ? DateTime.now() : null,
+              // 【真实时间】第一次 delta 到达的时刻，不再每次 snapshot 刷新
+              createdAt: _reasoningStarts[id],
+              // 结束时刻来自 ReasoningEnd / Finish，写一次后固定。
+              // 没有结束事件且流未完成 → null（UI 显示呼吸点）。
+              finishedAt: _reasoningEnds[id],
             ));
           }
           break;

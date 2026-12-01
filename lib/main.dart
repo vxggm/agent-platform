@@ -1015,7 +1015,7 @@ class _RootHostState extends State<_RootHost> {
             return SettingsPage(
               version: '6.0.0',
               onBack: () => _shellKey.currentState?.pop(),
-              onOpenModelChannels: () => _pushRoute(AppRoute.aiConfig),
+              onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenProfile: () => _pushRoute(AppRoute.profile),
             );
 
@@ -1096,6 +1096,16 @@ class _RootHostState extends State<_RootHost> {
               forumRole: _forumRole,
               onChanged: () => _loadForum(boardId: _forumSelectedBoardId),
               onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          case AppRoute.profileManage:
+            return ProfileManagePage(
+              onBack: () => _shellKey.currentState?.pop(),
+              onEditProfile: (p) async {
+                // 方案管理页的「编辑 / 新建」跳到配置页，
+                // 配置页保存时会写回同名方案（upsert），返回后自然刷新。
+                _pushRoute(AppRoute.aiConfig);
+              },
             );
 
           case AppRoute.createPost:

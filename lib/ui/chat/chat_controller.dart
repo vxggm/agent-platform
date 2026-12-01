@@ -513,6 +513,113 @@ class ChatController extends ChangeNotifier {
     await flush();
   }
 
+  // ============================================================
+  // 消息操作：重新生成 / 分支 / 编辑 / 删除
+  // ============================================================
+  //
+  // 【分支存储的取舍（要诚实）】
+  //   一代把分支存进消息树（数据库级持久化）。二代消息是线性数组 +
+  //   JSON 文件，改成树要动存储结构，风险大。这里先用内存 Map 保存：
+  //   本会话内可来回切分支；切换会话 / 重启 App 后分支丢失。
+  //   这是**已知的简化**，不伪装成已持久化。
+
+  /// 分支仓库：助手消息 id → 该位置的历史版本。
+  final Map<String, List<ChatMessage>> _branchStore = {};
+
+  /// 某个位置共有几条分支（UI 的分支选择器用）。
+  int branchCountOf(String messageId) => _branchStore[messageId]?.length ?? 1;
+
+  /// 切换到某条分支。
+  void selectBranch(String messageId, int index) {
+    final versions = _branchStore[messageId];
+    if (versions == null || index < 0 || index >= versions.length) return;
+    final i = _messages.indexWhere((m) => m.id == messageId);
+    if (i < 0) return;
+    // 当前显示的这条也存进版本库（第一次切换时），否则回不来了
+    if (!_branchStore[messageId]!.any((m) => identical(m, _messages[i]))) {
+      _branchStore[messageId]!.add(_messages[i]);
+    }
+    _messages[i] = versions[index];
+    notifyListeners();
+    flush();
+  }
+
+  /// 重新生成：旧回复存为分支，对同一条用户消息重新请求。
+  Future<void> regenerate() async {
+    if (isBusy) return;
+    final lastAi = _messages.lastWhere(
+      (m) => !m.isUser,
+      orElse: () => ChatMessage(
+        id: '',
+        isUser: false,
+        message: UIMessage(role: MessageRole.assistant, parts: const []),
+      ),
+    );
+    if (lastAi.id.isEmpty) return;
+    final aiIdx = _messages.indexOf(lastAi);
+    String? userText;
+    List<String> userImages = const [];
+    for (var i = aiIdx - 1; i >= 0; i--) {
+      if (_messages[i].isUser) {
+        userText = _messages[i].text;
+        userImages = _messages[i]
+            .message.parts.whereType<ImagePart>()
+            .map((p) => p.url)
+            .toList();
+        break;
+      }
+    }
+    if (userText == null) return;
+
+    // 旧回复入分支库；新回复会拿到新 id，成为该位置的另一条分支
+    _branchStore[lastAi.id] ??= [lastAi];
+    _messages.removeAt(aiIdx);
+    notifyListeners();
+    await sendWithImages(userText, userImages);
+  }
+
+  /// 删除消息。删用户消息时连带同轮的助手回复（避免悬空回答）。
+  Future<void> deleteMessage(String messageId, {bool withPair = true}) async {
+    final i = _messages.indexWhere((m) => m.id == messageId);
+    if (i < 0) return;
+    final isUser = _messages[i].isUser;
+    _messages.removeAt(i);
+    if (withPair && isUser && i < _messages.length && !_messages[i].isUser) {
+      _messages.removeAt(i);
+    }
+    notifyListeners();
+    await flush();
+  }
+
+  /// 编辑用户消息：改完以新内容重新请求；旧问答摘下存为分支。
+  Future<void> editUserMessage(String messageId, String newText) async {
+    if (isBusy) return;
+    final i = _messages.indexWhere((m) => m.id == messageId);
+    if (i < 0) return;
+    final m = _messages[i];
+    if (!m.isUser) return;
+    final trimmed = newText.trim();
+    if (trimmed.isEmpty || trimmed == m.text) return;
+
+    // 摘下这条消息之后的所有内容（旧问答对）
+    final removed = _messages.sublist(i + 1);
+    _messages.removeRange(i + 1, _messages.length);
+    for (final r in removed) {
+      if (!r.isUser) {
+        _branchStore[r.id] ??= [r];
+      }
+    }
+    // 更新用户消息文本
+    m.message = UIMessage(
+      role: MessageRole.user,
+      parts: [TextPart(trimmed)],
+      createdAt: m.message.createdAt,
+    );
+    notifyListeners();
+    await flush();
+    await sendWithImages(trimmed, const []);
+  }
+
   /// 出错后重发最后一条用户消息。
   Future<void> retry() async {
     if (isBusy) return;

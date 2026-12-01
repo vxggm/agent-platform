@@ -212,6 +212,72 @@ class _LiveChatPageState extends State<LiveChatPage> {
     _scrollToBottom(force: true);
   }
 
+  /// 编辑用户消息：弹框 → controller.editUserMessage 重新请求。
+  Future<void> _editMessage(ChatMessage m) async {
+    final ctrl = TextEditingController(text: m.text);
+    final next = await showDialog<String>(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: AColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(QRadius.sheet),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '编辑消息',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: AColors.ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                maxLines: 6,
+                minLines: 2,
+                autofocus: true,
+                style: TextStyle(fontSize: 14, color: AColors.ink),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: AColors.surfaceAlt,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  QButton(
+                    label: '取消',
+                    style: QButtonStyle.ghost,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 8),
+                  QButton(
+                    label: '发送',
+                    onTap: () =>
+                        Navigator.of(context).pop(ctrl.text.trim()),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (next == null || next.isEmpty || next == m.text) return;
+    await widget.controller.editUserMessage(m.id, next);
+  }
+
   Future<void> _send() async {
     final text = _inputCtrl.text;
     if (text.trim().isEmpty && _pendingImages.isEmpty) return;
@@ -361,9 +427,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
                             child: _MessageRow(
                               msg: messages[i],
                               legacyUi: widget.legacyUi,
+                              controller: c,
                               onRetry: c.phase == ChatPhase.error
                                   ? c.retry
                                   : null,
+                              onEditMessage: (m) => _editMessage(m),
                             ),
                           ),
                         ),
@@ -465,12 +533,21 @@ class _MessageRow extends StatelessWidget {
   const _MessageRow({
     required this.msg,
     required this.legacyUi,
+    required this.controller,
     this.onRetry,
+    this.onEditMessage,
   });
 
   final ChatMessage msg;
   final bool legacyUi;
+  final ChatController controller;
   final VoidCallback? onRetry;
+
+  /// 弹编辑框（编辑用户消息）。
+  final void Function(ChatMessage msg)? onEditMessage;
+
+  /// 分支数（从 controller 查）。
+  int get branchCount => controller.branchCountOf(msg.id);
 
   @override
   Widget build(BuildContext context) {
@@ -626,26 +703,61 @@ class _MessageRow extends StatelessWidget {
               const SizedBox(height: 6),
             ],
             content,
+            // ---- 操作栏 + 用量统计（仅成功的助手消息）----
+            //
+            // 【为什么流式中不显示】
+            //   流式回复的 token 数还没定，操作也不该在生成期间被点。
+            if (!msg.streaming && msg.errorText == null) ...[
+              const SizedBox(height: 4),
+              MessageActionRow(
+                onCopy: cleanText.isEmpty
+                    ? null
+                    : () => Clipboard.setData(ClipboardData(text: cleanText)),
+                onRegenerate: () => controller.regenerate(),
+                branchCount: branchCount,
+                onBranchChange: (i) => controller.selectBranch(msg.id, i),
+                // 助手消息不给编辑（一代同样仅用户消息可编辑）
+                onDelete: () => controller.deleteMessage(msg.id, withPair: false),
+              ),
+              if (NerdStats.fromMessage(msg.message).hasAnyData) ...[
+                const SizedBox(height: 2),
+                NerdLine(stats: NerdStats.fromMessage(msg.message)),
+              ],
+            ],
           ],
         ),
       );
     }
 
     // ---------------- 用户消息：右对齐气泡 ----------------
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        Flexible(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxWidth),
-            child: RikkaBubble(
-              isUser: true,
-              color: bubbleColor,
-              child: content,
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: RikkaBubble(
+                  isUser: true,
+                  color: bubbleColor,
+                  child: content,
+                ),
+              ),
             ),
-          ),
+          ],
         ),
+        // 用户消息操作栏：编辑 / 复制 / 删除（一代同样只在用户消息给编辑）
+        if (!msg.streaming && msg.errorText == null)
+          MessageActionRow(
+            onCopy: cleanText.isEmpty
+                ? null
+                : () => Clipboard.setData(ClipboardData(text: cleanText)),
+            onEdit: onEditMessage == null ? null : () => onEditMessage!(msg),
+            onDelete: () => controller.deleteMessage(msg.id),
+          ),
       ],
     );
   }
