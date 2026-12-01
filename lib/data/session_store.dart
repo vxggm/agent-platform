@@ -264,6 +264,26 @@ class SessionStore {
   }
 
   /// 插入或更新一条索引条目。
+  /// 只改会话标题（侧栏重命名）。
+  ///
+  /// 【为什么不直接用 upsertMeta】
+  ///   upsertMeta 要求传完整 SessionMeta（含 messageCount/preview/updatedAt），
+  ///   调用方未必拿得到全部字段，传错会把统计和预览覆盖成空。
+  ///   这里读现有 meta，只替换 title 再写回。
+  static Future<void> renameSession(String id, String title) async {
+    final all = await list();
+    final i = all.indexWhere((m) => m.id == id);
+    if (i < 0) return;
+    final old = all[i];
+    await upsertMeta(SessionMeta(
+      id: old.id,
+      title: title,
+      updatedAt: old.updatedAt,
+      messageCount: old.messageCount,
+      preview: old.preview,
+    ));
+  }
+
   static Future<List<SessionMeta>> upsertMeta(SessionMeta meta) async {
     final metas = [...await list()];
     final i = metas.indexWhere((m) => m.id == meta.id);

@@ -21,6 +21,8 @@ class PostDetailPage extends StatefulWidget {
     required this.postId,
     this.onBack,
     this.canReply = false,
+    this.forumRole = 0,
+    this.onChanged,
   });
 
   final ForumApi api;
@@ -29,6 +31,18 @@ class PostDetailPage extends StatefulWidget {
 
   /// 是否登录（未登录时输入框禁用并提示去登录）。
   final bool canReply;
+
+  /// 论坛身份：0 普通 / 1 版主 / 2 管理员（一代 myRole 的返回值）。
+  ///
+  /// 【为什么用 role 而不是「是不是管理员」布尔】
+  ///   一代 ForumPage.kt:510 的判定是 `role >= 1` —— 版主和管理员
+  ///   都能置顶/加精/删除。用布尔会把版主挡在外面。
+  final int forumRole;
+
+  /// 帖子发生变更后通知父层刷新列表。
+  final VoidCallback? onChanged;
+
+  bool get _isModerator => forumRole >= 1;
 
   @override
   State<PostDetailPage> createState() => _PostDetailPageState();
@@ -107,6 +121,82 @@ class _PostDetailPageState extends State<PostDetailPage> {
     if (s.contains('SocketException')) return '网络不通，检查连接后重试';
     if (s.contains('TimeoutException')) return '请求超时，请重试';
     return s;
+  }
+
+  /// 执行一次管理操作，成功后重新拉详情并通知父层刷新。
+  ///
+  /// 【为什么要重新拉而不是本地改状态】
+  ///   置顶/加精后后端会重排列表、更新 is_pinned 等字段。
+  ///   本地改容易和后端不一致（比如同时有别处改了），
+  ///   重拉一次最稳，代价是一个请求。
+  Future<void> _moderate(Future<void> Function() op) async {
+    try {
+      await op();
+      await _load();
+      if (!mounted) return;
+      widget.onChanged?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('操作成功')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_friendly(e))),
+      );
+    }
+  }
+
+  /// 删帖前二次确认（删除不可逆，一代也是弹确认框）。
+  Future<void> _confirmDeletePost() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '删除帖子',
+        message: '确定删除这个帖子？删除后无法恢复。',
+        confirmText: '删除',
+        danger: true,
+        onConfirm: () => Navigator.of(context).pop(true),
+        onCancel: () => Navigator.of(context).pop(false),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.deletePost(widget.postId);
+      if (!mounted) return;
+      widget.onChanged?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已删除')),
+      );
+      Navigator.of(context).maybePop();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_friendly(e))),
+      );
+    }
+  }
+
+  /// 管理操作小按钮（一代 SmallBtn 的等价物）。
+  Widget _modBtn(String label, Color color, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -241,6 +331,43 @@ class _PostDetailPageState extends State<PostDetailPage> {
                               ),
                           ],
                         ),
+                      ),
+                    ],
+
+                    // ---------------- 版主 / 管理员操作 ----------------
+                    //
+                    // 【判定条件照抄一代 ForumPage.kt:510 的 role >= 1】
+                    //   版主和管理员都能操作，不是只有管理员。
+                    //   按钮文案也照一代：已置顶时显示「取消置顶」。
+                    if (widget._isModerator) ...[
+                      const SizedBox(height: QSpace.md),
+                      Divider(height: 1, color: AColors.lineSoft),
+                      const SizedBox(height: QSpace.sm),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _modBtn(
+                            p.pinned ? '取消置顶' : '置顶',
+                            AColors.danger,
+                            () => _moderate(
+                              () => widget.api.pinPost(widget.postId, !p.pinned),
+                            ),
+                          ),
+                          _modBtn(
+                            p.essence ? '取消加精' : '加精',
+                            AColors.warning,
+                            () => _moderate(
+                              () => widget.api
+                                  .essencePost(widget.postId, !p.essence),
+                            ),
+                          ),
+                          _modBtn(
+                            '删除',
+                            AColors.muted,
+                            () => _confirmDeletePost(),
+                          ),
+                        ],
                       ),
                     ],
                   ],

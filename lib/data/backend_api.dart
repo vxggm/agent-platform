@@ -488,6 +488,34 @@ class ForumApi {
     await _api._post('/api/forum_action.php', payload, auth: true);
   }
 
+  // ---------------- 管理员便捷封装 ----------------
+  //
+  // 【action 名逐字来自一代 ForumPage.kt:166-191】
+  //   delete_post  {post_id}
+  //   pin          {post_id, value:0|1}
+  //   essence      {post_id, value:0|1}
+  //   delete_reply {reply_id}
+  //
+  // 【为什么主人用管理员号登上去也没用】
+  //   之前 UI 完全没发这些请求 —— 详情页连「置顶/加精/删除」按钮都不存在。
+  //   后端认 token 查 forum_role，但前端从不调用，所以永远无效。
+
+  Future<void> deletePost(int postId) =>
+      action('delete_post', idName: 'post_id', id: postId);
+
+  Future<void> pinPost(int postId, bool pin) =>
+      action('pin', idName: 'post_id', id: postId, value: pin ? 1 : 0);
+
+  Future<void> essencePost(int postId, bool essence) => action(
+        'essence',
+        idName: 'post_id',
+        id: postId,
+        value: essence ? 1 : 0,
+      );
+
+  Future<void> deleteReply(int replyId) =>
+      action('delete_reply', idName: 'reply_id', id: replyId);
+
   // ---------------- 工具 ----------------
 
   /// 从 data 里取数组并映射。兼容几种可能的键名与直接返回数组的情况。

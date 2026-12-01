@@ -82,6 +82,14 @@ dependencies:
   #   而且六平台通吃（Web 走 window.open、桌面走 xdg-open）。
   url_launcher: ^6.3.1
 
+  # ---- 图片选择（发送图片给 AI）----
+  # 【为什么用 image_picker】
+  #   flutter.dev 官方维护，六平台通吃（Android/iOS/桌面/Web）。
+  #   自己写 MethodChannel 要改 android/ 结构，且会被 scaffold
+  #   的 flutter create --overwrite 冲掉（主人不喜欢注入）。
+  #   ImagePart 与 AiClient 的多模态转换早就写好了，只缺选图入口。
+  image_picker: ^1.1.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

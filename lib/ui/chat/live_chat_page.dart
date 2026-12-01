@@ -14,10 +14,13 @@
 //   · 底栏显示 token 用量（有数据时）
 //   · 思考区在有 reasoning 时才出现，且流式中显示呼吸点
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:convert' show Base64Codec;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
@@ -211,9 +214,75 @@ class _LiveChatPageState extends State<LiveChatPage> {
 
   Future<void> _send() async {
     final text = _inputCtrl.text;
-    if (text.trim().isEmpty || widget.controller.isBusy) return;
+    if (text.trim().isEmpty && _pendingImages.isEmpty) return;
+    if (widget.controller.isBusy) return;
+    final images = List<String>.from(_pendingImages);
     _inputCtrl.clear();
-    await widget.controller.send(text);
+    setState(() => _pendingImages.clear());
+    await widget.controller.sendWithImages(text, images);
+  }
+
+  /// 待发送的图片（data URL）。选完先显示缩略图，发送时一起带走。
+  final List<String> _pendingImages = [];
+
+  /// 从相册选图 → 转 data URL → 加入待发送列表。
+  ///
+  /// 【为什么要转 base64 而不是传文件路径】
+  ///   AiClient 的 OpenAI / Claude 两条协议都按 data URL 拆
+  ///   `media_type` + base64 数据（见 ai_client.dart:309）。
+  ///   传本地路径各家都不认，也没法在 Web 端工作。
+  ///
+  /// 【为什么要限制大小】
+  ///   一张 12MP 照片 base64 后约 8~10MB，塞进 JSON body 会
+  ///   直接把请求撑爆（部分中转站 10MB 上限）。这里压到 1600px
+  ///   宽 + 85 质量，通常 300~600KB。
+  Future<void> _pickImage() async {
+    try {
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 85,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final mime = _mimeOf(file.name);
+      final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      if (!mounted) return;
+      setState(() => _pendingImages.add(dataUrl));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('选图失败：$e')),
+      );
+    }
+  }
+
+  /// 按扩展名猜 MIME。选图后拼 data URL 必须带正确的 image/* 类型，
+  /// 否则部分网关会拒绝（不接受 application/octet-stream）。
+  static String _mimeOf(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.heic')) return 'image/heic';
+    return 'image/jpeg';
+  }
+
+  /// data URL → 原始字节（给 MemoryImage 画缩略图）。
+  ///
+  /// 【为什么不用 base64Decode 全串解】
+  ///   data URL 前缀 `data:image/jpeg;base64,` 不是 base64 内容，
+  ///   必须从 `;base64,` 之后开始解码，否则 FormatException。
+  static Uint8List _decodeImageBytes(String dataUrl) {
+    final idx = dataUrl.indexOf(';base64,');
+    final payload = idx >= 0 ? dataUrl.substring(idx + 8) : dataUrl;
+    try {
+      return base64Decode(payload);
+    } catch (_) {
+      return Uint8List(0);
+    }
   }
 
   @override
@@ -305,9 +374,24 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 modelName: c.config.model,
                 reasoningLabel: widget.reasoningLabel,
                 busy: c.isBusy,
+                attachments: [
+                  for (var i = 0; i < _pendingImages.length; i++)
+                    ComposerAttachment(
+                      id: '$i',
+                      label: '图片 ${i + 1}',
+                      isImage: true,
+                      thumb: MemoryImage(
+                        _decodeImageBytes(_pendingImages[i]),
+                      ),
+                    ),
+                ],
+                onRemoveAttachment: (i) {
+                  if (i < 0 || i >= _pendingImages.length) return;
+                  setState(() => _pendingImages.removeAt(i));
+                },
                 onSend: _send,
                 onStop: c.stop,
-                onAttach: () {},
+                onAttach: _pickImage,
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),
@@ -328,10 +412,39 @@ class _LiveChatPageState extends State<LiveChatPage> {
     );
   }
 
+  /// 顶栏副标题 + token 统计。
+  ///
+  /// 【为什么不再「没有 usage 就不显示」】
+  ///   主人反馈「对话结尾也没有 token 总结」。原因是：
+  ///   `stream_options.include_usage` 不是所有中转站都实现 ——
+  ///   很多站直接忽略它，于是 lastUsage 恒为 null，界面什么都不显示。
+  ///
+  ///   现在的策略：
+  ///     1. 有真实 usage → 显示真实 prompt/completion（带 · 分隔）
+  ///     2. 没有真实 usage → 按消息字符数估算，并标注「≈」表示估算值
+  ///   这样无论渠道支不支持 usage，用户总能看到一个量级。
+  ///
+  /// 【为什么估算系数是 1.6 / 2.2】
+  ///   中文约 1 字 ≈ 1.6 token（含标点与 BPE 合并差异），
+  ///   英文约 4 字符 ≈ 1 token。这里的 2.2 是偏保守的上取，
+  ///   宁可高估一点也别让用户以为「消耗比实际少」。
   String _subtitleWithUsage(ChatController c) {
     final u = c.lastUsage;
-    if (u == null) return widget.subtitle;
-    return '${widget.subtitle}  ·  ↑${u.promptTokens} ↓${u.completionTokens}';
+    if (u != null && (u.promptTokens > 0 || u.completionTokens > 0)) {
+      return '${widget.subtitle}  ·  ↑${u.promptTokens} ↓${u.completionTokens}';
+    }
+
+    // 兜底估算：整段会话的字符数
+    var chars = 0;
+    for (final m in c.messages) {
+      chars += m.text.length;
+    }
+    if (chars == 0) return widget.subtitle;
+    final est = (chars * 1.6 / 1000);
+    final label = est < 1
+        ? '${(chars * 1.6).round()}'
+        : '${est.toStringAsFixed(1)}k';
+    return '${widget.subtitle}  ·  ≈$label tokens';
   }
 
   Widget _emptyState() {
@@ -381,6 +494,11 @@ class _MessageRow extends StatelessWidget {
           _ReasoningBlock(
             text: msg.reasoning,
             streaming: msg.hasStreamingReasoning,
+            // 真实时间从数据层拿，不再让 State 自己 DateTime.now()
+            startedAt: msg.message.reasoningStartedAt,
+            finishedElapsedMs: msg.hasStreamingReasoning
+                ? null
+                : msg.message.reasoningElapsedMs,
           ),
           const SizedBox(height: 8),
         ],
@@ -616,10 +734,27 @@ class _ModelHeader extends StatelessWidget {
 ///   ChatSteps.kt:211-233 原文（渐隐）：preview 态套一层 verticalGradient 的
 ///     DstIn 遮罩，上下各 64px 渐隐，让「还有内容在下面」看得出来。
 class _ReasoningBlock extends StatefulWidget {
-  const _ReasoningBlock({required this.text, required this.streaming});
+  const _ReasoningBlock({
+    required this.text,
+    required this.streaming,
+    this.startedAt,
+    this.finishedElapsedMs,
+  });
 
   final String text;
   final bool streaming;
+
+  /// 数据层记录的第一段思考开始时刻（ReasoningPart.createdAt）。
+  ///
+  /// 【为什么必须从外面传进来】
+  ///   旧实现在 State 里 `_startAt = DateTime.now()`：
+  ///   切会话时 Widget 复用、streaming 已是 false，
+  ///   initState 不会走「新一轮」分支 → _startAt 永远是此刻
+  ///   → 显示「深度思考 0.0 秒」。真实时间一直在数据里。
+  final DateTime? startedAt;
+
+  /// 已结束时的总耗时（毫秒，由 UIMessage.reasoningElapsedMs 算好）。
+  final int? finishedElapsedMs;
 
   @override
   State<_ReasoningBlock> createState() => _ReasoningBlockState();
@@ -655,8 +790,14 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
   final _inner = ScrollController();
 
   /// 思考开始/结束时刻（对应原版 createdAt → finishedAt）。
-  late DateTime _startAt = DateTime.now();
-  DateTime? _endAt;
+  ///
+  /// 【为什么不再本地 DateTime.now()】
+  ///   见 widget.startedAt 注释：切会话复用 State 时必然算成 0 秒。
+  ///   现在优先用数据层的真实时间，只有数据缺失才回落到现在。
+  DateTime? _startAt;
+
+  /// 已结束时的总耗时（毫秒）。null 表示仍在计时。
+  int? _finishedMs;
 
   /// 时长（毫秒），单独用 ValueNotifier 承载。
   ///   见类注释：这样 50ms 一次的重算只重建那一个 Text，
@@ -667,44 +808,99 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
   @override
   void initState() {
     super.initState();
-    if (widget.streaming) _startTicker();
+    _syncFromData();
+    if (widget.streaming) {
+      _startTicker();
+    } else {
+      _stopTicker();
+    }
+  }
+
+  /// 从 widget 传入的数据层时间同步本地计时状态。
+  void _syncFromData() {
+    _startAt = widget.startedAt ?? _startAt ?? DateTime.now();
+    _finishedMs = widget.finishedElapsedMs;
+    if (_finishedMs != null) {
+      _elapsedMs.value = _finishedMs!;
+    } else if (widget.streaming) {
+      final ms = DateTime.now().difference(_startAt!).inMilliseconds;
+      _elapsedMs.value = ms < 0 ? 0 : ms;
+    }
   }
 
   void _startTicker() {
-    _endAt = null;
-    _elapsedMs.value = 0;
+    _finishedMs = null;
+    _startAt ??= DateTime.now();
+    final ms = DateTime.now().difference(_startAt!).inMilliseconds;
+    _elapsedMs.value = ms < 0 ? 0 : ms;
     _ticker?.cancel();
     // 原版 50ms；这里 100ms 足够肉眼连续，且少一半重建。
     _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
       if (!mounted) return;
-      _elapsedMs.value = DateTime.now().difference(_startAt).inMilliseconds;
+      final start = _startAt;
+      if (start == null) return;
+      _elapsedMs.value = DateTime.now().difference(start).inMilliseconds;
     });
   }
 
   void _stopTicker() {
     _ticker?.cancel();
     _ticker = null;
-    _endAt ??= DateTime.now();
-    final ms = _endAt!.difference(_startAt).inMilliseconds;
-    _elapsedMs.value = ms < 0 ? 0 : ms;
+    // 优先用数据层算好的总时长；没有就用 startAt 和此刻差
+    final fixed = widget.finishedElapsedMs ?? _finishedMs;
+    if (fixed != null) {
+      _finishedMs = fixed;
+      _elapsedMs.value = fixed;
+      return;
+    }
+    final start = _startAt;
+    if (start == null) {
+      _elapsedMs.value = 0;
+      return;
+    }
+    final ms = DateTime.now().difference(start).inMilliseconds;
+    _finishedMs = ms < 0 ? 0 : ms;
+    _elapsedMs.value = _finishedMs!;
   }
 
   @override
   void didUpdateWidget(covariant _ReasoningBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    // ① 思考结束 → 自动收起（原版 ChatSteps.kt:159-161）
+    // 数据层时间变了（换消息 / 新一段思考）→ 同步
+    if (oldWidget.startedAt != widget.startedAt ||
+        oldWidget.finishedElapsedMs != widget.finishedElapsedMs) {
+      _syncFromData();
+    }
+
+    // ① 思考结束 → 自动收起。
+    //
+    // 【为什么这里必须无视 _userTouched】
+    //   主人反馈「展开之后不会自动缩小」。旧代码是：
+    //       if (!_userTouched && _state == preview) → collapsed
+    //   用户一旦点开过（_userTouched=true），思考结束后就永远停在
+    //   展开态，气泡占满整屏。
+    //   一代 ChatSteps.kt:159 的条件只有 `state == Preview → Collapsed`，
+    //   **没有 _userTouched 这一层**。用户的干预只该影响「是否自动进
+    //   Preview」（流式中），不该阻止「结束后收起来」。
+    //
+    //   现在的规则：
+    //     · expanded（用户点开的）→ 结束后也收起
+    //     · preview（自动的）      → 结束后收起
+    //     · collapsed（已收起）    → 不动
     if (oldWidget.streaming && !widget.streaming) {
       _stopTicker();
-      if (!_userTouched && _state == _ReasonState.preview) {
+      if (_state != _ReasonState.collapsed) {
         setState(() => _state = _ReasonState.collapsed);
       }
+      // 新的一轮到来时可以重新自动展开
+      _userTouched = false;
       return;
     }
 
     // ② 新一轮思考开始 → 重置回 preview（用户干预标记也重置）
     if (!oldWidget.streaming && widget.streaming) {
-      _startAt = DateTime.now();
+      _startAt = widget.startedAt ?? DateTime.now();
       _userTouched = false;
       _startTicker();
       setState(() => _state = _ReasonState.preview);
@@ -716,6 +912,7 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
     //    原版 LaunchedEffect 的 key 是 (part.text, streaming)，
     //    文本一变 effect 就重启并 animateScrollTo(maxValue)。
     if (widget.streaming && widget.text != oldWidget.text) {
+      // 流式中：除非用户手动展开，否则保持 preview
       if (!_userTouched && _state != _ReasonState.expanded) {
         if (_state != _ReasonState.preview) {
           setState(() => _state = _ReasonState.preview);

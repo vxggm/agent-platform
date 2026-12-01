@@ -41,6 +41,7 @@ class SessionSidebar extends StatelessWidget {
     this.onClose,
     this.onNewChat,
     this.onDelete,
+    this.onRename,
     this.onOpenProfile,
     this.onOpenFiles,
     this.onOpenForum,
@@ -66,6 +67,13 @@ class SessionSidebar extends StatelessWidget {
   ///   侧栏条目只有 280dp 宽，每条挂一个删除图标会把标题挤没。
   ///   原版也是长按/右键出菜单。桌面端另加鼠标右键。
   final ValueChanged<String>? onDelete;
+
+  /// 重命名会话（传 sessionId，新标题由调用方弹框拿）。
+  ///
+  /// 【为什么和删除合并进同一个长按菜单】
+  ///   侧栏条目空间有限，挂两个图标会挤压标题。
+  ///   一代也是长按出菜单再选「重命名 / 删除」。
+  final ValueChanged<String>? onRename;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenForum;
@@ -222,8 +230,8 @@ class SessionSidebar extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             child: InkWell(
               onTap: () => onOpen(s),
-              onLongPress: onDelete == null ? null : () => _confirmDelete(context, s),
-              onSecondaryTap: onDelete == null ? null : () => _confirmDelete(context, s),
+              onLongPress: _showMenu(context, s),
+              onSecondaryTap: _showMenu(context, s),
               borderRadius: BorderRadius.circular(10),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -329,6 +337,72 @@ class SessionSidebar extends StatelessWidget {
   /// 【为什么一定要二次确认】
   ///   会话是不可撤销的删除（文件直接删）。长按很容易误触，
   ///   没有确认框的话用户一不小心就丢一整段对话。
+  /// 长按菜单：重命名 / 删除。
+  ///
+  /// 【为什么不直接长按即删】
+  ///   删除不可逆，长按直接删太容易误触。先出菜单让用户明确选。
+  void _showMenu(BuildContext context, SessionItem s) {
+    if (onDelete == null && onRename == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Container(
+          margin: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: AColors.surface,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Text(
+                  s.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AColors.ink,
+                  ),
+                ),
+              ),
+              if (onRename != null)
+                ListTile(
+                  leading: Icon(Icons.edit_outlined,
+                      size: 20, color: AColors.inkSoft),
+                  title: Text(
+                    '重命名',
+                    style: TextStyle(fontSize: 14, color: AColors.ink),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    onRename!(s.id);
+                  },
+                ),
+              if (onDelete != null)
+                ListTile(
+                  leading: Icon(Icons.delete_outline,
+                      size: 20, color: AColors.danger),
+                  title: Text(
+                    '删除',
+                    style: TextStyle(fontSize: 14, color: AColors.danger),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _confirmDelete(context, s);
+                  },
+                ),
+              const SizedBox(height: 6),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmDelete(BuildContext context, SessionItem s) async {
     final ok = await showDialog<bool>(
       context: context,

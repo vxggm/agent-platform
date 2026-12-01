@@ -377,6 +377,39 @@ class UIMessage {
   bool get hasStreamingReasoning =>
       parts.whereType<ReasoningPart>().any((p) => p.isStreaming);
 
+  /// 思考总耗时（毫秒）。
+  ///
+  /// 【为什么必须从数据层算，不能靠 UI 的 State 计时】
+  ///   旧实现里 `_ReasoningBlock` 在 initState/didUpdateWidget 里
+  ///   `_startAt = DateTime.now()`：切会话时 Widget 被复用、
+  ///   流式已结束（streaming=false），initState 只跑一次且
+  ///   不会走「新一轮思考」分支 → _startAt 永远是「现在」
+  ///   → _endAt - _startAt ≈ 0 → 界面永远显示「深度思考 0.0 秒」。
+  ///
+  ///   数据的真实时间一直存在 ReasoningPart.createdAt / finishedAt 里
+  ///   （message_accumulator 写入），只是 UI 没读它。这里读它。
+  ///
+  /// 多段思考（工具调用之间可能有多段）累加，与原版秒数含义一致。
+  int get reasoningElapsedMs {
+    var total = 0;
+    for (final p in parts.whereType<ReasoningPart>()) {
+      final start = p.createdAt;
+      if (start == null) continue;
+      final end = p.finishedAt ?? DateTime.now();
+      final ms = end.difference(start).inMilliseconds;
+      if (ms > 0) total += ms;
+    }
+    return total;
+  }
+
+  /// 第一段思考的开始时间（流式中用于实时递增）。
+  DateTime? get reasoningStartedAt {
+    for (final p in parts.whereType<ReasoningPart>()) {
+      if (p.createdAt != null) return p.createdAt;
+    }
+    return null;
+  }
+
   /// 是否为空消息（没有任何实质内容）。
   bool get isEmpty =>
       parts.isEmpty ||

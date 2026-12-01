@@ -282,7 +282,7 @@ class _RootHostState extends State<_RootHost> {
       });
       return;
     }
-    await Future.wait([_refreshHeartbeat(), _refreshWallet()]);
+    await Future.wait([_refreshHeartbeat(), _refreshWallet(), _refreshForumRole()]);
   }
 
   /// 心跳：Bearer + body token 双通道（一代注释：部分主机丢弃 Authorization 头）。
@@ -381,6 +381,13 @@ class _RootHostState extends State<_RootHost> {
   /// 后端真实板块（论坛分类胶囊的源数据）。
   List<ForumCategory> _forumCategories = const [];
 
+  /// 我的论坛身份（0 普通 / 1 版主 / 2 管理员），来自 ForumApi.myRole。
+  ///
+  /// 【为什么要单独存一份】
+  ///   myRole 是 query 传 token 的 GET，每进一次详情页都拉不划算。
+  ///   登录态变化后刷新一次即可，详情页直接读它。
+  int _forumRole = 0;
+
   /// 当前打开的帖子 id（详情页用）。
   int? _forumOpenPostId;
 
@@ -398,6 +405,26 @@ class _RootHostState extends State<_RootHost> {
       return;
     }
     _pushRoute(AppRoute.createPost);
+  }
+
+  /// 拉我的论坛身份（一代 ForumStore.myRole:76）。
+  ///
+  /// 【为什么失败当 0 处理】
+  ///   未登录时 myRole 返回 -1，非 200 也返回 -1。统一归 0（普通用户），
+  ///   这样管理按钮就不显示，符合预期，不需要额外报错打扰用户。
+  Future<void> _refreshForumRole() async {
+    if (!_loggedIn) {
+      if (mounted) setState(() => _forumRole = 0);
+      return;
+    }
+    try {
+      final role = await _forumApi.myRole();
+      if (!mounted) return;
+      setState(() => _forumRole = role < 0 ? 0 : role);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _forumRole = 0);
+    }
   }
 
   /// 拉帖子列表（可指定 boardId，0 = 全部）。
@@ -467,6 +494,70 @@ class _RootHostState extends State<_RootHost> {
       pinned: p.pinned,
       solved: p.essence,
     );
+  }
+
+  /// 重命名会话（侧栏长按 → 重命名）。
+  ///
+  /// 【为什么要调 controller.lockTitle】
+  ///   一代有「用户手动改过标题就不再自动覆盖」的语义（isTitleLocked）。
+  ///   不锁的话，下一轮 AI 自动命名会把用户起的名字冲掉 —— 这正是
+  ///   主人说的「无法自定义对话标题」的另一半原因。
+  Future<void> _renameSession(String sessionId) async {
+    // 当前会话直接改控制器，其它会话改磁盘索引
+    final isCurrent = _chat?.sessionId == sessionId;
+    final oldTitle = isCurrent
+        ? (_chat?.sessionTitle ?? '')
+        : (_sessions.firstWhere(
+            (m) => m.id == sessionId,
+            orElse: () => SessionMeta(
+              id: sessionId,
+              title: '',
+              updatedAt: DateTime.now(),
+              messageCount: 0,
+              preview: '',
+            ),
+          ).title);
+
+    final ctrl = TextEditingController(text: oldTitle);
+    final next = await showDialog<String>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '重命名对话',
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLength: 40,
+          decoration: const InputDecoration(hintText: '对话标题'),
+        ),
+        confirmText: '保存',
+        onConfirm: () => Navigator.of(context).pop(ctrl.text.trim()),
+        onCancel: () => Navigator.of(context).pop(),
+      ),
+    );
+    if (next == null || next.isEmpty || next == oldTitle) return;
+    if (!mounted) return;
+
+    if (isCurrent && _chat != null) {
+      // lockTitle 同时置 _titleLocked，之后 AI 不再覆盖
+      _chat!.lockTitle(next);
+      await _chat!.flush();
+      await _reloadSessions();
+    } else {
+      // 非当前会话：改索引里的标题即可
+      await SessionStore.renameSession(sessionId, next);
+      await _reloadSessions();
+    }
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  /// 重新读会话索引（侧栏立刻反映新标题）。
+  Future<void> _reloadSessions() async {
+    try {
+      final list = await SessionStore.list();
+      if (!mounted) return;
+      setState(() => _sessions = list);
+    } catch (_) {}
   }
 
   /// 退出登录：清本地 token（一代 UserStore.logout = prefs.clear()）。
@@ -806,8 +897,12 @@ class _RootHostState extends State<_RootHost> {
 
     return AppShell(
       key: _shellKey,
-      loggedIn: true,
-      userName: '演示用户',
+      // 【为什么不再是写死的 true/'演示用户'】
+      //   主人反馈「为什么用户还要显示个演示用户」。那是早期占位。
+      //   现在登录态来自 BackendApi（token 非空即已登录），
+      //   用户名来自服务端返回的 username；未登录时侧栏显示「登录 / 注册」。
+      loggedIn: _loggedIn,
+      userName: _userName ?? '未登录',
       // 会话列表映射成侧栏条目（只取 id/标题/时间）。
       sessions: _sessions
           .map((m) => SessionItem(
@@ -822,6 +917,7 @@ class _RootHostState extends State<_RootHost> {
       currentSessionId: _chat?.sessionId ?? '',
       onOpenSession: (s) => _openSession(s.id, s.title),
       onDeleteSession: _deleteSession,
+      onRenameSession: _renameSession,
       onNewChat: _newSession,
       builder: (context, route, openSidebar) {
         switch (route) {
@@ -879,8 +975,8 @@ class _RootHostState extends State<_RootHost> {
           // 观感上就是「啥也点不了」。现在每一个都落到真实动作。
           case AppRoute.home:
             return HomePage(
-              userName: '演示用户',
-              loggedIn: true,
+              userName: _userName ?? '未登录',
+              loggedIn: _loggedIn,
               lastSession: _sessions.isEmpty
                   ? const HomeSessionCard(
                       id: '',
@@ -1005,6 +1101,9 @@ class _RootHostState extends State<_RootHost> {
               api: _forumApi,
               postId: _forumOpenPostId!,
               canReply: _loggedIn,
+              // 版主/管理员操作按钮的开关（一代 role >= 1）
+              forumRole: _forumRole,
+              onChanged: () => _loadForum(boardId: _forumSelectedBoardId),
               onBack: () => _shellKey.currentState?.pop(),
             );
 
