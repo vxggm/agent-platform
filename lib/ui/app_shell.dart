@@ -41,7 +41,9 @@ enum AppRoute {
   profile('个人'),
   settings('设置'),
   aiConfig('AI 渠道'),
-  auth('登录');
+  auth('登录'),
+  createPost('发帖'),
+  postDetail('帖子详情');
 
   const AppRoute(this.label);
   final String label;

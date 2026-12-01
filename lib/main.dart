@@ -28,6 +28,8 @@ import 'ui/design/q_design.dart';
 import 'data/backend_api.dart';
 import 'ui/pages/ai_config_page.dart';
 import 'ui/pages/auth_page.dart';
+import 'ui/pages/create_post_page.dart';
+import 'ui/pages/post_detail_page.dart';
 import 'ui/pages/profile_picker.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
@@ -376,19 +378,56 @@ class _RootHostState extends State<_RootHost> {
   bool _forumLoading = false;
   String? _forumError;
 
-  /// 拉帖子列表。
+  /// 后端真实板块（论坛分类胶囊的源数据）。
+  List<ForumCategory> _forumCategories = const [];
+
+  /// 当前打开的帖子 id（详情页用）。
+  int? _forumOpenPostId;
+
+  /// 当前选中的板块（发帖时预选它）。
+  int _forumSelectedBoardId = 0;
+
+  /// 打开发帖页。
   ///
-  /// 【为什么不读板块再读帖子】
-  ///   一代 ForumPage 首屏也是直接 scope=posts（不传 board_id = 全部），
-  ///   板块只是筛选胶囊。两步串行会让首屏多等一个 RTT。
-  Future<void> _loadForum() async {
+  /// 【为什么未登录不让发】
+  ///   一代 createPost 必须带 token，未登录发出去后端直接 401。
+  ///   与其让用户填完内容才失败，不如提前引导去登录。
+  void _openCreatePost() {
+    if (!_loggedIn) {
+      _pushRoute(AppRoute.auth);
+      return;
+    }
+    _pushRoute(AppRoute.createPost);
+  }
+
+  /// 拉帖子列表（可指定 boardId，0 = 全部）。
+  ///
+  /// 【为什么先板块再帖子，而不是并发】
+  ///   `Future.wait` 里塞条件元素（`if (needBoards) xxx`）会让 Dart
+  ///   推断成 `List<Future<Object>>`，后面必须强转两次，类型不安全。
+  ///   板块只在第一次进论坛时拉一次（缓存进 _forumCategories），
+  ///   之后每次切分类只发一个请求，所以串行只发生在冷启动那一次。
+  Future<void> _loadForum({int boardId = 0}) async {
     if (_forumLoading) return;
     setState(() {
       _forumLoading = true;
       _forumError = null;
     });
     try {
-      final posts = await _forumApi.posts();
+      // 板块是胶囊的数据源，没有它就只剩「全部」，所以先拿它。
+      if (_forumCategories.isEmpty) {
+        final boards = await _forumApi.boards();
+        if (!mounted) return;
+        setState(() {
+          _forumCategories = boards
+              .map((b) => ForumCategory(name: b.name, boardId: b.id))
+              .toList();
+        });
+      }
+
+      final posts = await _forumApi.posts(
+        boardId: boardId > 0 ? boardId : null,
+      );
       if (!mounted) return;
       setState(() {
         _forumTopics = posts.map(_toTopic).toList();
@@ -418,11 +457,13 @@ class _RootHostState extends State<_RootHost> {
           : (p.content.length <= 80
               ? p.content
               : '${p.content.substring(0, 80)}…'),
-      author: p.author,
-      category: p.boardName.isEmpty ? '闲聊' : p.boardName,
+      author: p.author.isEmpty ? null : p.author,
+      // category 只是展示用（板块名）；真正的筛选靠 boardId
+      category: p.boardName,
+      boardId: p.boardId,
       replies: p.replyCount,
       views: p.viewCount,
-      timeLabel: p.createdAt,
+      timeLabel: p.createdAt.isEmpty ? null : p.createdAt,
       pinned: p.pinned,
       solved: p.essence,
     );
@@ -949,6 +990,34 @@ class _RootHostState extends State<_RootHost> {
               },
             );
 
+          case AppRoute.postDetail:
+            // 没选帖子时不该到这里；防御性回论坛
+            if (_forumOpenPostId == null) {
+              return ForumPage(
+                topics: _forumTopics,
+                categories: _forumCategories,
+                loading: _forumLoading,
+                errorText: _forumError,
+                onBack: () => _shellKey.currentState?.pop(),
+              );
+            }
+            return PostDetailPage(
+              api: _forumApi,
+              postId: _forumOpenPostId!,
+              canReply: _loggedIn,
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          case AppRoute.createPost:
+            return CreatePostPage(
+              api: _forumApi,
+              initialBoardId: _forumSelectedBoardId,
+              onCreated: () {
+                // 发完立刻刷新列表，用户返回就能看到自己的帖子
+                _loadForum(boardId: _forumSelectedBoardId);
+              },
+            );
+
           case AppRoute.forum:
             // 【为什么在这里触发加载】
             //   AppShell 的 builder 是同步的，不能 await。
@@ -961,11 +1030,23 @@ class _RootHostState extends State<_RootHost> {
             }
             return ForumPage(
               topics: _forumTopics,
+              categories: _forumCategories,
               loading: _forumLoading,
               errorText: _forumError,
               onBack: () => _shellKey.currentState?.pop(),
               onRefresh: () => _loadForum(),
               onRetry: () => _loadForum(),
+              onSelectCategory: (boardId) {
+                setState(() => _forumSelectedBoardId = boardId);
+                _loadForum(boardId: boardId);
+              },
+              onCreateTopic: () => _openCreatePost(),
+              onOpenTopic: (t) {
+                final id = int.tryParse(t.id);
+                if (id == null) return;
+                setState(() => _forumOpenPostId = id);
+                _pushRoute(AppRoute.postDetail);
+              },
             );
 
           case AppRoute.terminal:

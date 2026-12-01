@@ -1,10 +1,16 @@
 // 论坛页（FORUM）。帖子流 + 分类胶囊 + 发帖按钮。
 //
 // 【结构】
-//   1. 分类胶囊（全部 / 公告 / 教程 / 求助 / 闲聊）
+//   1. 分类胶囊 —— ⚠ 必须是后端真实板块，不是写死的
 //   2. 帖子卡片：标题 + 摘要 + 作者头像 + 回复数 + 时间
 //   3. 右下角悬浮发帖按钮（Q 弹，按下缩到 0.9）
 //   4. 空态 / 加载 / 错误
+//
+// 【为什么分类胶囊要改成后端驱动】
+//   旧版写死 `['全部','公告','教程','求助','闲聊']`：
+//     · 后端真实板块（ForumApi.boards → name）可能是「综合讨论」「技术问答」
+//     · 写死的分类永远匹配不上 `t.category`，点任何一个胶囊都是空列表
+//   现在改成：父层把 ForumBoard 列表传进来，「全部」+ 真实板块名。
 import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
@@ -16,7 +22,8 @@ class ForumTopic {
     required this.title,
     this.excerpt,
     this.author,
-    this.category = '闲聊',
+    this.category = '',
+    this.boardId = 0,
     this.replies = 0,
     this.views = 0,
     this.timeLabel,
@@ -28,7 +35,13 @@ class ForumTopic {
   final String title;
   final String? excerpt;
   final String? author;
+
+  /// 板块名（后端 board_name）。
   final String category;
+
+  /// 板块 id —— 筛选靠它，不能靠名字（同名板块 / 改了名字会失效）。
+  final int boardId;
+
   final int replies;
   final int views;
   final String? timeLabel;
@@ -36,14 +49,33 @@ class ForumTopic {
   final bool solved;
 }
 
+/// 分类胶囊的一项（「全部」+ 后端板块）。
+class ForumCategory {
+  const ForumCategory({
+    required this.name,
+    this.boardId = 0,
+  });
+
+  /// 显示名。「全部」时 boardId = 0。
+  final String name;
+
+  /// 0 = 全部（不筛选）。
+  final int boardId;
+
+  bool get isAll => boardId == 0;
+}
+
 class ForumPage extends StatefulWidget {
   const ForumPage({
     super.key,
     this.onBack,
     this.topics = const [],
+    /// 后端真实板块。空列表时只显示「全部」，不会退化成写死的假分类。
+    this.categories = const [],
     this.onOpenTopic,
     this.onCreateTopic,
     this.onRefresh,
+    this.onSelectCategory,
     this.loading = false,
     this.errorText,
     this.onRetry,
@@ -51,9 +83,17 @@ class ForumPage extends StatefulWidget {
 
   final VoidCallback? onBack;
   final List<ForumTopic> topics;
+
+  /// 由父层从 ForumApi.boards() 得到。
+  final List<ForumCategory> categories;
+
   final ValueChanged<ForumTopic>? onOpenTopic;
   final VoidCallback? onCreateTopic;
   final VoidCallback? onRefresh;
+
+  /// 点分类胶囊时通知父层按 boardId 重新拉数据。
+  final ValueChanged<int>? onSelectCategory;
+
   final bool loading;
   final String? errorText;
   final VoidCallback? onRetry;
@@ -63,14 +103,28 @@ class ForumPage extends StatefulWidget {
 }
 
 class _ForumPageState extends State<ForumPage> {
-  int _category = 0;
+  /// 当前选中的板块 id（0 = 全部）。
+  int _boardId = 0;
 
-  static const _categories = <String>['全部', '公告', '教程', '求助', '闲聊'];
+  /// 胶囊列表 = 「全部」 + 后端板块。
+  ///
+  /// 【为什么不用 categories 直接渲染】
+  ///   「全部」是 UI 概念，后端没有这个板块，所以在这里拼。
+  List<ForumCategory> get _caps => [
+        const ForumCategory(name: '全部'),
+        ...widget.categories.where((c) => !c.isAll),
+      ];
 
+  /// 本地兜底过滤。
+  ///
+  /// 【为什么要本地再过滤一次】
+  ///   父层点胶囊后会重新请求（带 board_id），但网络期间用户看到的
+  ///   应该是「已筛选后的旧数据」而不是全部帖子闪一下。
+  ///   另外后端若忽略 board_id，本地过滤能保证结果正确。
   List<ForumTopic> get _filtered {
-    final list = widget.topics
-        .where((t) => _category == 0 || t.category == _categories[_category])
-        .toList();
+    final list = _boardId == 0
+        ? List<ForumTopic>.from(widget.topics)
+        : widget.topics.where((t) => t.boardId == _boardId).toList();
     // 置顶永远在前
     list.sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
@@ -115,17 +169,24 @@ class _ForumPageState extends State<ForumPage> {
   }
 
   Widget _categoryRow() {
+    final caps = _caps;
     return SizedBox(
       height: 36,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
-        itemCount: _categories.length,
+        itemCount: caps.length,
         separatorBuilder: (_, __) => const SizedBox(width: QSpace.sm),
         itemBuilder: (_, i) {
-          final selected = i == _category;
+          final c = caps[i];
+          final selected = c.boardId == _boardId;
           return GestureDetector(
-            onTap: () => setState(() => _category = i),
+            onTap: () {
+              if (selected) return;
+              setState(() => _boardId = c.boardId);
+              // 通知父层按 boardId 重新拉（「全部」传 0）
+              widget.onSelectCategory?.call(c.boardId);
+            },
             child: AnimatedContainer(
               duration: QDur.expand,
               curve: QCurves.expand,
@@ -142,7 +203,7 @@ class _ForumPageState extends State<ForumPage> {
                 ),
               ),
               child: Text(
-                _categories[i],
+                c.name,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
@@ -182,9 +243,11 @@ class _ForumPageState extends State<ForumPage> {
     }
     final items = _filtered;
     if (items.isEmpty) {
-      return const QEmpty(
+      return QEmpty(
         icon: Icons.forum_outlined,
-        text: '这个分类还没有帖子\n点右下角发第一条',
+        text: _boardId == 0
+            ? '还没有帖子\n点右下角发第一条'
+            : '这个板块还没有帖子\n点右下角发第一条',
       );
     }
     return ListView.builder(
