@@ -608,6 +608,9 @@ class ChatController extends ChangeNotifier {
   String? _lastRegenUserKey;
   final Map<String, String> _replyToUserKey = {};
 
+  /// 分支仓库：用户消息 id → 该位置的历史回复版本。
+  final Map<String, List<ChatMessage>> _branchStore = {};
+
   /// 查某条助手消息的分支数。
   ///
   /// 【兼容两种 key】
