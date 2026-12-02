@@ -65,21 +65,34 @@ class AndroidScreenControl implements ScreenControlExecutor {
 ///   wait       → seconds
 ///   screenshot → JPEG（MediaProjection，Android 8+）
 class ScreenControlTool {
-  ScreenControlTool({required this.executor});
+  ScreenControlTool._({required this.executor});
 
   final ScreenControlExecutor executor;
 
-  /// 工厂：按平台选执行器（Android=无障碍桥 / 桌面=原生鼠标键盘）。
+  /// 单例：设置页和 Agent 共用同一实例，可用性状态一致。
+  static ScreenControlTool? _inst;
   static ScreenControlTool? create() {
     if (kIsWeb) return null;
+    if (_inst != null) return _inst;
     if (Platform.isAndroid) {
-      return ScreenControlTool(executor: AndroidScreenControl());
+      _inst = ScreenControlTool._(executor: AndroidScreenControl());
+    } else {
+      final desktop = DesktopScreenControl.tryLoad();
+      if (desktop != null) {
+        _inst = ScreenControlTool._(executor: desktop);
+      }
     }
-    final desktop = DesktopScreenControl.tryLoad();
-    if (desktop != null) {
-      return ScreenControlTool(executor: desktop);
-    }
-    return null;
+    return _inst;
+  }
+
+  /// 可用性缓存（设置页轮询用；null = 未探测）。
+  bool? _lastAvailable;
+  bool? get lastAvailable => _lastAvailable;
+
+  Future<bool> isAvailable() async {
+    final ok = await executor.isAvailable();
+    _lastAvailable = ok;
+    return ok;
   }
 
   static const _spec = ToolSpec(
@@ -99,13 +112,13 @@ class ScreenControlTool {
 
   Future<ToolResult> run(ToolCall call) async {
     final a = call.args;
-    final available = await executor.isAvailable();
+    final available = await isAvailable();
     if (!available) {
       return ToolResult(
         id: call.id,
         name: call.name,
         content:
-            '屏幕控制不可用：请到系统设置 → 无障碍 → Workspace2 开启屏幕控制服务',
+            '屏幕控制不可用：请到「设置 → 屏幕控制」按指引开启无障碍服务后再试',
       );
     }
     final out = await executor.execute(a);

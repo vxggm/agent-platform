@@ -29,6 +29,7 @@ import 'pages/home_page.dart';
 import 'pages/market_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/download_env_page.dart';
 
 /// 可到达的页面。
 enum AppRoute {
@@ -46,6 +47,7 @@ enum AppRoute {
   postDetail('帖子详情'),
   profileManage('方案管理'),
   wallet('钱包与卡密'),
+  downloadEnv('下载环境'),
   about('关于');
 
   const AppRoute(this.label);

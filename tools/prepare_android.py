@@ -324,14 +324,11 @@ def patch_manifests(root: pathlib.Path) -> None:
 
         # ---- Agent 权限（仅 src/main；debug/profile 不需要） ----
         if "src/main" in str(p):
-            # FOREGROUND_SERVICE + POST_NOTIFICATIONS：对话小窗的前台服务
-            # （一代 AgentFloatingService 语义）。SYSTEM_ALERT_WINDOW 是
-            # 悬浮窗权限——它要用户在设置里手动授（Settings.canDrawOverlays），
-            # 清单里声明只是第一步。
+            # FOREGROUND_SERVICE + POST_NOTIFICATIONS：屏幕控制无障碍的
+            # 前台服务仍需要（对话小窗已移除，SYSTEM_ALERT_WINDOW 一并删）。
             agent_perms = [
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.POST_NOTIFICATIONS",
-                "android.permission.SYSTEM_ALERT_WINDOW",
             ]
             for perm in agent_perms:
                 if perm not in s and "</manifest>" in s:
@@ -393,32 +390,20 @@ def patch_icon(root: pathlib.Path) -> None:
 
 
 # ============================================================
-# 对话小窗（Kotlin 悬浮窗桥）
+# 对话小窗 —— 已移除（2026-12-03 主人定案）
 # ============================================================
-# 【来源】工作区 android/native_floating/AgentFloatingService.kt
-#   逐机制照一代 AgentFloatingService 复刻（系统悬浮窗 + 原生触摸流 +
-#   前台服务 + 三态）。android/ 是 CI 现生成的，所以拷贝动作在这里做。
-#
-# 【清单】service 声明 + FOREGROUND_SERVICE（悬浮窗前台服务必需）。
-#   SYSTEM_ALERT_WINDOW 已在 patch_manifests 注入。
-#
-# 【MethodChannel openFloating】Kotlin 侧 MainActivity 要处理
-#   openFloating（校验 overlay 权限 → startForegroundService）；
-#   引擎缓存（FlutterEngineCache id=workspace2_main_engine）由
-#   FlutterActivity 委托 onProvideFlutterEngine 的自定义 Application 做，
-#   这里给 manifest 里 android:name 挂自定义 Application。
+# 二代悬浮窗体验远差于一代（焦点抢夺/无缩放/无圆角/滚动跳底）。
+# 一代方案是 ComposeView 塞主界面组件，二代 Flutter 壳做不到同构。
+# AgentFloatingService.kt / floating_channel.dart / MainActivity 的
+# openFloating 通道均已删除。保留的只有：
+#   · ScreenControlService（屏幕控制无障碍，照一代）
+#   · FOREGROUND_SERVICE / POST_NOTIFICATIONS 权限（screen_control 前台服务仍需）
+# SYSTEM_ALERT_WINDOW 权限声明随小窗一起移除。
 FLOATING_KT_SRC = "android/native_floating/AgentFloatingService.kt"
 FLOATING_KT_PKG_DIR = "android/app/src/main/kotlin/com/agentpad/workspace2/floating"
 
 FLOATING_MANIFEST_SERVICE = (
-    '        <service\n'
-    '            android:name="com.agentpad.workspace2.floating.AgentFloatingService"\n'
-    '            android:exported="false"\n'
-    '            android:foregroundServiceType="specialUse">\n'
-    '            <intent-filter>\n'
-    '                <action android:name="agent.floating.OPEN"/>\n'
-    '            </intent-filter>\n'
-    '        </service>\n'
+    # 只声明屏幕控制无障碍服务（小窗 service 已删）
     '        <!-- 屏幕控制无障碍服务（照一代 ScreenControlService） -->\n'
     '        <service\n'
     '            android:name="com.agentpad.workspace2.screencontrol.ScreenControlService"\n'

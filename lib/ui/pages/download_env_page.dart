@@ -1,0 +1,259 @@
+// 下载环境页 —— Cocoon AI OS rootfs 下载/安装入口。
+//
+// 【流程】解析小飞机直链 → 下载 zip → 解 zip 壳 → 系统 tar 解包 rootfs
+// 【ABI 匹配】只显示本机架构的包（arm64 手机看不到 x86 包）
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:archive/archive.dart';
+
+import '../../theme/palette.dart';
+import '../design/q_design.dart';
+import '../../ai/cocoon_env_catalog.dart';
+import '../../ai/feijipan_parser.dart';
+
+class DownloadEnvPage extends StatefulWidget {
+  const DownloadEnvPage({
+    super.key,
+    required this.workspaceDir,
+    this.onBack,
+    this.onInstalled,
+  });
+
+  final String workspaceDir;
+  final VoidCallback? onBack;
+  final VoidCallback? onInstalled;
+
+  @override
+  State<DownloadEnvPage> createState() => _DownloadEnvPageState();
+}
+
+enum _Phase { idle, working, done, error }
+
+class _DownloadEnvPageState extends State<DownloadEnvPage> {
+  _Phase _phase = _Phase.idle;
+  String _status = '';
+  double _progress = 0;
+  String? _error;
+  bool _installed = false;
+
+  EnvCard? get _card => CocoonEnvCatalog.cardForThisDevice();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+  }
+
+  void _check() {
+    final card = _card;
+    if (card == null) return;
+    setState(() {
+      _installed = card.installed(CocoonEnvCatalog.rootfsDir(widget.workspaceDir));
+    });
+  }
+
+  Future<void> _start() async {
+    final card = _card;
+    if (card == null || _phase == _Phase.working) return;
+    try {
+      setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…'; });
+
+      // ① 小飞机解析
+      final parser = FeijipanParser();
+      final resolved = await parser.resolve(card.shareUrl);
+      final j = (jsonDecode(resolved) as Map).cast<String, dynamic>();
+      final url = '${j['url'] ?? ''}';
+      if (url.isEmpty) throw const FeijipanException('直链为空');
+
+      // ② 下载 zip
+      setState(() { _status = '下载 rootfs…'; });
+      final base = CocoonEnvCatalog.rootfsDir(widget.workspaceDir);
+      final parent = Directory(base).parent.path;
+      final tmpZip = File('$parent/cocoon-rootfs.zip');
+      await _download(url, tmpZip);
+
+      // ③ 解 zip 壳 → tar.xz
+      setState(() { _status = '解压 zip…'; _progress = 0.92; });
+      final zipBytes = await tmpZip.readAsBytes();
+      ArchiveFile? tarXz;
+      for (final f in ZipDecoder().decodeBytes(zipBytes)) {
+        if (f.name.endsWith('.tar.xz')) { tarXz = f; break; }
+      }
+      if (tarXz == null) throw Exception('zip 内无 .tar.xz');
+      final tarFile = File('$parent/cocoon-rootfs.tar.xz');
+      await tarFile.writeAsBytes(tarXz.content, flush: true);
+      await tmpZip.delete();
+
+      // ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
+      setState(() { _status = '解包 rootfs…'; _progress = 0.96; });
+      await Directory(base).create(recursive: true);
+      final r = await Process.run('/system/bin/sh', ['-c',
+        'tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
+        'busybox tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
+        'toybox tar -xJf "${tarFile.path}" -C "$base" 2>&1']);
+      await tarFile.delete();
+      if (r.exitCode != 0) {
+        throw Exception('tar 解压失败：${(r.stdout as String).trim()}');
+      }
+
+      // ⑤ 校验
+      if (!card.installed(base)) {
+        throw const FeijipanException('安装后校验失败（缺 shell 或 apt）');
+      }
+      setState(() { _phase = _Phase.done; _progress = 1; _status = 'Cocoon AI OS 就绪！'; _installed = true; });
+      widget.onInstalled?.call();
+    } catch (e) {
+      setState(() { _phase = _Phase.error; _error = '$e'; _status = '失败'; });
+    }
+  }
+
+  Future<void> _download(String url, File target) async {
+    final client = HttpClient()..autoUncompress = true;
+    try {
+      final req = await client.openUrl('GET', Uri.parse(url));
+      req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android)');
+      req.headers.set('Referer', 'https://www.feijipan.com/');
+      final resp = await req.close();
+      if (resp.statusCode != 200) throw Exception('下载 HTTP ${resp.statusCode}');
+      final total = resp.contentLength;
+      final sink = target.openWrite();
+      var got = 0;
+      await for (final chunk in resp) {
+        sink.add(chunk);
+        got += chunk.length;
+        if (total > 0 && mounted) {
+          setState(() => _progress = (got / total).clamp(0.0, 0.9));
+        }
+      }
+      await sink.flush();
+      await sink.close();
+    } finally {
+      client.close(forceClose: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final card = _card;
+    final busy = _phase == _Phase.working;
+    return QScaffold(
+      title: '下载环境',
+      subtitle: 'Cocoon AI OS · rootfs',
+      onBack: widget.onBack,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(QSpace.page, 0, QSpace.page, QSpace.xxl),
+        children: [
+          const QSectionTitle('本机适用'),
+          if (card == null)
+            QCard(
+              child: Column(children: const [
+                Icon(Icons.desktop_windows_outlined, size: 40, color: AColors.muted),
+                SizedBox(height: QSpace.md),
+                Text('当前平台不需要下载 rootfs（桌面走系统 shell）',
+                    style: TextStyle(color: AColors.ink)),
+              ]),
+            )
+          else
+            QCard(
+              padding: EdgeInsets.zero,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Padding(
+                  padding: const EdgeInsets.all(QSpace.lg),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      const Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
+                      const SizedBox(width: QSpace.sm),
+                      Expanded(child: Text(card.title,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
+                    ]),
+                    const SizedBox(height: QSpace.md),
+                    Text(card.desc, style: const TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
+                    const SizedBox(height: QSpace.md),
+                    Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
+                      _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
+                      _chip(card.sizeText),
+                      _chip(_installed ? '已安装' : '未安装',
+                          color: _installed ? AColors.success : AColors.amber),
+                    ]),
+                  ]),
+                ),
+                if (busy)
+                  Padding(
+                    padding: const EdgeInsets.all(QSpace.lg),
+                    child: Column(children: [
+                      LinearProgressIndicator(
+                        value: _progress > 0 ? _progress : null,
+                        backgroundColor: AColors.lineSoft,
+                        color: AColors.accent,
+                        minHeight: 6,
+                      ),
+                      const SizedBox(height: QSpace.sm),
+                      Text('$_status ${_progress > 0 && _progress < 0.9 ? '${(_progress * 100).toStringAsFixed(0)}%' : ''}',
+                          style: const TextStyle(fontSize: 12, color: AColors.muted)),
+                    ]),
+                  )
+                else if (_phase == _Phase.error)
+                  Padding(
+                    padding: const EdgeInsets.all(QSpace.lg),
+                    child: Text('错误：$_error', style: const TextStyle(fontSize: 13, color: AColors.danger)),
+                  )
+                else if (_phase == _Phase.done)
+                  const Padding(
+                    padding: EdgeInsets.all(QSpace.lg),
+                    child: Row(children: [
+                      Icon(Icons.check_circle, color: AColors.success, size: 20),
+                      SizedBox(width: QSpace.sm),
+                      Text('Cocoon AI OS 就绪！', style: TextStyle(color: AColors.success)),
+                    ]),
+                  ),
+                Container(height: 1, color: AColors.lineSoft),
+                Padding(
+                  padding: const EdgeInsets.all(QSpace.md),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _installed ? AColors.success : AColors.accent,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: Icon(_installed ? Icons.refresh : Icons.download),
+                      label: Text(_installed ? '重新安装' : '下载并安装'),
+                      onPressed: busy ? null : _start,
+                    ),
+                  ),
+                ),
+              ]),
+            ),
+          const SizedBox(height: QSpace.lg),
+          const QSectionTitle('说明'),
+          const QCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
+                  style: TextStyle(fontSize: 13, color: AColors.muted)),
+              SizedBox(height: QSpace.sm),
+              Text('· 预装 Python3.13 / pip / Node / npm / gcc / g++ / make',
+                  style: TextStyle(fontSize: 13, color: AColors.muted)),
+              SizedBox(height: QSpace.sm),
+              Text('· apt 已放开沙箱限制，可直接安装任意软件包',
+                  style: TextStyle(fontSize: 13, color: AColors.muted)),
+              SizedBox(height: QSpace.sm),
+              Text('· 下载源：小飞机网盘（国内直连，无需 VPN）',
+                  style: TextStyle(fontSize: 13, color: AColors.muted)),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(String text, {Color? color}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: (color ?? AColors.muted).withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(text, style: TextStyle(fontSize: 11, color: color ?? AColors.muted)),
+      );
+}

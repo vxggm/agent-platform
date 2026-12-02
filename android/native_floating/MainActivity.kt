@@ -7,40 +7,18 @@ import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * MainActivity —— 在 Flutter 模板基础上注入对话小窗桥。
+ * MainActivity —— Flutter 入口（含屏幕控制无障碍通道）。
  *
- * 【为什么要自定义】
- *   AgentFloatingService（Kotlin 悬浮窗）经 MethodChannel 与 Flutter 通信，
- *   悬浮窗是独立 Service（没有自己的 FlutterEngine），所以主引擎必须在
- *   FlutterEngineCache 里以固定 id 缓存，Service 侧才能拿到 messenger。
+ * 【对话小窗已移除】2026-12-03 主人定案：二代悬浮窗体验远差于一代
+ *   （焦点抢夺/无缩放/无圆角/滚动跳底），与其留半残品不如砍掉。
+ *   AgentFloatingService.kt / floating_channel.dart 已删除。
  *
- * 【channel 协议】
- *   Dart 侧：workspace2/floating 的 handler 已由 FloatingChannel 注册
- *     （getState / send / stop）。
- *   Kotlin 侧调用方向（Dart → Kotlin）：openFloating —— 校验 overlay
- *     权限并 startForegroundService(AgentFloatingService)。
+ * 【保留】screen_control 无障碍服务通道（照一代 ScreenControlManager）。
  */
 class MainActivity : io.flutter.embedding.android.FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // 固定 id 缓存：AgentFloatingService 从这里拿 messenger
-        FlutterEngineCache
-            .getInstance()
-            .put("workspace2_main_engine", flutterEngine)
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/floating")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "openFloating" -> {
-                        val sessionId = call.argument<String>("sessionId") ?: ""
-                        val ok = com.agentpad.workspace2.floating.AgentFloatingService
-                            .open(this, sessionId)
-                        result.success(ok)
-                    }
-                    else -> result.notImplemented()
-                }
-            }
 
         // 【屏幕控制】无障碍服务通道（照一代 ScreenControlManager.allowed）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/screen_control")

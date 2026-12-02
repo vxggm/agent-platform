@@ -24,10 +24,23 @@ import 'markdown.dart';
 import 'math_block.dart';
 
 class MarkdownBody extends StatelessWidget {
-  const MarkdownBody({super.key, required this.data, this.selectable = true});
+  const MarkdownBody({
+    super.key,
+    required this.data,
+    this.selectable = true,
+    this.streaming = false,
+  });
 
   final String data;
   final bool selectable;
+
+  /// 【照一代 BetterText 的 streaming 语义（AgentMarkdown.kt:99/137）】
+  ///   内容还在生成时为 true：末尾没写完的语法（`**加粗`、未闭合的
+  ///   ``` 围栏、`$\frac{`、`[链接](残缺url`）会被**补全或隐藏**，
+  ///   而不是把原始符号闪出来、闭合瞬间又跳变。
+  ///   这就是一代流式「丝滑感」的真正来源 —— 每个字符出现时的
+  ///   形态就是它的最终形态。
+  final bool streaming;
 
   /// 解析结果缓存。
   ///
@@ -42,7 +55,10 @@ class MarkdownBody extends StatelessWidget {
   static final Map<String, List<Widget>> _cache = <String, List<Widget>>{};
   static const int _cacheMax = 40;
 
-  static List<Widget> _parseCached(String src, bool selectable) {
+  static List<Widget> _parseCached(String src, bool selectable,
+      {bool streaming = false}) {
+    // 流式文本每帧都在变，缓存永远 miss 还白占空间 → 直接绕过
+    if (streaming) return _parseStatic(src, selectable);
     final key = selectable ? '1\u0000$src' : '0\u0000$src';
     final hit = _cache[key];
     if (hit != null) return hit;
@@ -62,7 +78,8 @@ class MarkdownBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseCached(data, selectable);
+    final src = streaming ? _completeStreaming(data) : data;
+    final blocks = _parseCached(src, selectable, streaming: streaming);
     if (blocks.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -78,6 +95,134 @@ class MarkdownBody extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  // ============================================================
+  // 流式尾块补全（照一代 BetterText MarkdownStreamParser 语义）
+  // ============================================================
+
+  /// 把源文本里**未闭合**的语法补全闭合，让流式渲染的每个字符
+  /// 出现时就是最终形态，而不是「先显示 `**`，闭合瞬间跳成粗体」。
+  ///
+  /// 【只补不改】
+  ///   所有动作都是在**末尾追加闭合标记**或**剥掉残缺链接**，
+  ///   绝不改动已有内容 —— 流完之后的正式渲染（streaming=false）
+  ///   依然吃原文。
+  static String _completeStreaming(String src) {
+    if (src.isEmpty) return src;
+    var out = src;
+
+    // ---- 1. 代码围栏 ```：奇偶配对 ----
+    if ('```'.allMatches(out).length.isOdd) {
+      out = '$out\n```';
+    }
+
+    // ---- 2. 块级公式 $$：奇偶配对 ----
+    if (r'$$'.allMatches(out).length.isOdd) {
+      out = '$out\n$$';
+    }
+
+    // ---- 3. 行内标记线性扫描 ----
+    //
+    // 【为什么扫完再补，而不是边扫边改】
+    //   多个未闭合标记可能嵌套（`**${...` ），必须按「后开先闭」
+    //   逆序补，才能让每一层都正确闭合。
+    var inFence = false;
+    final open = <String>[];
+    var i = 0;
+    while (i < out.length) {
+      if (out.startsWith('```', i)) {
+        inFence = !inFence;
+        i += 3;
+        continue;
+      }
+      if (inFence) {
+        i++;
+        continue;
+      }
+      final c = out[i];
+
+      // 行内代码：连续反引号长度必须首尾一致（与 _buildSpans 同规则）
+      if (c == '`') {
+        var j = i;
+        while (j < out.length && out[j] == '`') {
+          j++;
+        }
+        final n = j - i;
+        if (n >= 3) {
+          inFence = !inFence;
+          i = j;
+          continue;
+        }
+        // 找「恰好 n 个」的收尾
+        var k = j;
+        var found = -1;
+        while (k < out.length) {
+          if (out[k] == '`') {
+            var e = k;
+            while (e < out.length && out[e] == '`') {
+              e++;
+            }
+            if (e - k == n) {
+              found = k;
+              break;
+            }
+            k = e;
+            continue;
+          }
+          k++;
+        }
+        if (found >= 0) {
+          i = found + n;
+        } else {
+          open.add('`' * n);
+          i = j;
+        }
+        continue;
+      }
+
+      // 粗体 / 斜体 / 删除线（** __ * _ ~~）
+      if (c == '*' || c == '_' || c == '~') {
+        final mark =
+            (i + 1 < out.length && out[i + 1] == c) ? '$c$c' : c;
+        final end = out.indexOf(mark, i + mark.length);
+        if (end > i) {
+          i = end + mark.length;
+        } else {
+          open.add(mark);
+          i += mark.length;
+        }
+        continue;
+      }
+
+      // 行内公式 $...$（不跨行才算，与 _buildSpans 同规则）
+      if (c == r'$') {
+        final end = out.indexOf(r'$', i + 1);
+        if (end > i && !out.substring(i + 1, end).contains('\n')) {
+          i = end + 1;
+        } else {
+          open.add(r'$');
+          i++;
+        }
+        continue;
+      }
+
+      i++;
+    }
+
+    // 逆序补闭合（后开先闭）
+    for (final m in open.reversed) {
+      out += m;
+    }
+
+    // ---- 4. 残缺链接：[文字](url 没等到 ) —— 剥掉（隐藏语义） ----
+    //
+    // 【为什么剥而不是补 】
+    //   补个 ) 会得到一个指向半截 URL 的死链，用户一点就 404；
+    //   一代 BetterText 对这种情况是隐藏，这里对齐。
+    out = out.replaceFirst(RegExp(r'\[[^\]\n]*\]\([^)\n]*$'), '');
+
+    return out;
   }
 
   // ============================================================

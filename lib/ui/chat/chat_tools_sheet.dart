@@ -33,7 +33,6 @@ class ChatToolsActions {
     this.onPickFiles,
     this.onOpenTerminal,
     this.onOpenPlan,
-    this.onOpenFloating,
     this.onClearChat,
   });
 
@@ -41,9 +40,7 @@ class ChatToolsActions {
   final VoidCallback? onPickFiles;
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
-
-  /// 对话小窗（一代 AgentFloatingService.open）。
-  final VoidCallback? onOpenFloating;
+  // 对话小窗已移除（2026-12-03 主人定案：二代悬浮窗体验不达标，砍掉）
   final VoidCallback? onClearChat;
 }
 
@@ -172,12 +169,6 @@ class _ToolsSheet extends StatelessWidget {
                         : '未安装 proot 环境，去「下载环境」安装',
                     enabled: terminalAvailable,
                     onTap: actions.onOpenTerminal,
-                  ),
-                  _Row(
-                    icon: Icons.open_in_new_outlined,
-                    label: '对话小窗',
-                    subtitle: '悬浮窗（可拖动/缩放/收起），与主界面同步',
-                    onTap: actions.onOpenFloating,
                   ),
                   _Row(
                     icon: Icons.delete_outline,

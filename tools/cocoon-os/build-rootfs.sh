@@ -107,39 +107,39 @@ chroot "$ROOTFS" /bin/bash -c '
   bash /root/rebrand.sh
 '
 
-# ---------- 5. 预装工具链 ----------
-# 【设计原则（主人 2026-12-02 决定）】
-#   不删任何东西。压缩后 148MB，用户只下一次，换来开箱即用的完整环境。
-#   所以这里「能装就装」，把 AI 干活常用的一网打尽。
-echo "==> [5/7] 预装工具链（完整版）"
+# ---------- 5. 补装工具链 ----------
+# 【设计原则（主人 2026-12-02）】
+#   不删任何东西，压缩后才 100 多 MB，用户只下一次换来开箱即用。
+#   但**只装真正缺的** —— debootstrap minbase + 上一轮已装的东西不重复列。
+#
+# 【上一轮已经装好的（不要再列，否则是噪音）】
+#   python3 / python3.13 / python3-pip / pip3   ← usr/lib/python3.13 35MB 就是它
+#   nodejs / npm                                ← usr/share/nodejs 71MB 就是它
+#   build-essential / gcc / g++ / cc1 / cc1plus ← usr/libexec/gcc 90MB 就是它
+#   curl wget git vim-tiny less unzip zip
+#   file tree procps psmisc net-tools
+#   openssh-client rsync nano sudo
+#   tar xz-utils ca-certificates bash（debootstrap 自带）
+#
+# 【真正缺的（本节新增）】
+echo "==> [5/7] 补装缺失工具链"
 chroot "$ROOTFS" /bin/bash -c '
   set -e
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
 
-  # ---- 基础：命令行生存包 ----
+  # ---- Python 只补两个真正缺的 ----
+  #   python3-dev   : 没有它 pip install 编 C 扩展报 Python.h not found
+  #   python3-venv  : 没有它 python3 -m venv 报 ensurepip is not available
+  #   （python3 解释器本体和 pip 上一轮已经有了，不重复）
   apt-get install -y --no-install-recommends \
-    curl wget git vim less unzip zip tar xz-utils \
-    nano tree file procps psmisc net-tools iproute2 \
-    rsync openssh-client ca-certificates sudo \
-    bash-completion man-db
+    python3-dev python3-venv
 
-  # ---- Python 全套 ----
-  # pip/venv 是 AI 最常用的；setuptools+wheel 保证 pip install 能编 C 扩展
+  # ---- C/C++ 补齐构建系统（gcc/g++/make 已有）----
   apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-venv python3-dev \
-    python3-setuptools python3-wheel python3-full
+    cmake autoconf automake libtool gdb
 
-  # ---- Node 全套 ----
-  apt-get install -y --no-install-recommends \
-    nodejs npm
-
-  # ---- C/C++ 编译链（含 gdb 调试）----
-  apt-get install -y --no-install-recommends \
-    build-essential pkg-config gdb make cmake \
-    autoconf automake libtool
-
-  # ---- 常用开发库头文件（编 Python C 扩展 / 常见项目必备）----
+  # ---- 开发库头文件（编 Python C 扩展 / 常见项目必备）----
   apt-get install -y --no-install-recommends \
     libssl-dev libffi-dev zlib1g-dev libbz2-dev \
     libreadline-dev libsqlite3-dev liblzma-dev \
@@ -147,20 +147,21 @@ chroot "$ROOTFS" /bin/bash -c '
     libjpeg-dev libpng-dev libfreetype6-dev \
     libxml2-dev libxslt1-dev libyaml-dev
 
-  # ---- 网络与调试 ----
+  # ---- 调试与监控 ----
   apt-get install -y --no-install-recommends \
-    netcat-openbsd dnsutils iputils-ping traceroute \
-    strace ltrace lsof htop tmux screen \
-    jq bc
+    strace ltrace lsof htop tmux screen
 
-  # ---- 压缩与归档 ----
+  # ---- 网络诊断 ----
   apt-get install -y --no-install-recommends \
-    7zip unrar-free p7zip-full
+    netcat-openbsd dnsutils iputils-ping traceroute jq bc
 
-  # ---- 清理：只清 apt 缓存和文档，不删任何程序 ----
+  # ---- 更多解压格式（zip/unzip 已有）----
+  apt-get install -y --no-install-recommends \
+    p7zip-full unrar-free
+
+  # ---- 清理：只清 apt 缓存和纯文本文档 ----
   apt-get clean
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
-  # doc/man/info 是纯文本说明，删掉不影响任何程序运行
   rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* 2>/dev/null || true
   rm -rf /usr/share/locale/* 2>/dev/null || true
   mkdir -p /usr/share/locale

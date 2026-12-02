@@ -21,6 +21,7 @@
 //   「web无法调用agent的命令，不是我们apk的初衷，不再支持」。
 //   Web 端 = 纯对话客户端（浏览对话/论坛/账号），Agent 工具层
 //   全部关闭：无终端、无文件系统写、无 proot。不硬凑假实现。
+import 'package:flutter/services.dart';
 import 'dart:io' show File, Directory, Platform;
 
 import 'package:flutter/foundation.dart';
@@ -177,11 +178,7 @@ class ToolRegistry {
                 name: call.name,
                 content: '错误：install_apk 仅 Android 可用');
           }
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: '错误：install_apk 待 P2 平台通道接入',
-          );
+          return _installApk(a, call);
         case 'screen_control':
           final sc = screenControl;
           if (sc == null) {
@@ -325,6 +322,40 @@ class ToolRegistry {
                 .join('\n');
       default:
         return '错误：action 必须是 set / update / get';
+    }
+  }
+
+  // ---------------- install_apk（Android 平台通道，2026-12-03 实装）----------------
+  // 【照一代 ApkInstaller 语义】用 Intent ACTION_VIEW 调系统安装器。
+  // Flutter 侧没有直接 Intent，走 android/app 里的 MainActivity 桥。
+  // （MainActivity 已有 installApk MethodChannel —— 见 android/app/src/main）
+  Future<ToolResult> _installApk(
+      Map<String, dynamic> a, ToolCall call) async {
+    final path = '${a['path'] ?? ''}';
+    if (path.isEmpty) {
+      return ToolResult(id: call.id, name: call.name, content: '错误：path 为空');
+    }
+    final f = File(resolve(path));
+    if (!await f.exists()) {
+      return ToolResult(id: call.id, name: call.name, content: '错误：APK 不存在 $path');
+    }
+    try {
+      const channel = MethodChannel('com.agentpad.workspace2/installer');
+      final r = await channel.invokeMethod<bool>('installApk', {'path': f.path});
+      return ToolResult(
+        id: call.id,
+        name: call.name,
+        content: r == true
+            ? '已调起系统安装器：$path（用户需手动点装）'
+            : '系统安装器调起失败（可能缺少安装权限）',
+      );
+    } catch (e) {
+      return ToolResult(
+        id: call.id,
+        name: call.name,
+        content: 'install_apk 异常：$e\n（提示：OPPO 等机型 pm install 会被 PMS 拦，'
+            '最终安装需用户在手机上手动点装）',
+      );
     }
   }
 

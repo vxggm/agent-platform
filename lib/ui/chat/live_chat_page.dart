@@ -38,6 +38,7 @@ import 'markdown_body.dart';
 import 'message_actions.dart';
 import 'nerd_line.dart';
 import 'protocol_clean.dart';
+import 'stream_cursor.dart';
 import 'top_bar.dart';
 
 class LiveChatPage extends StatefulWidget {
@@ -344,16 +345,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
-        onOpenFloating: () {
-          // 【对话小窗】照一代 AgentFloatingService.open：
-          //   走原生悬浮窗（Kotlin 桥），权限处理在 Kotlin 侧
-          //   （未授权会跳系统设置并提示，再点一次）。
-          Navigator.of(context).pop();
-          const ch = MethodChannel('workspace2/floating');
-          ch.invokeMethod('openFloating', {
-            'sessionId': c.sessionId,
-          }).catchError((_) => null);
-        },
+        onClearChat: () {
         onClearChat: () {
           Navigator.of(context).pop();
           c.clear();
@@ -808,9 +800,32 @@ class _MessageRow extends StatelessWidget {
         //   直接塞进助手正文。不清洗就原样渲染，用户看到的就是一屏 XML。
         //   清洗放在渲染前而不是数据层，理由与 Kotlin 原版一致：
         //   数据层要保留原始文本给模型看，只有展示时才需要人话。
-        if (cleanText.isNotEmpty) MarkdownBody(data: cleanText),
-        // 流式呼吸点
-        if (msg.streaming) ...[
+        if (cleanText.isNotEmpty)
+          // 【丝滑感核心之二：向下填充】
+          //   一代 AgentChatMessages.kt:624 给流式气泡挂了
+          //   Modifier.animateContentSize() —— 内容增长时气泡高度
+          //   平滑过渡而不是瞬间跳变，视觉上就是「文字向下填充」。
+          //   Flutter 对应组件是 AnimatedSize：
+          //     · 只包正在流式的那条（历史消息高度不变，包了浪费）
+          //     · clipBehavior none：内容超出旧尺寸的瞬间不裁剪，
+          //       避免「新行闪一下才被框住」
+          //     · easeOutCubic：前快后慢，与一代 spring 的观感最接近
+          AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            clipBehavior: Clip.none,
+            child: MarkdownBody(
+              data: cleanText,
+              // 【丝滑感核心之一】流式时喂 streaming=true：未闭合语法
+              // 被补全/隐藏，每个字符出现时就是最终形态
+              // （照一代 BetterText 语义）
+              streaming: msg.streaming,
+            ),
+          )
+        // 流式指示：正文流出后不再放独立一行的呼吸点（一代也没有，
+        // 光标语义由 streaming 补全承担；纯思考阶段才显示呼吸点）
+        if (msg.streaming && cleanText.isEmpty) ...[
           const SizedBox(height: 4),
           BreathingDots(color: ChatMuted, dotSize: 5),
         ],

@@ -5,7 +5,10 @@
 //   · AI 配置页可填 key（绝不硬编码）
 //   · 首次启动若没配 key，对话页提示去配置
 import 'dart:async';
+import 'dart:io' show Directory;
 import 'dart:ui';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -16,16 +19,17 @@ import 'package:url_launcher/url_launcher.dart';
 import 'ai/ai_client.dart';
 import 'agent/native_deployer.dart';
 import 'agent/proot_terminal.dart';
+import 'agent/desktop_shell_executor.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/tool_registry.dart';
 import 'data/app_log.dart';
+import 'data/workspace_store.dart';
 import 'data/config_store.dart';
 import 'data/session_store.dart';
 import 'theme/palette.dart';
 import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
 import 'ui/chat/chat_controller.dart';
-import 'ui/chat/floating_channel.dart';
 import 'ui/chat/live_chat_page.dart';
 import 'ui/chat/reasoning_picker.dart';
 import 'ui/chat/responsive_shell.dart' show kForceDesktopPreview;
@@ -649,8 +653,9 @@ class _RootHostState extends State<_RootHost> {
       }
     });
 
-    // 【对话小窗】channel 服务端绑定（悬浮窗数据源）
-    if (_chat != null) FloatingChannel.bind(_chat!);
+    // 【对话小窗已移除】2026-12-03 主人定案：二代悬浮窗体验远差于一代
+    // （焦点抢夺/无缩放/无圆角/滚动跳底），一代方案是 ComposeView 塞主界面
+    // 组件，二代 Flutter 壳做不到同构，与其留个半残品不如砍掉。
 
     // 消息体在 setState 之后再读，避免首帧等 IO。
     if (_chat != null && latest != null) {
@@ -665,26 +670,51 @@ class _RootHostState extends State<_RootHost> {
   ///   controller.specs 为空自动走原路径 —— 不硬凑。
   Future<void> _attachAgent(ChatController c) async {
     try {
-      final d = await NativeDeployer.deploy();
-      if (d == null) return;
-      // rootfs 由「下载环境」装（EnvCatalog），未装时 terminal 不可用，
-      // ToolRegistry.specs() 自动降级为文件/plan 工具。
-      final workspace =
-          '${(await getApplicationSupportDirectory()).path}/workspace';
-      c.attachAgentRegistry(ToolRegistry(
-        workspaceDir: workspace,
-        terminal: ProotTerminal(
-          prootPath: d.prootPath,
-          rootfsPath: '$workspace/rootfs',
-          ptySoPath: d.ptySoPath,
-        ),
-      )..registerScreenControl(
-          ScreenControlTool.create(),
+      final workspaceRoot = await _workspaceRoot();
+      final wsDir = Directory(workspaceRoot);
+      if (!wsDir.existsSync()) await wsDir.create(recursive: true);
+
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        // ---- Android：proot + rootfs ----
+        final d = await NativeDeployer.deploy();
+        if (d == null) return;
+        c.attachAgentRegistry(ToolRegistry(
+          workspaceDir: workspaceRoot,
+          terminal: ProotTerminal(
+            prootPath: d.prootPath,
+            rootfsPath: '$workspaceRoot/rootfs',
+            ptySoPath: d.ptySoPath,
+          ),
+        )..registerScreenControl(ScreenControlTool.create()));
+        appLog.i('agent', 'Agent 已接入（Android proot, ws=$workspaceRoot）');
+      } else if (!kIsWeb) {
+        // ---- 桌面：本机 shell（Linux/macOS/Windows）----
+        c.attachAgentRegistry(ToolRegistry(
+          workspaceDir: workspaceRoot,
+          terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));
-      appLog.i('agent', 'Agent 工具层已接入（proot=${d.prootPath}）');
+        appLog.i('agent', 'Agent 已接入（桌面 shell, ws=$workspaceRoot）');
+      } else {
+        // ---- Web：纯对话，主人铁律 ----
+        return;
+      }
     } catch (e) {
       appLog.w('agent', 'Agent 接线失败（纯流式模式）：$e');
     }
+  }
+
+  /// 当前工作区根（多工作区：WorkspaceStore.current；兜底旧单目录）。
+  Future<String> _workspaceRoot() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      await WorkspaceStore.instance.initBase(support.path);
+      await WorkspaceStore.instance.ensureLoaded();
+      final cur = WorkspaceStore.instance.current;
+      if (cur != null) return cur.path;
+    } catch (_) {}
+    // 兜底：旧的单 workspace 目录
+    final d = await getApplicationSupportDirectory();
+    return '${d.path}/workspace';
   }
 
   /// 刷新侧栏用的会话索引。
@@ -1094,6 +1124,34 @@ class _RootHostState extends State<_RootHost> {
               //   钱包进独立 WalletPage（余额+兑换+购买），不再直接跳浏览器。
               onOpenWallet: () => _pushRoute(AppRoute.wallet),
               onOpenAbout: () => _pushRoute(AppRoute.about),
+              // 【下载环境接真实路由】2026-12-03：Cocoon AI OS rootfs 入口
+              onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
+            );
+
+          // ---------------- 下载环境 ----------------
+          case AppRoute.downloadEnv:
+            // workspace 路径是异步取的，这里用 FutureBuilder 包一层
+            return FutureBuilder<String>(
+              future: () async {
+                final d = await getApplicationSupportDirectory();
+                return '${d.path}/workspace';
+              }(),
+              builder: (context, snap) {
+                if (!snap.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                return DownloadEnvPage(
+                  workspaceDir: snap.data!,
+                  onBack: () => _shellKey.currentState?.pop(),
+                  onInstalled: () {
+                    final c = _chat;
+                    if (c != null) {
+                      _attachAgent(c);
+                      setState(() {});
+                    }
+                  },
+                );
+              },
             );
 
           case AppRoute.wallet:

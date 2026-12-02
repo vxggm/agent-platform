@@ -30,6 +30,7 @@ class SettingsPage extends StatelessWidget {
     this.onOpenMigration,
     this.onOpenAbout,
     this.onOpenLog,
+    this.onOpenDownloadEnv,
     this.version = '6.0.0',
   });
 
@@ -43,6 +44,7 @@ class SettingsPage extends StatelessWidget {
   final VoidCallback? onOpenMigration;
   final VoidCallback? onOpenAbout;
   final VoidCallback? onOpenLog;
+  final VoidCallback? onOpenDownloadEnv;
   final String version;
 
   @override
@@ -189,6 +191,15 @@ class SettingsPage extends StatelessWidget {
               padding: EdgeInsets.zero,
               child: Column(
                 children: [
+                  QSettingRow(
+                    title: '下载环境',
+                    subtitle: 'Cocoon AI OS rootfs（AI 终端底层系统）',
+                    icon: Icons.download_outlined,
+                    iconColor: AColors.success,
+                    showArrow: true,
+                    onTap: onOpenDownloadEnv,
+                  ),
+                  _divider(),
                   QSettingRow(
                     title: '终端设置',
                     subtitle: '字号、配色与快捷键',
