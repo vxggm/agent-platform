@@ -16,7 +16,14 @@ OS_ID_LIKE="debian"
 BASE_VERSION="13.8"
 
 echo "==> [rebrand] 1/6 /etc/os-release"
-cat > /etc/os-release <<EOF
+# ⚠⚠ 血泪坑（2026-12-02 CI 实测）：
+#   Debian 13 里 /etc/os-release 是**软链** → /usr/lib/os-release。
+#   所以 `cat > /etc/os-release` 会写穿软链，实际改的就是 /usr/lib/os-release；
+#   后面再 `cp -f /etc/os-release /usr/lib/os-release` 就是自己拷自己，
+#   cp 报 "are the same file" 返回 1，set -e 直接把整个脚本干掉。
+#   正确做法：只写一份（规范正本 /usr/lib/os-release），
+#   再确保 /etc/os-release 是指向它的软链。
+cat > /usr/lib/os-release <<EOF
 PRETTY_NAME="${OS_PRETTY}"
 NAME="${OS_NAME}"
 VERSION_ID="${OS_VERSION}"
@@ -32,8 +39,11 @@ DEBIAN_VERSION=${BASE_VERSION}
 COCOON_ARCH_PLACEHOLDER
 EOF
 
-# /usr/lib/os-release 是规范要求的正本，/etc/os-release 是覆盖层
-cp -f /etc/os-release /usr/lib/os-release
+# /etc/os-release 必须是软链（规范要求），不是软链就重建
+if [ ! -L /etc/os-release ]; then
+  rm -f /etc/os-release
+  ln -sf /usr/lib/os-release /etc/os-release
+fi
 
 echo "==> [rebrand] 2/6 /etc/issue + issue.net + motd"
 cat > /etc/issue <<EOF
