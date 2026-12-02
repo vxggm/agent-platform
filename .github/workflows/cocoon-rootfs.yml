@@ -58,14 +58,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装 debootstrap / qemu / binfmt
+      - name: 安装 debootstrap / qemu / binfmt / 交叉 strip
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             debootstrap qemu-user-static binfmt-support \
-            xz-utils python3
-          # 确认 binfmt 已注册（跨架构 chroot 的前提）
-          ls /proc/sys/fs/binfmt_misc/ || true
+            xz-utils python3 \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabihf binutils-i686-linux-gnu
+          # 确认交叉 strip 都在
+          for s in aarch64-linux-gnu-strip arm-linux-gnueabihf-strip i686-linux-gnu-strip; do
+            printf '%-32s ' "$s"; command -v "$s" || echo MISSING
+          done
 
       - name: 构建 rootfs
         env:

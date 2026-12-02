@@ -108,20 +108,59 @@ chroot "$ROOTFS" /bin/bash -c '
 '
 
 # ---------- 5. 预装工具链 ----------
-echo "==> [5/7] 预装常用工具链"
+# 【设计原则（主人 2026-12-02 决定）】
+#   不删任何东西。压缩后 148MB，用户只下一次，换来开箱即用的完整环境。
+#   所以这里「能装就装」，把 AI 干活常用的一网打尽。
+echo "==> [5/7] 预装工具链（完整版）"
 chroot "$ROOTFS" /bin/bash -c '
   set -e
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
+
+  # ---- 基础：命令行生存包 ----
   apt-get install -y --no-install-recommends \
-    curl wget git vim-tiny less unzip zip \
-    python3 python3-pip python3-venv \
-    nodejs npm \
-    build-essential pkg-config \
-    file tree procps psmisc net-tools \
-    openssh-client rsync nano sudo
+    curl wget git vim less unzip zip tar xz-utils \
+    nano tree file procps psmisc net-tools iproute2 \
+    rsync openssh-client ca-certificates sudo \
+    bash-completion man-db
+
+  # ---- Python 全套 ----
+  # pip/venv 是 AI 最常用的；setuptools+wheel 保证 pip install 能编 C 扩展
+  apt-get install -y --no-install-recommends \
+    python3 python3-pip python3-venv python3-dev \
+    python3-setuptools python3-wheel python3-full
+
+  # ---- Node 全套 ----
+  apt-get install -y --no-install-recommends \
+    nodejs npm
+
+  # ---- C/C++ 编译链（含 gdb 调试）----
+  apt-get install -y --no-install-recommends \
+    build-essential pkg-config gdb make cmake \
+    autoconf automake libtool
+
+  # ---- 常用开发库头文件（编 Python C 扩展 / 常见项目必备）----
+  apt-get install -y --no-install-recommends \
+    libssl-dev libffi-dev zlib1g-dev libbz2-dev \
+    libreadline-dev libsqlite3-dev liblzma-dev \
+    libncurses-dev libgdbm-dev libnss3-dev \
+    libjpeg-dev libpng-dev libfreetype6-dev \
+    libxml2-dev libxslt1-dev libyaml-dev
+
+  # ---- 网络与调试 ----
+  apt-get install -y --no-install-recommends \
+    netcat-openbsd dnsutils iputils-ping traceroute \
+    strace ltrace lsof htop tmux screen \
+    jq bc
+
+  # ---- 压缩与归档 ----
+  apt-get install -y --no-install-recommends \
+    7zip unrar-free p7zip-full
+
+  # ---- 清理：只清 apt 缓存和文档，不删任何程序 ----
   apt-get clean
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+  # doc/man/info 是纯文本说明，删掉不影响任何程序运行
   rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* 2>/dev/null || true
   rm -rf /usr/share/locale/* 2>/dev/null || true
   mkdir -p /usr/share/locale
@@ -136,6 +175,38 @@ sed -i '/^deb-src/d' "$ROOTFS/etc/apt/sources.list" 2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/sudo"   2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/passwd" 2>/dev/null || true
 chmod 1777 "$ROOTFS/tmp" "$ROOTFS/var/tmp" "$ROOTFS/dev/shm" 2>/dev/null || true
+
+# ---- strip 瘦身（主人 2026-12-02：全部保留，只做无损 strip）----
+# 【为什么 strip 是无损的】
+#   ELF 里有两类东西：
+#     ① 程序真正执行需要的：.text(代码) .data .rodata .dynamic
+#     ② 只给调试器/链接器看的：.symtab(符号表) .debug_* 节
+#   strip --strip-unneeded 只删 ②，程序运行完全不受影响。
+#   但 .a 静态库的符号表是链接必需的 —— 所以 strip 要跳过 .a。
+#
+# 【为什么必须用交叉版】
+#   aarch64-linux-gnu-strip 而不是宿主 strip：
+#   宿主 strip 是 x86_64 版，对 aarch64 ELF 会「不认识 → 跳过」或误伤。
+echo "==> [6.2/7] strip 瘦身（跳过 .a 静态库）"
+STRIP_BIN=""
+case "$DEB_ARCH" in
+  arm64) STRIP_BIN=aarch64-linux-gnu-strip ;;
+  armhf) STRIP_BIN=arm-linux-gnueabihf-strip ;;
+  amd64) STRIP_BIN=strip ;;
+  i386)  STRIP_BIN=i686-linux-gnu-strip ;;
+esac
+if command -v "$STRIP_BIN" >/dev/null 2>&1; then
+  BEFORE=$(du -sm "$ROOTFS" | cut -f1)
+  # 只 strip ELF 可执行文件和共享库；.a 静态库必须跳过（链接需要符号表）
+  find "$ROOTFS" -type f \
+       \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) \
+       ! -name '*.a' -print0 2>/dev/null \
+    | xargs -0 -P 4 -n 30 "$STRIP_BIN" --strip-unneeded 2>/dev/null || true
+  AFTER=$(du -sm "$ROOTFS" | cut -f1)
+  echo "    strip: ${BEFORE}MB -> ${AFTER}MB"
+else
+  echo "    ⚠ 跳过 strip：找不到 $STRIP_BIN"
+fi
 
 # ⚠⚠⚠ 必须在打包前 umount（2026-12-02 CI 实测血泪坑）
 #
