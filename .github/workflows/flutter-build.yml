@@ -144,9 +144,20 @@ jobs:
             echo "::notice::prebuilt 缺失:$MISSING —— 本轮现场编译"
             echo "PREBUILT_OK=false" >> "$GITHUB_ENV"
           else
-            cd "$PB" && sha256sum -c SHA256SUMS --quiet
+            ( cd "$PB" && sha256sum -c SHA256SUMS --quiet )
             mkdir -p /tmp/proot-out
-            cp $PB/* /tmp/proot-out/
+            # 【不能写 cp $PB/* 】
+            #   上一轮（run 46887234044）实测：cd "$PB" 之后
+            #   $PB（相对路径 native/prebuilt）在本目录下不存在
+            #   → cp native/prebuilt/* 报 cannot stat → job 死。
+            #   glob 没展开成文件列表时 cp 收到字面量 '*'
+            #   并把目录当源——cd 换目录后相对路径全部失效。
+            #   正解：拷贝用绝对定位（cd 回去或用 ./*），
+            #   并且每次拷贝显式列文件，禁止裸 glob。
+            for f in $NEED; do
+              cp "$PB/$f" /tmp/proot-out/
+            done
+            chmod +x /tmp/proot-out/proot-* /tmp/proot-out/*.so
             echo "✅ 6 个 native 二进制已从仓库恢复（跳过编译）"
             echo "PREBUILT_OK=true" >> "$GITHUB_ENV"
           fi
