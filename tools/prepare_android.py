@@ -172,30 +172,35 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     else:
         print("  (signingConfigs 已存在，跳过)")
 
-    # ---- 2.5) minSdk / targetSdk 锁到 Android 11 (API 30) ----
-    #   【主人 2026-12-02 指令】目标系统改为安卓十一。
+    # ---- 2.5) targetSdk 锁 Android 11 (API 30)；minSdk 保持 26（安卓 8）----
+    #   【主人 2026-12-02 指令澄清】「目标系统改为安卓十一」指的是
+    #   targetSdk=30（按安卓 11 规则运行），**不是**把最低支持抬到 11。
+    #   minSdk 保持 26（安卓 8，与一代 5.2.4 完全一致），
+    #   老设备继续可装可跑。
     #   flutter create 生成的模板里写的是
     #     minSdk = flutter.minSdkVersion / targetSdk = flutter.targetSdkVersion
-    #   （由 Flutter 全局配置决定，会漂移）。直接替换成字面量 30：
-    #     · minSdkVersion 30  → 只装 Android 11+，低于 11 的设备拒绝安装
+    #   （由 Flutter 全局配置决定，会漂移）。直接替换成字面量：
+    #     · minSdkVersion 26  → 支持 Android 8.0+
     #     · targetSdkVersion 30 → 按 Android 11 规则运行（作用域存储、
-    #       包可见性等 11 特性全部生效）
+    #       包可见性等 11 特性生效）
     #   注意 compileSdk 保持模板值不动：它只影响编译期可用 API，
-    #   与「目标系统」无关，抬高它反而可能引 AGP 兼容问题。
+    #   与「目标系统」无关。
     if is_kts:
-        pat_min = r'minSdk\s*=\s*[^\n]+'
-        rep_min = 'minSdk = 30'
         pat_tgt = r'targetSdk\s*=\s*[^\n]+'
         rep_tgt = 'targetSdk = 30'
+        # minSdk 只在它还是 flutter 变量/漂移值时固定为 26；
+        # 若已是 30（上轮误改）也纠正回 26
+        pat_min = r'minSdk\s*=\s*[^\n]+'
+        rep_min = 'minSdk = 26'
     else:
-        pat_min = r'minSdkVersion\s+[^\n]+'
-        rep_min = 'minSdkVersion 30'
         pat_tgt = r'targetSdkVersion\s+[^\n]+'
         rep_tgt = 'targetSdkVersion 30'
+        pat_min = r'minSdkVersion\s+[^\n]+'
+        rep_min = 'minSdkVersion 26'
     src, n1 = re.subn(pat_min, rep_min, src)
     src, n2 = re.subn(pat_tgt, rep_tgt, src)
     if n1 or n2:
-        changed.append(f"min/targetSdk->30 x{n1}/{n2}")
+        changed.append(f"minSdk->26/targetSdk->30 x{n1}/{n2}")
     else:
         print("  WARN: 没找到 minSdk/targetSdk（模板可能用了其它写法）")
 
