@@ -284,13 +284,18 @@ jobs:
           #   桌面 glibc 里 openpty/forkpty 在 libutil，bionic 直接把
           #   forkpty/openpty 放进 libc，所以只链 libc 就够，
           #   显式 -lutil 反而链接失败。
-          $NKBIN/aarch64-linux-android26-clang -shared -fPIC -O2 \
+          $NKBIN/aarch64-linux-android30-clang -shared -fPIC -O2 \
             -o /tmp/proot-out/libshxpty-arm64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm64.so
-          $NKBIN/armv7a-linux-androideabi21-clang -shared -fPIC -O2 \
+          # 【arm32 也用 android30】主人 2026-12-02 指令：目标系统 Android 11。
+          #   之前 arm32 用 android21 是为了兼容老机，现在 minSdk=30，
+          #   低于 11 的设备装不上 APK，编 android21 的 so 毫无意义。
+          #   统一 30 还顺带消除了 openpty/forkpty 的 __INTRODUCED_IN(23)
+          #   差异（不过我们已改用 POSIX 原语实现，不依赖它们）。
+          $NKBIN/armv7a-linux-androideabi30-clang -shared -fPIC -O2 \
             -o /tmp/proot-out/libshxpty-arm32.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm32.so
-          $NKBIN/x86_64-linux-android26-clang -shared -fPIC -O2 \
+          $NKBIN/x86_64-linux-android30-clang -shared -fPIC -O2 \
             -o /tmp/proot-out/libshxpty-x64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-x64.so
           ls -la /tmp/proot-out/libshxpty-*.so

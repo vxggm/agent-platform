@@ -172,6 +172,33 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     else:
         print("  (signingConfigs 已存在，跳过)")
 
+    # ---- 2.5) minSdk / targetSdk 锁到 Android 11 (API 30) ----
+    #   【主人 2026-12-02 指令】目标系统改为安卓十一。
+    #   flutter create 生成的模板里写的是
+    #     minSdk = flutter.minSdkVersion / targetSdk = flutter.targetSdkVersion
+    #   （由 Flutter 全局配置决定，会漂移）。直接替换成字面量 30：
+    #     · minSdkVersion 30  → 只装 Android 11+，低于 11 的设备拒绝安装
+    #     · targetSdkVersion 30 → 按 Android 11 规则运行（作用域存储、
+    #       包可见性等 11 特性全部生效）
+    #   注意 compileSdk 保持模板值不动：它只影响编译期可用 API，
+    #   与「目标系统」无关，抬高它反而可能引 AGP 兼容问题。
+    if is_kts:
+        pat_min = r'minSdk\s*=\s*[^\n]+'
+        rep_min = 'minSdk = 30'
+        pat_tgt = r'targetSdk\s*=\s*[^\n]+'
+        rep_tgt = 'targetSdk = 30'
+    else:
+        pat_min = r'minSdkVersion\s+[^\n]+'
+        rep_min = 'minSdkVersion 30'
+        pat_tgt = r'targetSdkVersion\s+[^\n]+'
+        rep_tgt = 'targetSdkVersion 30'
+    src, n1 = re.subn(pat_min, rep_min, src)
+    src, n2 = re.subn(pat_tgt, rep_tgt, src)
+    if n1 or n2:
+        changed.append(f"min/targetSdk->30 x{n1}/{n2}")
+    else:
+        print("  WARN: 没找到 minSdk/targetSdk（模板可能用了其它写法）")
+
     # ---- 3) buildTypes.release 挂签名 ----
     # ⚠ 关键坑（2026-11-29 真机实测）：
     #   Flutter 3.27 模板的 release 块里本来就有一行
