@@ -193,6 +193,21 @@ jobs:
           build_one() {
             local arch=$1 cc=$2 strip=$3 tallocdir=$4
             cd /tmp/proot-build
+
+            # 【必须 -B 强制重编 + 先删掉上一架构的产物】
+            #   2026-12-02 run 46866155574 实测踩到：
+            #     arm64 编完后，轮到 arm32 时 make 说
+            #       make: 'proot' is up to date.
+            #     然后 arm-linux-gnueabi-strip 去 strip 一个 aarch64 文件：
+            #       arm-linux-gnueabi-strip: src/proot: file format not recognized
+            #
+            #   原因：make clean 只在 makefile 认得的目录清，而且
+            #   目标文件时间戳没变（换 CROSS_COMPILE 不改时间戳），
+            #   make 认为目标是最新的，直接跳过编译。
+            #   三个架构共用同一个 build 目录，所以必须：
+            #     1) rm -f src/proot 与所有 .o，确保真的重编
+            #     2) 给 make 加 -B（--always-make），无视时间戳
+            rm -f src/proot src/*.o src/*.elf
             make -C src clean >/dev/null 2>&1 || true
             make -C src build.h >/dev/null 2>&1 || true
 
@@ -209,7 +224,6 @@ jobs:
             #       /bin/sh: 1: aarch64-linux-gnu-pkg-config: not found
             #       GNUmakefile:52: *** talloc development files not found
             #   正解：用 make 的**命令行变量**覆盖（命令行 > makefile）。
-            #   写成 `make ... PKG_CONFIG=pkg-config` 才真正生效。
             #
             #   .pc 里写的是绝对 prefix，pkg-config 不需要知道目标架构，
             #   所以用系统 pkg-config 完全没问题。
@@ -217,7 +231,7 @@ jobs:
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
-              make -C src proot \
+              make -B -C src proot \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
                 2>&1 | tail -5

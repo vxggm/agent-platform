@@ -157,7 +157,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
     final p = buf.asTypedList(_inputSize);
     p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0; // type = INPUT_MOUSE(0)
     // dx/dy (LONG, offset 4/8), mouseData (12), flags (16), time (20)
-    final bd = pffi.ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
+    final bd = ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
     bd.setInt32(4, dx, Endian.little);
     bd.setInt32(8, dy, Endian.little);
     bd.setInt32(12, mouseData, Endian.little);
@@ -212,7 +212,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
   void _winKey(int vk, bool down) {
     final buf = pffi.malloc<ffi.Uint8>(_inputSize);
     final p = buf.asTypedList(_inputSize);
-    final bd = pffi.ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
+    final bd = ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
     p[0] = 1; // INPUT_KEYBOARD
     bd.setUint16(4, vk, Endian.little); // wVk
     bd.setUint32(8, down ? 0 : 2, Endian.little); // dwFlags: KEYEVENTF_KEYUP=2
@@ -224,7 +224,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
     // ToUnicode：逐字符 shift 状态太复杂，用 SendInput 的 KEYEVENTF_UNICODE
     final buf = pffi.malloc<ffi.Uint8>(_inputSize);
     final p = buf.asTypedList(_inputSize);
-    final bd = pffi.ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
+    final bd = ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
     for (final rune in text.runes) {
       p[0] = 1;
       bd.setUint16(6, rune & 0xFFFF, Endian.little); // wScan
@@ -272,9 +272,14 @@ class DesktopScreenControl implements ScreenControlExecutor {
   }
 
   void _cgPost(ffi.Pointer<ffi.Void> event) {
+    // 【签名必须是 UInt32 不是 Pointer】
+    //   CGEventPost(CGEventTapLocation tap, CGEventRef event)
+    //   第一个参数是枚举（底层 uint32），kCGHIDEventTap = 0。
+    //   写成 Pointer<Void> 会报
+    //   "The argument type 'int' can't be assigned to Pointer<Void>"。
     final fn = _cg.lookupFunction<
-        ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>),
-        void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Void>)>('CGEventPost');
+        ffi.Void Function(ffi.Uint32, ffi.Pointer<ffi.Void>),
+        void Function(int, ffi.Pointer<ffi.Void>)>('CGEventPost');
     fn(0 /* kCGHIDEventTap */, event);
   }
 

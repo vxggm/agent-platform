@@ -126,7 +126,7 @@ class _WalletPageState extends State<WalletPage> {
           Container(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 colors: [AColors.accent, AColors.violet],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
