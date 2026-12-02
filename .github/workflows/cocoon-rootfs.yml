@@ -23,7 +23,11 @@ on:
         required: false
         default: "1.0"
   push:
-    branches: [main]
+    # 【为什么只在 cocoon-os 分支触发】
+    #   构建脚本与 APK 源码分仓管理（主人 2026-12-02 指令）：
+    #   main 只放 Flutter/APK 源码，Cocoon AI OS 的构建链全在
+    #   cocoon-os 分支，两边互不污染。
+    branches: [cocoon-os]
     paths:
       - 'tools/cocoon-os/**'
       - '.github/workflows/cocoon-rootfs.yml'
