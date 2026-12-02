@@ -133,10 +133,45 @@ chmod 4755 "$ROOTFS/usr/bin/sudo"   2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/passwd" 2>/dev/null || true
 chmod 1777 "$ROOTFS/tmp" "$ROOTFS/var/tmp" "$ROOTFS/dev/shm" 2>/dev/null || true
 
+# ⚠⚠⚠ 必须在打包前 umount（2026-12-02 CI 实测血泪坑）
+#
+# 第 3 步把宿主 /proc /sys /dev bind 进了 rootfs，目的是让 chroot 里
+# 的 apt 能正常工作。但 trap cleanup EXIT 要等**整个脚本结束**才执行，
+# 而打包就在那之前 —— 结果 tar 把宿主的 /proc /sys 全打进了 rootfs：
+#
+#   tar: ./sys/devices/platform/serial8250/.../close_delay:
+#        File shrank by 4093 bytes; padding with zeros
+#
+# 后果：体积从 ~100MB 膨胀到 GB 级、内核信息泄漏、手机解包炸一片。
+# 修复：打包前显式 umount 四个挂载点，清空目录内容，再打。
+echo "==> [6.5/7] 卸载 chroot 挂载点（打包前必须做）"
+for d in dev/pts dev sys proc; do
+  if mountpoint -q "$ROOTFS/$d" 2>/dev/null; then
+    umount -l "$ROOTFS/$d" 2>/dev/null || umount -f "$ROOTFS/$d" 2>/dev/null || true
+    echo "    umounted $d"
+  fi
+done
+# 清空残留（挂载点在 tar 里必须存在，但要空目录）
+rm -rf "$ROOTFS"/proc/* "$ROOTFS"/sys/* 2>/dev/null || true
+mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev/pts" "$ROOTFS/dev/shm"
+# /dev 保留 minimal 设备节点（rootfs 需要 /dev/null /dev/zero 等）
+# proot 运行时会 bind 宿主 /dev，但静态 rootfs 里最好有几个基础节点
+if [ ! -e "$ROOTFS/dev/null" ]; then
+  mknod -m 666 "$ROOTFS/dev/null"    c 1 3 2>/dev/null || true
+  mknod -m 666 "$ROOTFS/dev/zero"    c 1 5 2>/dev/null || true
+  mknod -m 666 "$ROOTFS/dev/random"  c 1 8 2>/dev/null || true
+  mknod -m 666 "$ROOTFS/dev/urandom" c 1 9 2>/dev/null || true
+  mknod -m 666 "$ROOTFS/dev/tty"     c 5 0 2>/dev/null || true
+fi
+
 # ---------- 7. 打包 ----------
 echo "==> [7/7] 打包 tar.xz"
 PKG="$OUT/cocoon-${OS_VERSION}-${ABI}.tar.xz"
-tar -C "$ROOTFS" --numeric-owner -cJf "$PKG" .
+# --exclude 是双保险：万一 umount 失败，也不会把内核虚拟文件打进包
+tar -C "$ROOTFS" --numeric-owner \
+    --exclude='./proc/*' \
+    --exclude='./sys/*' \
+    -cJf "$PKG" .
 
 SIZE=$(stat -c%s "$PKG")
 SHA=$(sha256sum "$PKG" | cut -d' ' -f1)

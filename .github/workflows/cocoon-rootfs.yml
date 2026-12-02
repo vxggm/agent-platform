@@ -87,6 +87,18 @@ jobs:
             echo "体积异常偏小，构建可能不完整"
             exit 1
           fi
+          # 合理性上限：正常 100~200MB；超过 400MB 说明把 /proc /sys 打进去了
+          if [ "$SIZE" -gt 400000000 ]; then
+            echo "体积异常偏大（>400MB），很可能把宿主 /proc /sys 打进了包"
+            exit 1
+          fi
+          echo "== 确认包内没有 proc/sys 内容 =="
+          if tar -tJf "$PKG" | grep -qE '^\./(proc|sys)/.'; then
+            echo "❌ 包内含 /proc 或 /sys 的真实内容（应只有空目录）"
+            tar -tJf "$PKG" | grep -E '^\./(proc|sys)/.' | head -5
+            exit 1
+          fi
+          echo "✅ 包内 /proc /sys 干净"
           echo "== 抽查 rootfs 关键文件 =="
           tar -tJf "$PKG" | grep -E '^\./(etc/os-release|bin/sh|usr/bin/apt)$' || true
           echo "== os-release 内容 =="
