@@ -449,10 +449,15 @@ jobs:
           #     32 位装 32 位版本」
           #
           #   → 必须 --split-per-abi，出三个互斥的独立 APK：
-          #       arm64-v8a   现代手机（主力，含骁龙 8 系等全部 64 位 SoC）
-          #       armeabi-v7a 32 位老机 / 32 位 IoT 板
-          #       x86_64      模拟器 / x86 平板 / Windows 上的 Android 子系统
+          #       arm64-v8a    现代手机（主力，含骁龙 8 系等全部 64 位 SoC）
+          #       armeabi-v7a  32 位老机 / 32 位 IoT 板
+          #       x86_64       模拟器 / x86 平板 / Windows 上的 Android 子系统
           #   每个包只带自己 ABI 的 lib*.so，装到对应设备上体积最小。
+          #
+          #   ⚠ 参数值是 android-arm 不是 android-arm32：
+          #     flutter CLI 只认 android-arm / android-arm64 / android-x64，
+          #     写 android-arm32 会直接 exit 64（2026-12-02 实测）。
+          #     armeabi-v7a 的 APK 是 flutter build 自己按 android-arm 产出的。
           #
           #   ⚠ 绝不能退化成 universal：一个包塞三套 so，
           #     32 位机上会去加载 arm64 的 so 直接崩，
@@ -460,7 +465,7 @@ jobs:
           #     universal 只作为「构建异常证据」上传，不当作可用产物。
           flutter build apk --release \
             --split-per-abi \
-            --target-platform android-arm64,android-arm32,android-x64 \
+            --target-platform android-arm64,android-arm,android-x64 \
             --dart-define=BUILD_CHANNEL=ci
 
       - name: Rename artifact (按 ABI 分开)
