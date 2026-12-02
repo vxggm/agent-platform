@@ -275,14 +275,21 @@ jobs:
           # Android arm64 + arm32 + x86_64
           #   x86_64 必须编：Android 出 x86_64 分包（模拟器 / x86 平板 /
           #   Windows 上的 Android 子系统），包里没 x64 的 so 就用不了共享终端。
+          # 【不加 -lutil】
+          #   2026-12-02 run 46866937306 实测：
+          #     ld.lld: error: unable to find library -lutil
+          #   原因：Android bionic **没有**独立的 libutil.so。
+          #   桌面 glibc 里 openpty/forkpty 在 libutil，bionic 直接把
+          #   forkpty/openpty 放进 libc，所以只链 libc 就够，
+          #   显式 -lutil 反而链接失败。
           $NKBIN/aarch64-linux-android26-clang -shared -fPIC -O2 \
-            -o /tmp/proot-out/libshxpty-arm64.so "$SRC" -lutil
+            -o /tmp/proot-out/libshxpty-arm64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm64.so
           $NKBIN/armv7a-linux-androideabi21-clang -shared -fPIC -O2 \
-            -o /tmp/proot-out/libshxpty-arm32.so "$SRC" -lutil
+            -o /tmp/proot-out/libshxpty-arm32.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm32.so
           $NKBIN/x86_64-linux-android26-clang -shared -fPIC -O2 \
-            -o /tmp/proot-out/libshxpty-x64.so "$SRC" -lutil
+            -o /tmp/proot-out/libshxpty-x64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-x64.so
           ls -la /tmp/proot-out/libshxpty-*.so
 
@@ -731,6 +738,19 @@ jobs:
         run: |
           bash tools/scaffold.sh web
 
+      # 【Web 铁律落地：Agent 层整体关闭】
+      #   Web 没有 dart:ffi（也没有 dart:io 的 Process），
+      #   只要编译单元里出现 import 'dart:ffi' 就报
+      #     Error: Dart library 'dart:ffi' is not available on this platform
+      #   （2026-12-02 run 46866937306 实测）
+      #
+      #   按主人定的 Web 铁律（12-01 交接 §3.2）：
+      #     Web = 纯对话客户端，Agent 工具层全部关闭。
+      #   所以这里把 FFI 实现整体换成「如实报告不可用」的 stub，
+      #   而不是在源码里长期养一套 Web 条件分支死代码。
+      - name: Stub out FFI/Agent layer for web
+        run: python3 tools/web_stub_ffi.py
+
       - name: Pub get
         run: flutter pub get
 
@@ -834,17 +854,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           flutter --version
-          Write-Host '--- dart sdk 实际架构 ---'
-          $d = Join-Path $env:RUNNER_TOOL_CACHE 'flutter\bin\cache\dart-sdk\bin\dart.exe'
-          if (Test-Path $d) {
-            $fs = [System.IO.File]::OpenRead($d)
-            $b = New-Object byte[] 64
-            $fs.Read($b, 0, 64) | Out-Null
-            $fs.Close()
-            $pe = [BitConverter]::ToInt32($b, 60)
-            $machine = [BitConverter]::ToUInt16($b, $pe + 4)
-            Write-Host ("PE machine = 0x{0:X4}  (0xAA64=ARM64, 0x8664=x64)" -f $machine)
-          }
+          Write-Host '--- 宿主架构（这才是 build windows 的目标架构来源）---'
+          Write-Host "OSArchitecture = $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          Write-Host "PROCESSOR_ARCHITECTURE = $env:PROCESSOR_ARCHITECTURE"
+          # 【为什么不在这里读 dart.exe 的 PE 头】
+          #   2026-12-02 run 46866937306 实测踩过：
+          #   读 64 字节然后按 e_lfanew 偏移取 Machine，越界抛
+          #     Exception calling "ToUInt16": Index was out of range
+          #   直接把 job 干掉 —— 而那时候 Flutter 其实已经装好能用了。
+          #   诊断代码不许把主流程搞挂：这里只打印宿主架构，
+          #   产物架构的硬校验放到 Package 之后的独立步骤（读整个文件）。
           flutter config --enable-windows-desktop
 
       - name: Generate platform scaffolding
@@ -903,16 +922,20 @@ jobs:
       - name: Verify exe arch (must match matrix)
         shell: pwsh
         run: |
+          # 【读整个文件再取 Machine，不要只读 64 字节】
+          #   64 字节不够：PE 头里 e_lfanew 指向的位置通常在 0x80~0x100，
+          #   $pe+4 一定越过 64 → ToUInt16 越界抛异常把 job 搞挂。
           $rel = "build\windows\${{ matrix.arch }}\runner\Release"
           $exe = Get-ChildItem $rel -Filter *.exe | Select-Object -First 1
-          Write-Host "exe: $($exe.FullName)"
-          $fs = [System.IO.File]::OpenRead($exe.FullName)
-          $b = New-Object byte[] 64
-          $fs.Read($b, 0, 64) | Out-Null
-          $fs.Close()
-          $pe = [BitConverter]::ToInt32($b, 60)
-          $machine = [BitConverter]::ToUInt16($b, $pe + 4)
-          Write-Host ("PE machine = 0x{0:X4}" -f $machine)
+          if (-not $exe) { Write-Host "::error::没找到 exe"; exit 1 }
+          Write-Host "exe: $($exe.FullName)  ($($exe.Length) B)"
+
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $pe = [BitConverter]::ToInt32($bytes, 60)
+          if ($pe + 6 -gt $bytes.Length) { Write-Host "::error::PE 头越界"; exit 1 }
+          $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+          Write-Host ("PE Machine = 0x{0:X4}  (0xAA64=ARM64, 0x8664=x64)" -f $machine)
+
           if ('${{ matrix.arch }}' -eq 'arm64' -and $machine -ne 0xAA64) {
             Write-Host "::error::产物不是 ARM64 (0xAA64)"
             exit 1
