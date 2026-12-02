@@ -10,8 +10,25 @@
  *   shx_pty_write(m,data,len)   -> n
  *   shx_pty_resize(m,rows,cols) -> ioctl TIOCSWINSZ
  *   shx_pty_kill(pid)           -> SIGHUP
- * 编译：clang -shared -fPIC -O2 shared_pty.c -o libshxpty.so -lutil
+ *
+ * 【编译】
+ *   Android (NDK/bionic)：
+ *     aarch64-linux-android26-clang -shared -fPIC -O2 \
+ *       shared_pty.c -o libshxpty-arm64.so
+ *     ⚠ **不要加 -lutil**：bionic 没有独立 libutil.so，
+ *       forkpty/openpty 直接在 libc 里。
+ *   桌面 (glibc)：额外 -lutil（forkpty/openpty 在 libutil）。
+ *
+ * 【_GNU_SOURCE 必须写在所有 include 之前】
+ *   2026-12-02 run 46867982150 实测（NDK r27c）：
+ *     error: call to undeclared function 'openpty'
+ *     error: call to undeclared function 'forkpty'
+ *   bionic 的 <pty.h> 把这两个声明包在 __USE_GNU 里，
+ *   而 __USE_GNU 只在定义了 _GNU_SOURCE 时才会被 features.h 打开。
+ *   写在 include 之后无效（features.h 已被处理过一次），必须放最前面。
  */
+#define _GNU_SOURCE 1
+
 #include <fcntl.h>
 #include <pty.h>
 #include <signal.h>

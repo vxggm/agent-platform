@@ -18,10 +18,13 @@
 #   4. 校验 main.dart 首行是我们的注释（不是 import 'package:flutter/material.dart';）
 #
 # 用法：
-#   tools/scaffold.sh web
 #   tools/scaffold.sh android
 #   tools/scaffold.sh linux|windows|macos|ios
-#   tools/scaffold.sh android,linux,web    # 多个平台
+#   tools/scaffold.sh android,linux    # 多个平台
+#
+# 【不列 web】主人 2026-12-02 铁律：Web 端不再支持
+#   「web 无法调用 agent 的命令，不是我们 apk 的初衷，不再支持」
+#   要恢复 Web 构建，先恢复 lib/agent 的 Web 隔离方案再说。
 set -euo pipefail
 PLATFORMS="${1:?usage: scaffold.sh <platform[,platform...]>}"
 ORG="com.agentpad"

@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: '要构建的平台（空格分隔）：android linux windows macos web'
+        description: '要构建的平台（空格分隔）：android linux windows macos'
         required: false
-        default: 'android linux windows web macos'
+        default: 'android linux windows macos'
 
 permissions:
   contents: read
@@ -46,8 +46,10 @@ jobs:
 
       - name: Generate platform scaffolding
         run: |
-          # 生成 android / linux / web 三个平台工程（不覆盖已有 lib/）
-          bash tools/scaffold.sh android,linux,web
+          # 生成 android / linux 平台工程（不覆盖已有 lib/）
+          # 【不含 web】主人 2026-12-02 铁律：Web 端不再支持
+          #   （Web 无法调用 agent 命令，不是本 APK 的初衷）。
+          bash tools/scaffold.sh android,linux
 
       - name: Pub get
         run: flutter pub get
@@ -714,60 +716,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-bundle-${{ matrix.arch }}
-          path: out/*.tar.gz
-          retention-days: 14
-          if-no-files-found: warn
-
-  # ============================================================
-  # Web
-  # ============================================================
-  build-web:
-    needs: analyze
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Generate platform scaffolding
-        run: |
-          bash tools/scaffold.sh web
-
-      # 【Web 铁律落地：Agent 层整体关闭】
-      #   Web 没有 dart:ffi（也没有 dart:io 的 Process），
-      #   只要编译单元里出现 import 'dart:ffi' 就报
-      #     Error: Dart library 'dart:ffi' is not available on this platform
-      #   （2026-12-02 run 46866937306 实测）
-      #
-      #   按主人定的 Web 铁律（12-01 交接 §3.2）：
-      #     Web = 纯对话客户端，Agent 工具层全部关闭。
-      #   所以这里把 FFI 实现整体换成「如实报告不可用」的 stub，
-      #   而不是在源码里长期养一套 Web 条件分支死代码。
-      - name: Stub out FFI/Agent layer for web
-        run: python3 tools/web_stub_ffi.py
-
-      - name: Pub get
-        run: flutter pub get
-
-      - name: Build Web
-        run: flutter build web --release
-
-      - name: Package
-        run: |
-          mkdir -p out
-          cd build/web
-          tar czf ../../out/AgentPlatform-web.tar.gz .
-          cd ../..
-          ls -la out/
-      - name: Upload Web bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-bundle
           path: out/*.tar.gz
           retention-days: 14
           if-no-files-found: warn
