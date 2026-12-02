@@ -200,20 +200,27 @@ jobs:
             #   proot 5.5.0 的 GNUmakefile 第 17 行：
             #     PKG_CONFIG = $(CROSS_COMPILE)pkg-config
             #   第 51 行硬检查 pkg-config --exists talloc，找不到就 $(error)。
-            #   系统里没有 libtalloc-dev（我们走手写 replace.h 路线），
-            #   所以把 PKG_CONFIG_PATH 指到上一步生成的 .pc 目录。
             #
-            #   ⚠ 交叉编译时 $(CROSS_COMPILE)pkg-config 会变成
-            #     aarch64-linux-gnu-pkg-config —— 这个二进制在 Ubuntu 上
-            #     属于 pkg-config 的交叉 wrapper，未必装了。
-            #     直接用系统 pkg-config + PKG_CONFIG_PATH 最稳：
-            #     .pc 里写的是绝对 prefix，pkg-config 不需要知道目标架构。
+            #   ⚠ 踩过的坑（2026-12-02 run 46864479991 实测）：
+            #     以为导出环境变量 PKG_CONFIG=pkg-config 就能盖掉，
+            #     结果 make 里 PKG_CONFIG 是用 `=` 直接赋值的，
+            #     **makefile 赋值优先于环境变量**，所以交叉编译时
+            #     它仍然展开成 aarch64-linux-gnu-pkg-config：
+            #       /bin/sh: 1: aarch64-linux-gnu-pkg-config: not found
+            #       GNUmakefile:52: *** talloc development files not found
+            #   正解：用 make 的**命令行变量**覆盖（命令行 > makefile）。
+            #   写成 `make ... PKG_CONFIG=pkg-config` 才真正生效。
+            #
+            #   .pc 里写的是绝对 prefix，pkg-config 不需要知道目标架构，
+            #   所以用系统 pkg-config 完全没问题。
             CROSS_COMPILE=$cc WITHOUT_PYTHON=1 \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
-              PKG_CONFIG=pkg-config \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
-              make -C src proot 2>&1 | tail -5
+              make -C src proot \
+                PKG_CONFIG=pkg-config \
+                PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
+                2>&1 | tail -5
 
             if [ ! -f src/proot ]; then
               echo "::error::proot-$arch 编译失败，src/proot 未生成"
