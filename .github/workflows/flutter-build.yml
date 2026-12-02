@@ -98,10 +98,14 @@ jobs:
           #   装了就是 `E: Unable to locate package` → apt exit 100，
           #   proot_native job 在第一步就死（2026-12-02 实测 run 46862044199）。
           #
-          #   而且 x86_64 是 runner 的**原生架构**，根本不需要交叉链：
-          #   talloc 与 proot 的 x64 变体直接用宿主自带 gcc / ar / strip 编，
-          #   零额外依赖，还更快更稳。
-          sudo apt-get install -y -qq \
+          #   x86_64 是 runner 的**原生架构**，不需要交叉链：
+          #   talloc 与 proot 的 x64 变体直接用宿主自带 gcc / ar / strip 编。
+          #
+          #   ⚠ --no-install-recommends 必须加：
+          #     默认会把建议包一起拖下来，arm 交叉链的建议依赖能翻一倍体积。
+          #     2026-12-02 20:40 实测（run 46882253663）apt 镜像拥堵，
+          #     这一步卡了 14 分钟没出结果 —— 推荐包砍掉能显著缩短。
+          sudo apt-get install -y -qq --no-install-recommends \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             pkg-config \
             zip
@@ -316,6 +320,9 @@ jobs:
 
   # ============================================================
   # Android APK
+  # ============================================================
+  #   build-android needs 它 → Android 包在这里排队，
+  #   所以此 job 每慢一分钟，整个 run 就晚一分钟。
   # ============================================================
   build-android:
     needs: [analyze, proot_native]
