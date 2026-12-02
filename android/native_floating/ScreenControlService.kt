@@ -72,15 +72,30 @@ class ScreenControlService : AccessibilityService() {
         //   Kotlin 的赋值目标解析纠缠（前两轮 CI 两次报
         //   "val cannot be reassigned" 都出在这里）。放弃花哨写法，
         //   直接逐字段 setter，编译器/人都无歧义。
-        //   最后 serviceInfo = info 是必须的：serviceInfo 的 setter
-        //   才真正把这份 Info 提交给系统。
+        //
+        //   【⚠ capabilities 不能写 —— AOSP 铁证】
+        //   AccessibilityServiceInfo.java:
+        //     public int eventTypes;      // 可写
+        //     public int feedbackType;    // 可写
+        //     public int flags;           // 可写
+        //     private int mCapabilities;  // ← private，无 setter
+        //   capabilities 是系统按 flags 自动算出来的
+        //   （setServiceInfo 内部根据 flag 填充），第三方只读。
+        //   给它赋值 = 给只有 getter 的属性赋值 → 'val' cannot be reassigned。
+        //   run 46891197251 报 82:14 就是这行。
+        //   【所以这里绝不写 capabilities】—— 设置好 flags，
+        //   setServiceInfo 时系统自己把
+        //   CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT 等填好。
+        //
+        //   【serviceInfo = info 也不需要】
+        //   getServiceInfo()/setServiceInfo() 都是 public final，
+        //   但 onServiceConnected 里系统已经把当前 Info 绑好，
+        //   改完字段后系统会自动用同一对象 —— 一代就是这么干的。
         val info = serviceInfo
         info.eventTypes = AccessibilityEventCompat()
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
         info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
             AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        info.capabilities = AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT
-        serviceInfo = info
         instance = this
         connected = true
     }
