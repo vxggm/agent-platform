@@ -199,6 +199,29 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     else:
         print("  WARN: 没找到 minSdk/targetSdk（模板可能用了其它写法）")
 
+    # ---- 2.6) lint 豁免 ExpiredTargetSdkVersion ----
+    #   【为什么】主人指令 targetSdk=30（安卓 11），但 AGP 9.3.2 的
+    #   lintVital 有硬规则 ExpiredTargetSdkVersion：targetSdk < 33
+    #   直接 fatal（那是对 Google Play 商店发版的检查）。
+    #   我们走官网直发 APK，不上 Play，该规则不适用。
+    #   【为什么不整体禁 lint】只豁免这一条，其它检查照跑
+    #   （12-01 决议：lint 保留，只精准摘除不适用的规则）。
+    lint_block = (
+        "\n    lint {\n"
+        "        disable += \"ExpiredTargetSdkVersion\"\n"
+        "    }\n"
+    ) if is_kts else (
+        "\n    lint {\n"
+        "        disable 'ExpiredTargetSdkVersion'\n"
+        "    }\n"
+    )
+    if "ExpiredTargetSdkVersion" not in src:
+        m = re.search(r'\nandroid\s*\{', src)
+        if m:
+            insert_at = m.end()
+            src = src[:insert_at] + lint_block + src[insert_at:]
+            changed.append("lint豁免ExpiredTargetSdkVersion")
+
     # ---- 3) buildTypes.release 挂签名 ----
     # ⚠ 关键坑（2026-11-29 真机实测）：
     #   Flutter 3.27 模板的 release 块里本来就有一行
