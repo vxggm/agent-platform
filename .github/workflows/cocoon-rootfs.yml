@@ -79,12 +79,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cocoon-rootfs-${{ matrix.abi }}
-          path: |
-            tools/cocoon-os/out/cocoon-${{ env.COCOON_VERSION }}-${{ matrix.abi }}.tar.xz
-            tools/cocoon-os/out/cocoon-${{ env.COCOON_VERSION }}-${{ matrix.abi }}.json
+          # 【为什么只给目录不给文件名】
+          #   之前写死 `cocoon-${VERSION}-${ABI}.tar.xz` + `.json` 两个文件名，
+          #   等于在赌脚本产出的确切文件名。改一次版本号/命名规则就全空。
+          #   给目录，action 自己递归扫描，产出什么就上传什么。
+          path: tools/cocoon-os/out/
           retention-days: 30
           compression-level: 0   # 已是 xz，别再压一遍
-          # 产物不存在时 upload-artifact 自己会报错，不需要额外的校验步骤
 
   manifest:
     needs: build
