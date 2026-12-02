@@ -61,41 +61,16 @@ class ScreenControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // 【不能用 serviceInfo.apply { eventTypes = ... }】
-        //   serviceInfo 是 AccessibilityService 的 **val 属性**，
-        //   apply 的 lambda 里 `eventTypes = x` 会被解析成
-        //   「给 val 重新赋值」而不是「改 Info 的字段」——因为
-        //   eventTypes 同时是本类的可写属性名空间里的候选
-        //   （Kotlin 的隐式接收者 + 局部优先级把赋值目标解析歪了）。
-        // 【为什么不用 apply】
-        //   `flags`/`capabilities` 等字段名在 apply 的 lambda 里会被
-        //   Kotlin 的赋值目标解析纠缠（前两轮 CI 两次报
-        //   "val cannot be reassigned" 都出在这里）。放弃花哨写法，
-        //   直接逐字段 setter，编译器/人都无歧义。
-        //
-        //   【⚠ capabilities 不能写 —— AOSP 铁证】
-        //   AccessibilityServiceInfo.java:
-        //     public int eventTypes;      // 可写
-        //     public int feedbackType;    // 可写
-        //     public int flags;           // 可写
-        //     private int mCapabilities;  // ← private，无 setter
-        //   capabilities 是系统按 flags 自动算出来的
-        //   （setServiceInfo 内部根据 flag 填充），第三方只读。
-        //   给它赋值 = 给只有 getter 的属性赋值 → 'val' cannot be reassigned。
-        //   run 46891197251 报 82:14 就是这行。
-        //   【所以这里绝不写 capabilities】—— 设置好 flags，
-        //   setServiceInfo 时系统自己把
-        //   CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT 等填好。
-        //
-        //   【serviceInfo = info 也不需要】
-        //   getServiceInfo()/setServiceInfo() 都是 public final，
-        //   但 onServiceConnected 里系统已经把当前 Info 绑好，
-        //   改完字段后系统会自动用同一对象 —— 一代就是这么干的。
-        val info = serviceInfo
-        info.eventTypes = AccessibilityEventCompat()
-        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-        info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        // 【与一代完全一致：不在代码里设 serviceInfo】
+        //   一代（screencontrol/ScreenControlService.kt:56）此处只有
+        //   manager.attach + 通知启动，全部配置走 XML
+        //   （res/xml/screen_control_service.xml：
+        //     eventTypes/feedbackType/flags/canRetrieveWindowContent/
+        //     canPerformGestures 一应俱全）。
+        //   二代此前在这里手写 serviceInfo 配置是画蛇添足，
+        //   其中 capabilities 还是 private 字段（AOSP 无 setter），
+        //   连续三轮 CI 'val cannot be reassigned' 全是它。
+        //   删掉整段，配置完全由 XML 声明 —— 与一代同构。
         instance = this
         connected = true
     }
