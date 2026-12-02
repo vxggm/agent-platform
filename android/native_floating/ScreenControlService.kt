@@ -61,10 +61,15 @@ class ScreenControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // 【serviceInfo 是 val 不是 var】AccessibilityServiceInfo 引用本身
-        //   不能重新赋值，只能改它的字段。apply 已经在改字段，正确写法
-        //   就是直接 serviceInfo.apply { ... }，去掉无意义的重新赋值。
-        serviceInfo.apply {
+        // 【不能用 serviceInfo.apply { eventTypes = ... }】
+        //   serviceInfo 是 AccessibilityService 的 **val 属性**，
+        //   apply 的 lambda 里 `eventTypes = x` 会被解析成
+        //   「给 val 重新赋值」而不是「改 Info 的字段」——因为
+        //   eventTypes 同时是本类的可写属性名空间里的候选
+        //   （Kotlin 的隐式接收者 + 局部优先级把赋值目标解析歪了）。
+        //   正解：把 Info 拿到局部变量上再 apply，赋值目标唯一。
+        val info = serviceInfo
+        info.apply {
             eventTypes = AccessibilityEventCompat()
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
