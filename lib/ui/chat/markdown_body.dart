@@ -119,7 +119,7 @@ class MarkdownBody extends StatelessWidget {
 
     // ---- 2. 块级公式 $$：奇偶配对 ----
     if (r'$$'.allMatches(out).length.isOdd) {
-      out = '$out\n$$';
+      out = '$out\n' + r'$$';
     }
 
     // ---- 3. 行内标记线性扫描 ----
@@ -195,7 +195,7 @@ class MarkdownBody extends StatelessWidget {
         continue;
       }
 
-      // 行内公式 $...$（不跨行才算，与 _buildSpans 同规则）
+      // 行内公式 \$...\$（不跨行才算，与 _buildSpans 同规则）
       if (c == r'$') {
         final end = out.indexOf(r'$', i + 1);
         if (end > i && !out.substring(i + 1, end).contains('\n')) {

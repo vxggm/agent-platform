@@ -7,9 +7,8 @@
 //   TerminalExecutor 抽象，桌面注入这个实现即可。
 //
 // 【平台判定】非 Android 且非 Web → 桌面（Linux/macOS/Windows）。
-import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 
 import 'tool_registry.dart' show TerminalExecutor;

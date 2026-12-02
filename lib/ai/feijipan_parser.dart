@@ -93,7 +93,7 @@ class FeijipanParser {
     try {
       json = (jsonDecode(body) as Map).cast<String, dynamic>();
     } catch (_) {
-      throw const FeijipanException('recommend/list 返回非 JSON（可能被风控）');
+      throw FeijipanException('recommend/list 返回非 JSON（可能被风控）');
     }
     if (json['code'] != 200) {
       throw FeijipanException('recommend/list 异常: ${json['msg']}');
@@ -248,7 +248,7 @@ class FjFile {
 
 /// 解析失败（分享失效/需提取码/被风控）。
 class FeijipanException implements Exception {
-  const FeijipanException(this.message);
+  FeijipanException(this.message);
   final String message;
   @override
   String toString() => 'FeijipanException: $message';

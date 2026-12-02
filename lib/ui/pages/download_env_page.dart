@@ -8,7 +8,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:archive/archive.dart';
 
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 import '../../ai/cocoon_env_catalog.dart';
 import '../../ai/feijipan_parser.dart';
@@ -65,7 +65,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       final resolved = await parser.resolve(card.shareUrl);
       final j = (jsonDecode(resolved) as Map).cast<String, dynamic>();
       final url = '${j['url'] ?? ''}';
-      if (url.isEmpty) throw const FeijipanException('直链为空');
+      if (url.isEmpty) throw FeijipanException('直链为空');
 
       // ② 下载 zip
       setState(() { _status = '下载 rootfs…'; });
@@ -100,7 +100,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
 
       // ⑤ 校验
       if (!card.installed(base)) {
-        throw const FeijipanException('安装后校验失败（缺 shell 或 apt）');
+        throw FeijipanException('安装后校验失败（缺 shell 或 apt）');
       }
       setState(() { _phase = _Phase.done; _progress = 1; _status = 'Cocoon AI OS 就绪！'; _installed = true; });
       widget.onInstalled?.call();
@@ -130,7 +130,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       await sink.flush();
       await sink.close();
     } finally {
-      client.close(forceClose: true);
+      client.close();
     }
   }
 
@@ -226,10 +226,10 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                 ),
               ]),
             ),
-          const SizedBox(height: QSpace.lg),
+ const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
-          const QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          QCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
               Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),

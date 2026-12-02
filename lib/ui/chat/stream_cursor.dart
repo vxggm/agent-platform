@@ -15,7 +15,7 @@
 //   分界：MarkdownView 只在有内容时渲染，光标挂在最后一个块后。
 import 'package:flutter/material.dart';
 
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 
 class StreamCursor extends StatefulWidget {
   const StreamCursor({super.key, this.fontSize = 15});

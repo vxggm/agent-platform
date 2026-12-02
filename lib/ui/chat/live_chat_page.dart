@@ -346,7 +346,6 @@ class _LiveChatPageState extends State<LiveChatPage> {
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
         onClearChat: () {
-        onClearChat: () {
           Navigator.of(context).pop();
           c.clear();
         },
@@ -822,7 +821,7 @@ class _MessageRow extends StatelessWidget {
               // （照一代 BetterText 语义）
               streaming: msg.streaming,
             ),
-          )
+          ),
         // 流式指示：正文流出后不再放独立一行的呼吸点（一代也没有，
         // 光标语义由 streaming 补全承担；纯思考阶段才显示呼吸点）
         if (msg.streaming && cleanText.isEmpty) ...[

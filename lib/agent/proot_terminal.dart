@@ -184,6 +184,16 @@ class ProotTerminal implements TerminalExecutor {
   @override
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     await _ensureBindDirs();
+
+    // 【主通道：共享 pty（照一代 TerminalService.executeOnSharedPty）】
+    //   AI 的命令打进与用户终端 UI 相同的那条 pty：
+    //     · cwd 保留 —— 用户 cd 过后 AI 在同一目录，一代语义
+    //     · 用户实时看到 AI 在跑什么，可打断
+    //   没开过终端 UI / so 未部署 → 回退一次性 Process（旧路径）
+    final shared = this.shared;
+    if (shared != null) {
+      return shared.run(command, timeoutMs: timeoutMs);
+    }
     return _runViaProcess(command, timeoutMs);
   }
 
