@@ -67,15 +67,20 @@ class ScreenControlService : AccessibilityService() {
         //   「给 val 重新赋值」而不是「改 Info 的字段」——因为
         //   eventTypes 同时是本类的可写属性名空间里的候选
         //   （Kotlin 的隐式接收者 + 局部优先级把赋值目标解析歪了）。
-        //   正解：把 Info 拿到局部变量上再 apply，赋值目标唯一。
+        // 【为什么不用 apply】
+        //   `flags`/`capabilities` 等字段名在 apply 的 lambda 里会被
+        //   Kotlin 的赋值目标解析纠缠（前两轮 CI 两次报
+        //   "val cannot be reassigned" 都出在这里）。放弃花哨写法，
+        //   直接逐字段 setter，编译器/人都无歧义。
+        //   最后 serviceInfo = info 是必须的：serviceInfo 的 setter
+        //   才真正把这份 Info 提交给系统。
         val info = serviceInfo
-        info.apply {
-            eventTypes = AccessibilityEventCompat()
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            capabilities = AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT
-        }
+        info.eventTypes = AccessibilityEventCompat()
+        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        info.capabilities = AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT
+        serviceInfo = info
         instance = this
         connected = true
     }

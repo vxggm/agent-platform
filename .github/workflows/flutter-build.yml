@@ -90,27 +90,69 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install cross toolchains
+      - name: Install cross toolchains (bootlin 直连，不走 apt)
+        # 【为什么不用 apt】
+        #   2026-12-02 20:40 实测（run 46882253663）：GitHub runner 的
+        #   Ubuntu apt 镜像拥堵，`apt-get install gcc-aarch64-linux-gnu`
+        #   卡了 14 分钟没有任何输出。apt 的镜像质量不受我们控制。
+        #
+        #   改用 bootlin 的预编译工具链 tarball 直连下载：
+        #     · 一条 curl + tar，几十秒，无 apt 依赖
+        #     · 标准 glibc 交叉链，与 apt 装的 gcc-*-linux-gnu 完全等价
+        #     · 版本固定（URL 里带日期），构建可复现
+        #   解压到 /opt/cross/，前缀见各 ARCH 变量。
+        #
+        #   x86_64 不需要下载：runner 原生 gcc 就是它。
+        env:
+          CC64_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2024.05-1.tar.xz
+          CC32_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--glibc--stable-2024.05-1.tar.xz
         run: |
-          sudo apt-get update -qq
-          # 【为什么只装 arm 两个交叉链，不装 x86_64 交叉链】
-          #   ubuntu-24.04 上 `gcc-multilib-x86-64-linux-gnu` **不存在**，
-          #   装了就是 `E: Unable to locate package` → apt exit 100，
-          #   proot_native job 在第一步就死（2026-12-02 实测 run 46862044199）。
-          #
-          #   x86_64 是 runner 的**原生架构**，不需要交叉链：
-          #   talloc 与 proot 的 x64 变体直接用宿主自带 gcc / ar / strip 编。
-          #
-          #   ⚠ --no-install-recommends 必须加：
-          #     默认会把建议包一起拖下来，arm 交叉链的建议依赖能翻一倍体积。
-          #     2026-12-02 20:40 实测（run 46882253663）apt 镜像拥堵，
-          #     这一步卡了 14 分钟没出结果 —— 推荐包砍掉能显著缩短。
-          sudo apt-get install -y -qq --no-install-recommends \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            pkg-config \
-            zip
+          set -euo pipefail
+          mkdir -p /opt/cross/aarch64 /opt/cross/armv7
+
+          echo '=== 下载 bootlin aarch64 glibc 工具链 ==='
+          curl -sfL --retry 3 --max-time 300 "$CC64_URL" | \
+            tar xJ -C /opt/cross/aarch64 --strip-components=1
+          echo '=== 下载 bootlin armv7 glibc 工具链 ==='
+          curl -sfL --retry 3 --max-time 300 "$CC32_URL" | \
+            tar xJ -C /opt/cross/armv7 --strip-components=1
+
+          echo '=== 验证 ==='
+          /opt/cross/aarch64/bin/aarch64-buildroot-linux-gnu-gcc --version | head -1
+          /opt/cross/armv7/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1
+
+          # 供后续步骤使用
+          echo "/opt/cross/aarch64/bin" >> "$GITHUB_PATH"
+          echo "/opt/cross/armv7/bin" >> "$GITHUB_PATH"
+
+      - name: Restore native binaries from repo (fast path)
+        # 【主人 2026-12-02 指令】so 编一次就够，产物进仓库 native/prebuilt/，
+        #   之后每轮 workflow 直接用，不再下 NDK 重编（省 3-5 分钟/轮）。
+        #
+        #   【完整性校验】二进制进 git 有被 LFS/损坏的风险，
+        #   用预生成 sha256 清单逐个比对，不符立即失败。
+        #   （清单由提交产物的人本地生成，见 native/prebuilt/SHA256SUMS）
+        run: |
+          set -euo pipefail
+          PB=native/prebuilt
+          NEED="proot-arm64 proot-arm32 proot-x64 libshxpty-arm64.so libshxpty-arm32.so libshxpty-x64.so"
+          MISSING=""
+          for f in $NEED; do
+            [ -f "$PB/$f" ] || MISSING="$MISSING $f"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::notice::prebuilt 缺失:$MISSING —— 本轮现场编译"
+            echo "PREBUILT_OK=false" >> "$GITHUB_ENV"
+          else
+            cd "$PB" && sha256sum -c SHA256SUMS --quiet
+            mkdir -p /tmp/proot-out
+            cp $PB/* /tmp/proot-out/
+            echo "✅ 6 个 native 二进制已从仓库恢复（跳过编译）"
+            echo "PREBUILT_OK=true" >> "$GITHUB_ENV"
+          fi
 
       - name: Build talloc (static, 3 arch)
+        if: env.PREBUILT_OK != 'true'
         run: |
           curl -sL -o /tmp/talloc.tar.gz \
             https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz
@@ -192,6 +234,7 @@ jobs:
           ls -la /opt/talloc-arm64/libtalloc.a /opt/talloc-arm32/libtalloc.a /opt/talloc-x64/libtalloc.a
 
       - name: Build proot (static, 3 arch)
+        if: env.PREBUILT_OK != 'true'
         run: |
           mkdir -p /tmp/proot-build /tmp/proot-out
           tar xzf native/vendor/proot-5.5.0.tar.gz -C /tmp/proot-build --strip-components=1
@@ -267,6 +310,7 @@ jobs:
           ls -la /tmp/proot-out/
 
       - name: Build shared-pty so (3 arch, NDK)
+        if: env.PREBUILT_OK != 'true'
         run: |
           # NDK x86_64 工具链在 x86_64 runner 上可以直接跑
           curl -sL -o /tmp/ndk.zip --max-time 500 \
