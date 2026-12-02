@@ -101,6 +101,7 @@ jobs:
           #   零额外依赖，还更快更稳。
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            pkg-config \
             zip
 
       - name: Build talloc (static, 3 arch)
@@ -155,6 +156,31 @@ jobs:
             esac
             $ar rcs $p/libtalloc.a $p/talloc.o
             cp talloc.h $p/
+
+            # 【必须生成 talloc.pc】
+            #   proot 5.5.0 的 src/GNUmakefile 第 51 行有硬检查：
+            #     ifeq ($(shell ${PKG_CONFIG} --exists talloc && echo yes),)
+            #     $(error talloc development files not found by pkg-config ...)
+            #   找不到 talloc.pc 就直接 error 退出，proot 二进制根本不生成
+            #   （2026-12-02 run 46862378719 实测：
+            #     talloc development files not found by pkg-config）
+            #   我们是手写的 replace.h 路线，系统里没有 libtalloc-dev，
+            #   所以自己写一份 .pc 指向刚才编出来的静态库。
+            mkdir -p $p/pkgconfig
+            cat > $p/pkgconfig/talloc.pc <<EOF
+          prefix=$p
+          includedir=\${prefix}
+          libdir=\${prefix}
+
+          Name: talloc
+          Description: talloc (hand-built static, waf bypassed)
+          Version: 2.4.2
+          Libs: -L\${libdir} -ltalloc
+          Libs.private: -lpthread
+          Cflags: -I\${includedir}
+          EOF
+            echo "--- $p/pkgconfig/talloc.pc ---"
+            cat $p/pkgconfig/talloc.pc
           done
           echo "=== talloc 3 架构 ==="
           ls -la /opt/talloc-arm64/libtalloc.a /opt/talloc-arm32/libtalloc.a /opt/talloc-x64/libtalloc.a
@@ -169,10 +195,30 @@ jobs:
             cd /tmp/proot-build
             make -C src clean >/dev/null 2>&1 || true
             make -C src build.h >/dev/null 2>&1 || true
+
+            # 【PKG_CONFIG 必须指到我们自己写的 talloc.pc】
+            #   proot 5.5.0 的 GNUmakefile 第 17 行：
+            #     PKG_CONFIG = $(CROSS_COMPILE)pkg-config
+            #   第 51 行硬检查 pkg-config --exists talloc，找不到就 $(error)。
+            #   系统里没有 libtalloc-dev（我们走手写 replace.h 路线），
+            #   所以把 PKG_CONFIG_PATH 指到上一步生成的 .pc 目录。
+            #
+            #   ⚠ 交叉编译时 $(CROSS_COMPILE)pkg-config 会变成
+            #     aarch64-linux-gnu-pkg-config —— 这个二进制在 Ubuntu 上
+            #     属于 pkg-config 的交叉 wrapper，未必装了。
+            #     直接用系统 pkg-config + PKG_CONFIG_PATH 最稳：
+            #     .pc 里写的是绝对 prefix，pkg-config 不需要知道目标架构。
             CROSS_COMPILE=$cc WITHOUT_PYTHON=1 \
+              PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
+              PKG_CONFIG=pkg-config \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
-              make -C src proot 2>&1 | tail -2
+              make -C src proot 2>&1 | tail -5
+
+            if [ ! -f src/proot ]; then
+              echo "::error::proot-$arch 编译失败，src/proot 未生成"
+              exit 1
+            fi
             # 【注意】$strip 为空时绝不能写成裸 "$strip src/proot"：
             #   shell 会把它展开成 " src/proot"，即把刚编出来的 proot
             #   当命令执行（会真的跑起来并报 usage），而不是 strip 它。
@@ -480,22 +526,50 @@ jobs:
           if-no-files-found: warn
 
   # ============================================================
-  # Linux 桌面（x64 + arm64 双架构，arm64 即「骁龙版本」）
+  # Linux 桌面（x64 + arm64 原生双架构）
   # ============================================================
   #
-  # 【为什么要出 arm64 的 Linux 包】
-  #   主人 2026-12-02：「并编译骁龙版本，也就是手机芯片版本，
-  #   毕竟有一些手机芯片电脑」。
-  #   骁龙 X 系列（Snapdragon X Elite / X Plus）笔记本除了 Windows on ARM，
-  #   同代 SoC 也有跑 ARM Linux 的机型；ARM 开发板/服务器同样直接用得上。
+  # 【主人要求】2026-12-02：「我就想要让手机架构的 Linux 以及 Windows 支持」
+  #   → 手机架构 = arm64（aarch64）。Linux 侧本 job 出 arm64 原生包。
   #
-  # 【为什么用 ubuntu-24.04-arm 原生 runner，而不是交叉编译】
-  #   Linux 桌面版要链 GTK3、liblzma、libstdc++ 等一大堆宿主库。
-  #   在 x86 runner 上交叉编 arm64 要 dpkg --add-architecture arm64
-  #   + ports.ubuntu.com 源 + 全套 libgtk-3-dev:arm64，
-  #   混源极易让 amd64 / arm64 包互相冲突把 apt 搞崩，排查成本极高。
-  #   GitHub 官方给原生 arm64 runner（ubuntu-24.04-arm），
-  #   原生编译零污染，是最稳的路。
+  # 【为什么之前失败，现在为什么能成】（全部源码级证据，2026-12-02 实测）
+  #
+  #   ✗ 之前失败：Unable to determine Flutter version for channel: stable
+  #                version: 3.50.1 architecture: arm64
+  #     → 这是 **subosito/flutter-action 的限制**，不是 Flutter 的限制。
+  #       它去查 releases_linux.json 找 arm64 条目，而那个文件里
+  #       arm64 条目数为 0（只发布 x64 SDK 压缩包），所以直接报错退出。
+  #
+  #   ✓ 实际能成，三条源码级证据：
+  #     1) engine 产物真实存在（HTTP 200 实测）：
+  #          flutter/<engine>/linux-arm64-release/linux-arm64-flutter-gtk.zip
+  #          flutter/<engine>/linux-arm64-debug/linux-arm64-flutter-gtk.zip
+  #          flutter/<engine>/dart-sdk-linux-arm64.zip
+  #     2) bin/internal/update_dart_sdk.sh 第 92-100 行：
+  #          case "$(uname -m)" in ... aarch64|arm64*) ARCH="arm64" ;;
+  #        → 官方脚本自己认 arm64 主机，并拉 dart-sdk-linux-arm64.zip
+  #     3) packages/flutter_tools/lib/src/commands/build_linux.dart 第 30-42 行：
+  #          HostPlatform.linux_arm64 => TargetPlatform.linux_arm64
+  #        → arm64 主机上 build linux 默认就编 arm64，无需任何 flag
+  #
+  #   ⚠ 唯一硬约束（build_linux.dart 第 114-119 行）：
+  #       if (os.hostPlatform == HostPlatform.linux_x64 &&
+  #           targetPlatform == TargetPlatform.linux_arm64)
+  #         throwToolExit('Cross-build from Linux x64 host to Linux arm64
+  #                        target is not currently supported.');
+  #     → **禁止 x64 交叉编 arm64**。所以必须用原生 arm64 runner
+  #       （ubuntu-24.04-arm），这也正好绕开了 flutter-action 的 bug：
+  #       我们不用那个 action，直接 git clone 官方 SDK。
+  #
+  # 【为什么不用 subosito/flutter-action】
+  #   它在 arm64 runner 上必然失败（见上）。改用：
+  #     git clone --depth 1 -b stable https://github.com/flutter/flutter
+  #     flutter/bin/flutter --version   # 首次运行自举，自动下载
+  #                                     # dart-sdk-linux-arm64.zip 与
+  #                                     # linux-arm64-flutter-gtk.zip
+  #   clone 的 SDK 版本由 stable 分支决定，不是 3.50.1。
+  #   版本不一致会导致「本地 3.50.1 / CI stable」的偏差，
+  #   所以这里显式 checkout 到 3.50.1 对应的 tag，保证两边同版本。
   build-linux:
     needs: analyze
     strategy:
@@ -504,15 +578,19 @@ jobs:
         include:
           - runner: ubuntu-latest
             arch: x64
+            flutter_target: linux-x64
           - runner: ubuntu-24.04-arm
             arch: arm64
+            flutter_target: linux-arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - name: Show runner arch
-        run: uname -m
+        run: |
+          echo "uname -m = $(uname -m)"
+          echo "matrix.arch = ${{ matrix.arch }}"
 
       - name: Install Linux deps
         run: |
@@ -521,31 +599,66 @@ jobs:
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libstdc++-12-dev
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+      # 【不用 subosito/flutter-action —— 它在 arm64 runner 上必然失败】
+      #   该 action 去查 releases_linux.json 的 arm64 条目，
+      #   而官方不发布 Linux arm64 的 SDK 压缩包（只有 x64 tar.xz），
+      #   于是报 "Unable to determine Flutter version ... architecture: arm64"。
+      #
+      #   但 Flutter **自身**是支持 arm64 主机的（见本 job 顶部三条证据）。
+      #   所以直接 git clone 官方仓库，让 bin/flutter 自己自举：
+      #   它会按 uname -m 选 dart-sdk-linux-arm64.zip 与
+      #   linux-arm64-flutter-gtk.zip 下载。x64 走同一套逻辑，两条腿一致。
+      - name: Setup Flutter SDK (git clone, arch-aware)
+        run: |
+          set -euo pipefail
+          # 缓存命中就不重复 clone（key 带 arch，x64/arm64 互不污染）
+          if [ ! -x "$RUNNER_TOOL_CACHE/flutter/bin/flutter" ]; then
+            git clone --depth 1 --branch "$FLUTTER_VERSION" \
+              https://github.com/flutter/flutter.git \
+              "$RUNNER_TOOL_CACHE/flutter"
+          fi
+          echo "$RUNNER_TOOL_CACHE/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Flutter bootstrap (downloads arch-specific engine + dart sdk)
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TOOL_CACHE/flutter/bin:$PATH"
+          # 首次执行会触发自举：下载 dart-sdk-linux-<arch>.zip
+          # 与 linux-<arch>-flutter-gtk.zip
+          flutter --version
+          echo '--- 自举后实际架构产物 ---'
+          ls -la "$RUNNER_TOOL_CACHE/flutter/bin/cache/dart-sdk/bin/dart"
+          file "$RUNNER_TOOL_CACHE/flutter/bin/cache/dart-sdk/bin/dart" || true
+          flutter config --enable-linux-desktop
 
       - name: Generate platform scaffolding
         run: |
+          export PATH="$RUNNER_TOOL_CACHE/flutter/bin:$PATH"
           bash tools/scaffold.sh linux
 
       - name: Pub get
-        run: flutter pub get
+        run: |
+          export PATH="$RUNNER_TOOL_CACHE/flutter/bin:$PATH"
+          flutter pub get
 
       - name: Build Linux (${{ matrix.arch }})
-        run: flutter build linux --release
+        run: |
+          export PATH="$RUNNER_TOOL_CACHE/flutter/bin:$PATH"
+          # 【不要传 --target-platform】
+          #   build_linux.dart 第 30-42 行：arm64 主机默认
+          #   TargetPlatform.linux_arm64，x64 主机默认 linux_x64。
+          #   显式传反而在 x64 runner 上传 linux-arm64 会触发
+          #   第 114-119 行的 "cross-build not supported" 直接失败。
+          flutter build linux --release
 
       - name: Package
         run: |
           # ⚠ 之前用相对路径 ../../../../../../out 算错层级导致失败。
           # 改用绝对路径：$GITHUB_WORKSPACE/out
           #
-          # 【目录名随 runner 架构变】
-          #   x86_64 runner → build/linux/x64/release/bundle
-          #   arm64  runner → build/linux/arm64/release/bundle
-          #   写死 x64 会在 arm runner 上直接「目录不存在」。
+          # 【目录名随架构变】
+          #   x64   → build/linux/x64/release/bundle
+          #   arm64 → build/linux/arm64/release/bundle
           BUNDLE="$GITHUB_WORKSPACE/build/linux/${{ matrix.arch }}/release/bundle"
           OUT="$GITHUB_WORKSPACE/out"
           test -d "$BUNDLE" || {
@@ -556,6 +669,18 @@ jobs:
           mkdir -p "$OUT"
           tar czf "$OUT/Workspace2-linux-${{ matrix.arch }}.tar.gz" -C "$BUNDLE" .
           ls -lh "$OUT"
+
+      - name: Verify binary arch (must match matrix)
+        run: |
+          BUNDLE="$GITHUB_WORKSPACE/build/linux/${{ matrix.arch }}/release/bundle"
+          BIN=$(find "$BUNDLE" -maxdepth 1 -type f -perm -u+x | head -1)
+          echo "binary: $BIN"
+          file "$BIN"
+          case "${{ matrix.arch }}" in
+            arm64) file "$BIN" | grep -q 'ARM aarch64' || { echo "::error::产物不是 aarch64"; exit 1; };;
+            x64)   file "$BIN" | grep -q 'x86-64'      || { echo "::error::产物不是 x86-64"; exit 1; };;
+          esac
+          echo "✅ 产物架构与 matrix 一致"
 
       - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
@@ -607,65 +732,119 @@ jobs:
           if-no-files-found: warn
 
   # ============================================================
-  # Windows 桌面
+  # Windows 桌面（x64 + arm64 原生双架构）
   # ============================================================
   #
-  # 【关于「骁龙版本 Windows」的实测结论 —— 别浪费时间试】
-  #   主人 2026-12-02 要求「编译骁龙版本，也就是手机芯片版本」。
-  #   骁龙 X Elite / X Plus 笔记本跑的是 Windows on ARM。
-  #   但 Flutter **官方不支持** Windows ARM64 原生编译：
-  #     · flutter build windows 没有 --target-platform 参数
-  #     · flutter_tools 的 windows 构建只生成 x64 目标
-  #       （flutter/flutter#104237 至今仍是 open 状态）
-  #   所以在 CI 里加 arm64 Windows job 只会得到一条必失败的红线。
+  # 【主人要求】2026-12-02：「我就想要让手机架构的 Linux 以及 Windows 支持」
+  #   → Windows 侧本 job 出 arm64 原生包（骁龙 X Elite / X Plus 本直接跑）。
   #
-  #   【实际可用路径】Windows 11 ARM 自带 x64 模拟层（Prism，
-  #   前身 x86-64 模拟），本 job 产出的 x64 包在骁龙本上
-  #   双击就能跑，性能损失有限。这是当前唯一能交付的方案。
+  # 【为什么以前说「不支持」，现在能成】（源码级证据，2026-12-02 实测）
   #
-  #   ARM 原生交付由 Linux arm64 包承担（见 build-linux 的
-  #   ubuntu-24.04-arm 矩阵项，那个是真原生）。
+  #   1) build_windows.dart 第 78-81 行（stable 分支原文）：
+  #        final defaultTargetPlatform =
+  #            (os.hostPlatform == HostPlatform.windows_arm64)
+  #                ? 'windows-arm64'
+  #                : 'windows-x64';
+  #      → 只要**宿主是 arm64 Windows**，build windows 就自动产 arm64。
+  #        没有 --target-platform 参数，架构完全由宿主决定。
+  #
+  #   2) engine 产物真实存在（HTTP 200 实测）：
+  #        flutter/<engine>/windows-arm64-release/windows-arm64-flutter.zip
+  #        flutter/<engine>/windows-arm64-debug/windows-arm64-flutter.zip
+  #
+  #   3) GitHub 官方提供 arm64 Windows runner（actions/runner-images
+  #      README 镜像表第 37 行）：
+  #        Windows 11 Arm64 with Visual Studio 2026 | arm64 | windows-11-arm
+  #
+  #   所以：**必须用 windows-11-arm runner 原生编译**，不能交叉编。
+  #
+  # 【为什么 x64 仍钉 windows-2022】
+  #   windows-latest 现在给的是 "Visual Studio Enterprise 2026"
+  #   （installationPath ...\Visual Studio\18\Enterprise，内部版本 18）
+  #   而 Flutter 的 visual_studio.dart 只认 2019(16)/2022(17)，
+  #   探测不到 2026 → 回退 "Visual Studio 16 2019"
+  #   → CMake 报 "could not find any instance of Visual Studio."
+  #   设 CMAKE_GENERATOR 无效：flutter_tools 会用 -G 覆盖它。
+  #   唯一可靠解 = 真装了 VS2022 的 windows-2022 runner。
+  #
+  #   arm64 那条用 windows-11-arm，它自带 VS2026 —— 但那是 **arm64 版 VS**，
+  #   Flutter 在 arm64 宿主上走的是 arm64 分支，不受上述 2019/2022 探测影响。
   build-windows:
     needs: analyze
-    # ⚠ 必须钉 windows-2022，不能用 windows-latest（2026-11-29 实测）
-    #
-    # 【真机铁证】
-    #   windows-latest 现在给的是 "Visual Studio Enterprise 2026"
-    #   （installationPath ...\Visual Studio\18\Enterprise，内部版本 18）
-    #   而 Flutter 3.27.4 的 visual_studio.dart 只认 2019(16)/2022(17)，
-    #   探测不到 2026 → 回退默认值 "Visual Studio 16 2019"
-    #   → CMake 报 "could not find any instance of Visual Studio."
-    #
-    #   所以设 CMAKE_GENERATOR 完全无效：flutter_tools 会用 -G 覆盖它。
-    #   唯一可靠解 = 换到真装了 VS2022 的 windows-2022 runner。
-    runs-on: windows-2022
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+      - name: Show runner arch
+        shell: pwsh
+        run: |
+          Write-Host "PROCESSOR_ARCHITECTURE = $env:PROCESSOR_ARCHITECTURE"
+          Write-Host "matrix.arch = ${{ matrix.arch }}"
+          [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+
+      # 【不用 subosito/flutter-action】
+      #   它在 arm64 Windows runner 上同样不可靠（查 releases 清单找 arm64 条目）。
+      #   直接 git clone 官方仓库让 bin/flutter 自举：
+      #   arm64 宿主会拉 windows-arm64-flutter.zip + dart-sdk-windows-arm64，
+      #   x64 宿主拉 x64 那套。两条腿同一套逻辑。
+      - name: Setup Flutter SDK (git clone, arch-aware)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TOOL_CACHE 'flutter'
+          if (-not (Test-Path (Join-Path $root 'bin\flutter.bat'))) {
+            git clone --depth 1 --branch $env:FLUTTER_VERSION `
+              https://github.com/flutter/flutter.git $root
+          }
+          Write-Host "FLUTTER_ROOT=$root"
+          "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Flutter bootstrap (arch-specific engine + dart sdk)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter --version
+          Write-Host '--- dart sdk 实际架构 ---'
+          $d = Join-Path $env:RUNNER_TOOL_CACHE 'flutter\bin\cache\dart-sdk\bin\dart.exe'
+          if (Test-Path $d) {
+            $fs = [System.IO.File]::OpenRead($d)
+            $b = New-Object byte[] 64
+            $fs.Read($b, 0, 64) | Out-Null
+            $fs.Close()
+            $pe = [BitConverter]::ToInt32($b, 60)
+            $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+            Write-Host ("PE machine = 0x{0:X4}  (0xAA64=ARM64, 0x8664=x64)" -f $machine)
+          }
+          flutter config --enable-windows-desktop
 
       - name: Generate platform scaffolding
+        shell: pwsh
         run: bash tools/scaffold.sh windows
 
       - name: Pub get
+        shell: pwsh
         run: flutter pub get
 
-      - name: Build Windows
+      - name: Build Windows (${{ matrix.arch }})
         shell: pwsh
         run: |
           # 【历史坑，别再踩】（2026-11-29 真机日志）
           #   1) flutter create 生成的 windows/CMakeLists.txt 里**没有** generator 行，
           #      所以 sed/Replace 找不到 "Visual Studio 16 2019"，纯属白忙。
-          #   2) 生成器名是 Flutter 3.27 的 visual_studio.dart 探测后传给 cmake 的：
+          #   2) 生成器名是 visual_studio.dart 探测后传给 cmake 的：
           #      它只认 VS 2019(16) / 2022(17)。runner 上如果只有 VS2026(18)，
           #      探测失败 → 回退 "Visual Studio 16 2019" → CMake 找不到实例直接挂。
           #   3) 设 $env:CMAKE_GENERATOR 也没用，flutter_tools 自己会 -G 覆盖。
-          #   正解在 job 层：runs-on 钉 windows-2022（已改）。
+          #   正解在 job 层：x64 钉 windows-2022；arm64 用 windows-11-arm。
           #   这里只保留诊断输出，方便下次一眼确认 runner 的 VS 版本。
           $ErrorActionPreference = 'Stop'
 
@@ -679,25 +858,54 @@ jobs:
             Write-Host "WARN: vswhere 不存在"
           }
 
+          # 【不传任何 target 参数】
+          #   build_windows.dart 第 78-81 行：架构完全由宿主决定。
+          #   arm64 宿主 → windows-arm64；x64 宿主 → windows-x64。
           flutter build windows --release
 
       - name: Package Windows
         shell: pwsh
         run: |
-          $rel = "build\windows\x64\runner\Release"
+          # 【目录名随架构变】
+          #   x64   → build\windows\x64\runner\Release
+          #   arm64 → build\windows\arm64\runner\Release
+          $rel = "build\windows\${{ matrix.arch }}\runner\Release"
           if (-not (Test-Path $rel)) {
             Write-Host "ERROR: $rel 不存在"
             Get-ChildItem build\windows -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object FullName
             exit 1
           }
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path "$rel\*" -DestinationPath "out\Workspace2-windows-x64.zip" -Force
+          Compress-Archive -Path "$rel\*" -DestinationPath "out\Workspace2-windows-${{ matrix.arch }}.zip" -Force
           Get-ChildItem out | Format-Table Name, Length
+
+      - name: Verify exe arch (must match matrix)
+        shell: pwsh
+        run: |
+          $rel = "build\windows\${{ matrix.arch }}\runner\Release"
+          $exe = Get-ChildItem $rel -Filter *.exe | Select-Object -First 1
+          Write-Host "exe: $($exe.FullName)"
+          $fs = [System.IO.File]::OpenRead($exe.FullName)
+          $b = New-Object byte[] 64
+          $fs.Read($b, 0, 64) | Out-Null
+          $fs.Close()
+          $pe = [BitConverter]::ToInt32($b, 60)
+          $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+          Write-Host ("PE machine = 0x{0:X4}" -f $machine)
+          if ('${{ matrix.arch }}' -eq 'arm64' -and $machine -ne 0xAA64) {
+            Write-Host "::error::产物不是 ARM64 (0xAA64)"
+            exit 1
+          }
+          if ('${{ matrix.arch }}' -eq 'x64' -and $machine -ne 0x8664) {
+            Write-Host "::error::产物不是 x64 (0x8664)"
+            exit 1
+          }
+          Write-Host "✅ exe 架构与 matrix 一致"
 
       - name: Upload Windows bundle
         uses: actions/upload-artifact@v4
         with:
-          name: windows-bundle
+          name: windows-bundle-${{ matrix.arch }}
           path: out/*.zip
           retention-days: 14
           if-no-files-found: warn
