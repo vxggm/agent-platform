@@ -91,9 +91,16 @@ jobs:
       - name: Install cross toolchains
         run: |
           sudo apt-get update -qq
+          # 【为什么只装 arm 两个交叉链，不装 x86_64 交叉链】
+          #   ubuntu-24.04 上 `gcc-multilib-x86-64-linux-gnu` **不存在**，
+          #   装了就是 `E: Unable to locate package` → apt exit 100，
+          #   proot_native job 在第一步就死（2026-12-02 实测 run 46862044199）。
+          #
+          #   而且 x86_64 是 runner 的**原生架构**，根本不需要交叉链：
+          #   talloc 与 proot 的 x64 变体直接用宿主自带 gcc / ar / strip 编，
+          #   零额外依赖，还更快更稳。
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            gcc-x86-64-linux-gnu gcc-multilib-x86-64-linux-gnu \
             zip
 
       - name: Build talloc (static, 3 arch)
@@ -137,13 +144,14 @@ jobs:
           mkdir -p /opt/talloc-arm64 /opt/talloc-arm32 /opt/talloc-x64
           aarch64-linux-gnu-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm64/talloc.o
           arm-linux-gnueabi-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm32/talloc.o
-          x86_64-linux-gnu-gcc     -c talloc.c -I. -O2 -fPIC -o /opt/talloc-x64/talloc.o
+          # x64 用宿主原生 gcc（不装交叉链，见上一步说明）
+          gcc                      -c talloc.c -I. -O2 -fPIC -o /opt/talloc-x64/talloc.o
           for a in arm64 arm32 x64; do
             p=/opt/talloc-$a
             case $a in
               arm64) ar=aarch64-linux-gnu-ar;;
               arm32) ar=arm-linux-gnueabi-ar;;
-              x64)   ar=x86_64-linux-gnu-ar;;
+              x64)   ar=ar;;
             esac
             $ar rcs $p/libtalloc.a $p/talloc.o
             cp talloc.h $p/
@@ -165,14 +173,22 @@ jobs:
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
               make -C src proot 2>&1 | tail -2
-            $strip src/proot
+            # 【注意】$strip 为空时绝不能写成裸 "$strip src/proot"：
+            #   shell 会把它展开成 " src/proot"，即把刚编出来的 proot
+            #   当命令执行（会真的跑起来并报 usage），而不是 strip 它。
+            if [ -n "$strip" ]; then
+              $strip src/proot
+            else
+              strip src/proot
+            fi
             cp src/proot /tmp/proot-out/proot-$arch
             file /tmp/proot-out/proot-$arch || true
           }
 
           build_one arm64 aarch64-linux-gnu- aarch64-linux-gnu-strip /opt/talloc-arm64
           build_one arm32 arm-linux-gnueabi- arm-linux-gnueabi-strip /opt/talloc-arm32
-          build_one x64  x86_64-linux-gnu- x86_64-linux-gnu-strip /opt/talloc-x64
+          # x64：CROSS_COMPILE 留空 = 用宿主原生 gcc/ar/strip
+          build_one x64  "" "" /opt/talloc-x64
 
           echo "=== proot 3 架构 ==="
           ls -la /tmp/proot-out/
