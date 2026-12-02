@@ -1,0 +1,137 @@
+name: Cocoon AI OS rootfs
+
+# ============================================================
+# Cocoon AI OS 1.0 —— 4 架构 rootfs 云端构建
+# 产物：cocoon-1.0-<abi>.tar.xz × 4 + manifest.json
+#
+# 【为什么必须云端】
+#   本地手机 / 3.6GB 内存服务器都跑不动 debootstrap + qemu 四架构。
+#   runner 是 ubuntu-24.04 amd64，天然覆盖 x86_64；
+#   另外三个走 qemu-user-static + binfmt。
+#
+# 【为什么按 ABI 分开】
+#   proot 是纯用户态 ELF 执行，rootfs 的 /bin/sh 必须是宿主 CPU
+#   的机器码。arm64 手机装 armhf rootfs → Exec format error。
+#   每个 APK 分包各自下载自己那一份。
+# ============================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "OS 版本号"
+        required: false
+        default: "1.0"
+  push:
+    branches: [main]
+    paths:
+      - 'tools/cocoon-os/**'
+      - '.github/workflows/cocoon-rootfs.yml'
+
+env:
+  COCOON_VERSION: ${{ github.event.inputs.version || '1.0' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            suite: trixie
+          - abi: armeabi-v7a
+            suite: trixie
+          - abi: x86_64
+            suite: trixie
+          - abi: x86
+            suite: bookworm   # Debian 13 无完整 i386，降 bookworm
+
+    name: rootfs-${{ matrix.abi }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 debootstrap / qemu / binfmt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap qemu-user-static binfmt-support \
+            xz-utils python3
+          # 确认 binfmt 已注册（跨架构 chroot 的前提）
+          ls /proc/sys/fs/binfmt_misc/ || true
+
+      - name: 构建 rootfs
+        env:
+          MIRROR: https://deb.debian.org/debian
+          SUITE: ${{ matrix.suite }}
+        run: |
+          sudo chmod +x tools/cocoon-os/*.sh
+          sudo -E bash tools/cocoon-os/build-rootfs.sh "${{ matrix.abi }}"
+
+      - name: 校验产物
+        run: |
+          set -e
+          PKG="tools/cocoon-os/out/cocoon-${COCOON_VERSION}-${{ matrix.abi }}.tar.xz"
+          test -f "$PKG" || { echo "产物不存在: $PKG"; exit 1; }
+          SIZE=$(stat -c%s "$PKG")
+          echo "体积: $SIZE 字节"
+          # 合理性下限：minbase + 工具链不可能小于 40MB
+          if [ "$SIZE" -lt 40000000 ]; then
+            echo "体积异常偏小，构建可能不完整"
+            exit 1
+          fi
+          echo "== 抽查 rootfs 关键文件 =="
+          tar -tJf "$PKG" | grep -E '^\./(etc/os-release|bin/sh|usr/bin/apt)$' || true
+          echo "== os-release 内容 =="
+          tar -xOJf "$PKG" ./etc/os-release || true
+          echo "== motd 内容 =="
+          tar -xOJf "$PKG" ./etc/motd || true
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cocoon-rootfs-${{ matrix.abi }}
+          path: |
+            tools/cocoon-os/out/cocoon-${{ env.COCOON_VERSION }}-${{ matrix.abi }}.tar.xz
+            tools/cocoon-os/out/cocoon-${{ env.COCOON_VERSION }}-${{ matrix.abi }}.json
+          retention-days: 30
+          compression-level: 0   # 已是 xz，别再压一遍
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cocoon-rootfs-*
+          path: all
+          merge-multiple: true
+
+      - name: 合并 manifest
+        run: |
+          ls -lh all
+          python3 - <<'PY'
+          import json, glob
+          items = []
+          for jf in sorted(glob.glob("all/cocoon-*.json")):
+              with open(jf, encoding="utf-8") as f:
+                  items.append(json.load(f))
+          manifest = {
+              "os": "Cocoon AI OS",
+              "version": "1.0",
+              "base": "Debian 13.8 trixie / 12 bookworm(i386)",
+              "arch_index": {it["abi"]: it for it in items},
+              "files": items,
+          }
+          with open("all/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cocoon-rootfs-manifest
+          path: all/manifest.json

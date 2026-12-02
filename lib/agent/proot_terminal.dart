@@ -3,7 +3,7 @@
 // 【调用链】
 //   AI terminal 工具
 //     → ProotTerminal.run()
-//     → Process.start: proot -R <rootfs> -0 /bin/sh -c "<cmd>"
+//     → Process.start: proot -r <rootfs> -0 -b ... /bin/sh -c "<cmd>"
 //   （用户手动开终端 UI 时才走 SharedTerminal 真 pty；
 //    AI 工具负载是非交互的构建/编译/文本处理，Process 路径够用
 //    且比 pty 轮询稳 —— 这是与一代 SandboxRunner 相同的取舍。）
@@ -12,10 +12,19 @@
 //   「下载环境」装好的用户态 rootfs。未安装时 isAvailable=false，
 //   terminal 工具不暴露 —— 与一代一致：没装环境就没有终端工具。
 //
-// 【proot 参数】（一代 SandboxRunner 同款语义）
-//   -R rootfs  : 根目录映射
-//   -0         : fake root
-//   -w /root   : 容器内起始目录
+// 【为什么不用 -R（重要）】
+//   proot 的 -R = -r + 一串「推荐 bind」，但那串是给 Termux 这种
+//   「rootfs 缺文件」场景设计的，会把宿主的 /etc/hosts、
+//   /etc/passwd、/etc/group 盖到容器里 —— 我们的 Cocoon AI OS 是
+//   完整 Debian，用户表和主机名都是自己的，被 Android 覆盖会出问题。
+//   所以这里用 -r 自己逐个 -b，精确控制哪些该来自宿主。
+//
+// 【/proc 怎么处理（主人 2026-12-02 追问）】
+//   /proc 是内核虚拟文件系统，rootfs 里放空目录毫无意义。
+//   必须把宿主的 /proc bind 进来，服务才能拿到 /proc/self/*、
+//   /proc/cpuinfo、/proc/meminfo 这些。
+//   做不到的：写 /proc/sys/*（无权限）、cgroup 隔离、PID namespace
+//   —— 这是 proot 的物理上限，不是配置问题。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -38,6 +47,15 @@ class ProotTerminal implements TerminalExecutor {
 
   SharedTerminal? _shared;
 
+  /// rootfs 的父目录（= workspace）。/tmp /dev/shm 的替身放这里。
+  String get _base => File(rootfsPath).parent.path;
+
+  /// Android 没有 /tmp，用 App 私有目录顶替容器内的 /tmp。
+  String get _tmpDir => '$_base/tmp';
+
+  /// Android 没有 /dev/shm，同上。
+  String get _shmDir => '$_base/shm';
+
   /// 惰性加载共享终端 so（给终端 UI 用，非本执行器路径）。
   SharedTerminal? get shared {
     if (_shared == null && ptySoPath != null) {
@@ -57,17 +75,99 @@ class ProotTerminal implements TerminalExecutor {
   }
 
   /// 组 proot 命令行。
+  ///
+  /// 【bind 策略 —— 每一行都有理由】
+  ///   /proc /sys /dev /dev/pts  ← 内核虚拟文件系统，必须来自宿主
+  ///   $_tmpDir → /tmp           ← Android 无 /tmp
+  ///   $_shmDir → /dev/shm       ← Android 无 /dev/shm
+  ///   /etc/resolv.conf          ← DNS，不绑就解析不了域名
+  ///
+  /// 【故意不绑的】
+  ///   /etc/hosts    → 用 Cocoon 自己的（hostname = cocoon）
+  ///   /etc/passwd   → 用 Cocoon 自己的（root 用户表完整）
+  ///   /etc/group    → 同上
+  ///   /etc/hostname → 同上
   List<String> prootArgs(String command) => [
         prootPath,
-        '-R', rootfsPath,
+        '-r', rootfsPath, // ← 不用 -R，见文件头说明
         '-0',
         '-w', '/root',
+
+        // ① 内核虚拟文件系统
+        '-b', '/proc',
+        '-b', '/sys',
+        '-b', '/dev',
+        '-b', '/dev/pts',
+
+        // ② Android 缺失的挂载点，用 App 私有目录顶替
+        '-b', '$_tmpDir:/tmp',
+        '-b', '$_shmDir:/dev/shm',
+
+        // ③ DNS（不绑的话 curl/wget/apt 全部 "Temporary failure
+        //    in name resolution"）
+        //    路径由 _ensureBindDirs() 动态决定：
+        //    宿主有 /etc/resolv.conf 就绑宿主的，没有就绑自造的。
+        '-b', '$_resolvPath:/etc/resolv.conf',
+
+        // ④ 进程退出时连带清理，避免 App 被杀后留一堆僵尸 proot
+        '--kill-on-exit',
+
         '/bin/sh', '-c', command,
       ];
 
+  /// 确保 bind 用的替身目录存在（幂等，每次 run 前调一次）。
+  ///
+  /// 【resolv.conf 为什么要单独处理（血泪坑）】
+  ///   Android 的 DNS 由 netd 管，**通常根本没有 /etc/resolv.conf**。
+  ///   直接 `-b /etc/resolv.conf` 会让 proot 报
+  ///   「bind source does not exist」然后整个容器起不来。
+  ///   所以：宿主有就绑宿主的；没有就自己造一个放在 workspace，
+  ///   绑自己造的。两条路都必须能走通。
+  Future<void> _ensureBindDirs() async {
+    for (final p in [_tmpDir, _shmDir]) {
+      try {
+        final d = Directory(p);
+        if (!d.existsSync()) await d.create(recursive: true);
+      } catch (_) {
+        // 创建失败不阻塞，proot 会因为 bind 源不存在而报错，
+        // 错误会正常回显给 AI，不用在这里吞掉。
+      }
+    }
+
+    // 宿主的 resolv.conf 在就不管，直接用
+    final hostResolv = File('/etc/resolv.conf');
+    if (hostResolv.existsSync()) {
+      _resolvPath = '/etc/resolv.conf';
+      return;
+    }
+
+    // 宿主没有 → 自己造一份（国内可用 DNS + 一个公共备用）
+    final local = File('$_base/resolv.conf');
+    try {
+      if (!local.existsSync() ||
+          local.lengthSync() == 0) {
+        await local.writeAsString(
+          'nameserver 223.5.5.5\n'
+          'nameserver 119.29.29.29\n'
+          'nameserver 8.8.8.8\n',
+          flush: true,
+        );
+      }
+    } catch (_) {
+      // 写不出来也不阻塞：proot 会因为源不存在而报错，
+      // 报错会回显给 AI，比在这里静默吞掉更有用。
+    }
+    _resolvPath = local.path;
+  }
+
+  /// 实际要 bind 的 resolv.conf 路径（宿主 or 自造）。
+  String _resolvPath = '/etc/resolv.conf';
+
   @override
-  Future<String> run(String command, {int timeoutMs = 30000}) =>
-      _runViaProcess(command, timeoutMs);
+  Future<String> run(String command, {int timeoutMs = 30000}) async {
+    await _ensureBindDirs();
+    return _runViaProcess(command, timeoutMs);
+  }
 
   /// 进程路径：Process.start 起 proot，收集 stdout/stderr，超时 SIGKILL。
   Future<String> _runViaProcess(String command, int timeoutMs) async {
