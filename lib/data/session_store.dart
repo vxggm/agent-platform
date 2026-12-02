@@ -344,6 +344,118 @@ class SessionStore {
       }),
     );
   }
+
+  // ---------------- 消息分支（v2，持久化） ----------------
+  //
+  // 【为什么单独一个文件而不是塞进会话文件】
+  //   分支是「历史回复的备胎」，体量可能比主消息还大（每次重新生成
+  //   都会攒一条）。塞进 <id>.json 会让主文件越滚越大，列表/恢复
+  //   都要跟着吃体积。拆成 <id>.branches.json，主会话不受影响。
+  //
+  // 【存什么】
+  //   branches:  用户消息 id → 该位置的历史回复版本列表
+  //   replyMap:  当前显示的回复 id → 用户消息 id（UI 查分支数的映射）
+  //   active:    用户消息 id → 当前显示在第几个分支（恢复后 UI 状态一致）
+
+  static Future<File> _branchesFile(String id) async =>
+      File('${(await _dir()).path}/$id.branches.json');
+
+  static Future<void> saveBranches(
+    String id,
+    Map<String, List<StoredMessage>> branches,
+    Map<String, String> replyMap,
+    Map<String, int> active,
+  ) async {
+    final f = await _branchesFile(id);
+    if (branches.isEmpty) {
+      // 没有分支就删文件，不给磁盘留垃圾
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+      return;
+    }
+    await _atomicWrite(
+      f,
+      jsonEncode({
+        'branches': {
+          for (final e in branches.entries)
+            e.key: e.value.map((m) => m.toJson()).toList(),
+        },
+        'replyMap': replyMap,
+        'active': active,
+      }),
+    );
+  }
+
+  /// 读分支。文件不存在 / 坏了都返回空 —— 分支丢了不影响主对话。
+  static Future<StoredBranches> loadBranches(String id) async {
+    try {
+      final f = await _branchesFile(id);
+      if (!await f.exists()) return StoredBranches.empty;
+      final raw = await f.readAsString();
+      if (raw.trim().isEmpty) return StoredBranches.empty;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return StoredBranches.empty;
+
+      final branches = <String, List<StoredMessage>>{};
+      final rawB = decoded['branches'];
+      if (rawB is Map) {
+        for (final e in rawB.entries) {
+          final list = <StoredMessage>[];
+          if (e.value is List) {
+            for (final m in (e.value as List)) {
+              if (m is Map) {
+                list.add(StoredMessage.fromJson(
+                    Map<String, dynamic>.from(m)));
+              }
+            }
+          }
+          if (list.isNotEmpty) branches[e.key as String] = list;
+        }
+      }
+
+      final replyMap = <String, String>{};
+      final rawR = decoded['replyMap'];
+      if (rawR is Map) {
+        for (final e in rawR.entries) {
+          replyMap['${e.key}'] = '${e.value}';
+        }
+      }
+
+      final active = <String, int>{};
+      final rawA = decoded['active'];
+      if (rawA is Map) {
+        for (final e in rawA.entries) {
+          final v = e.value;
+          if (v is int) active['${e.key}'] = v;
+        }
+      }
+
+      return StoredBranches(
+        branches: branches,
+        replyMap: replyMap,
+        active: active,
+      );
+    } catch (_) {
+      return StoredBranches.empty;
+    }
+  }
+}
+
+/// loadBranches 的返回体。
+class StoredBranches {
+  const StoredBranches({
+    required this.branches,
+    required this.replyMap,
+    required this.active,
+  });
+
+  final Map<String, List<StoredMessage>> branches;
+  final Map<String, String> replyMap;
+  final Map<String, int> active;
+
+  static const StoredBranches empty =
+      StoredBranches(branches: {}, replyMap: {}, active: {});
 }
 
 /// 临时占位标题：从第一条用户消息里取前 N 个字符。

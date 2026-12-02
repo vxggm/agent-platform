@@ -34,6 +34,7 @@
 //   现在已经是 VPS 了」——所以这里**完全不实现**挑战处理。
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -189,6 +190,46 @@ class BackendApi {
   }) async {
     final r = await _http.get(_uri(path, query), headers: _headers(auth: auth));
     return _parse(r);
+  }
+
+  /// multipart 表单（可带一个附件）。照一代 ForumStore.sendMultipart:64。
+  ///
+  /// 【要点】
+  ///   · token 作为 form 字段传（服务端从 form 里读），同时保留 Bearer 头
+  ///   · 附件字段名固定 "attach"
+  ///   · 50MB 客户端预检（超限直接抛，不发请求）
+  Future<void> postMultipart(
+    String path,
+    Map<String, String> fields, {
+    String? attachPath,
+    String? attachName,
+  }) async {
+    final uri = _uri(path);
+    final req = http.MultipartRequest('POST', uri)
+      ..fields.addAll(fields)
+      ..headers.addAll(_headers(auth: true));
+
+    if (attachPath != null) {
+      final f = File(attachPath);
+      if (!f.existsSync()) throw ApiException(400, '附件文件不存在');
+      if (f.lengthSync() > 50 * 1048576) {
+        throw ApiException(400, '附件超过 50MB 上限');
+      }
+      final stream = http.ByteStream(f.openRead());
+      final size = f.lengthSync();
+      req.files.add(http.MultipartFile(
+        'attach',
+        stream,
+        size,
+        filename: (attachName ?? f.uri.pathSegments.last)
+            .replaceAll(RegExp(r'[/\\]'), '_'),
+      ));
+    }
+
+    final streamed =
+        await _http.send(req).timeout(const Duration(minutes: 5));
+    final r = await http.Response.fromStream(streamed);
+    _parse(r);
   }
 
   // ---------------- 业务 ----------------
@@ -371,6 +412,8 @@ class ForumReply {
     this.author = '',
     this.content = '',
     this.createdAt = '',
+    this.attachName = '',
+    this.attachSizeText = '',
   });
 
   final int id;
@@ -378,11 +421,17 @@ class ForumReply {
   final String content;
   final String createdAt;
 
+  /// 回帖附件（一代 reply 也有 attach_name / attach_size_text）。
+  final String attachName;
+  final String attachSizeText;
+
   static ForumReply fromJson(Map<String, dynamic> m) => ForumReply(
         id: _asInt(m['id']),
         author: (m['author'] as String?) ?? (m['username'] as String?) ?? '',
         content: (m['content'] as String?) ?? '',
         createdAt: (m['created_at'] as String?) ?? '',
+        attachName: (m['attach_name'] as String?) ?? '',
+        attachSizeText: (m['attach_size_text'] as String?) ?? '',
       );
 }
 
@@ -439,11 +488,30 @@ class ForumApi {
   }
 
   /// 发帖。一代 createPost:144 → action = "post"（不是 new_post）。
+  /// [attachPath] 非空时走 multipart（一代 sendMultipart 路线）。
   Future<void> createPost({
     required int boardId,
     required String title,
     required String content,
+    String? attachPath,
+    String? attachName,
   }) async {
+    if (attachPath != null) {
+      // multipart 路线：token 也作为 form 字段（一代 sendMultipart 的做法）
+      await _api.postMultipart(
+        '/api/forum_action.php',
+        {
+          'action': 'post',
+          'board_id': '$boardId',
+          'title': title,
+          'content': content,
+          'token': _api.token,
+        },
+        attachPath: attachPath,
+        attachName: attachName,
+      );
+      return;
+    }
     await _api._post(
       '/api/forum_action.php',
       {
@@ -457,8 +525,27 @@ class ForumApi {
     );
   }
 
-  /// 回帖。一代 reply:161。
-  Future<void> reply({required int postId, required String content}) async {
+  /// 回帖。一代 reply:161。同样支持附件。
+  Future<void> reply({
+    required int postId,
+    required String content,
+    String? attachPath,
+    String? attachName,
+  }) async {
+    if (attachPath != null) {
+      await _api.postMultipart(
+        '/api/forum_action.php',
+        {
+          'action': 'reply',
+          'post_id': '$postId',
+          'content': content,
+          'token': _api.token,
+        },
+        attachPath: attachPath,
+        attachName: attachName,
+      );
+      return;
+    }
     await _api._post(
       '/api/forum_action.php',
       {
@@ -515,6 +602,21 @@ class ForumApi {
 
   Future<void> deleteReply(int replyId) =>
       action('delete_reply', idName: 'reply_id', id: replyId);
+
+  // ---------------- 附件下载 ----------------
+  //
+  // 【接口规格照一代 ForumPage.kt:662 downloadAttach】
+  //   GET /api/forum_download.php?id=N&kind=post|reply
+  //   一代是丢系统浏览器打开。Flutter 端用 url_launcher 走外部
+  //   浏览器/下载器，行为一致 —— 系统下载器自己处理文件名和存储位置。
+
+  /// 帖子附件的下载 URL。
+  String postDownloadUrl(int postId) =>
+      '$kBackendBase/api/forum_download.php?id=$postId&kind=post';
+
+  /// 回帖附件的下载 URL。
+  String replyDownloadUrl(int replyId) =>
+      '$kBackendBase/api/forum_download.php?id=$replyId&kind=reply';
 
   // ---------------- 工具 ----------------
 

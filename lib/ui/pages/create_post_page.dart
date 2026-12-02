@@ -8,6 +8,15 @@
 // 【为什么必须选板块】
 //   后端按 board_id 归档，不给就无法发帖。一代也是先选板块再填内容。
 //   所以进入本页时若没有板块数据，会先拉一次 boards()。
+//
+// 【附件】
+//   file_selector.openFile() 全平台选文件（Android SAF / iOS 挑选器 /
+//   Web File API / 桌面原生对话框）。选中后复制进临时目录再上传 ——
+//   SAF 返回的是 content:// 缓存路径，file_selector 已落地为真实
+//   文件路径，直接可用； Web 平台拿不到路径，提示不支持。
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/backend_api.dart';
@@ -46,6 +55,48 @@ class _CreatePostPageState extends State<CreatePostPage> {
   bool _loadingBoards = true;
   bool _sending = false;
   String? _error;
+
+  /// 已选附件（临时目录里的真实文件路径 + 原始文件名）。
+  /// Web 平台 XFile.path 可能是 blob: URL —— dart:io File 无法读，
+  /// 那就不允许作为附件上传（按钮提示）。
+  String? _attachPath;
+  String? _attachName;
+
+  Future<void> _pickAttach() async {
+    try {
+      final f = await openFile();
+      if (f == null) return;
+      final p = f.path;
+      if (p.isEmpty || p.startsWith('blob:') || p.startsWith('http')) {
+        setState(() => _error = '当前平台无法以文件方式上传附件');
+        return;
+      }
+      final file = File(p);
+      if (!await file.exists()) {
+        setState(() => _error = '读取所选文件失败');
+        return;
+      }
+      if (await file.length() > 50 * 1048576) {
+        setState(() => _error = '附件超过 50MB 上限');
+        return;
+      }
+      setState(() {
+        _attachPath = p;
+        _attachName = f.name;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '选择文件失败: $e');
+    }
+  }
+
+  void _clearAttach() {
+    setState(() {
+      _attachPath = null;
+      _attachName = null;
+    });
+  }
 
   @override
   void initState() {
@@ -105,6 +156,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
         boardId: _boardId!,
         title: _title.text.trim(),
         content: _content.text.trim(),
+        attachPath: _attachPath,
+        attachName: _attachName,
       );
       if (!mounted) return;
       widget.onCreated?.call();
@@ -203,7 +256,50 @@ class _CreatePostPageState extends State<CreatePostPage> {
                     ],
                   ),
 
-                const SizedBox(height: 18),
+                                const SizedBox(height: 18),
+
+                // 附件（可选）
+                if (_attachPath == null)
+                  TextButton.icon(
+                    onPressed: _sending ? null : _pickAttach,
+                    icon: Icon(Icons.attach_file,
+                        size: 16, color: AColors.muted),
+                    label: Text('添加附件（≤50MB）',
+                        style: TextStyle(
+                            fontSize: 12.5, color: AColors.muted)),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AColors.surfaceAlt,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.attach_file,
+                            size: 14, color: AColors.muted),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _attachName ?? '附件',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 12, color: AColors.muted),
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: _sending ? null : _clearAttach,
+                          child: Icon(Icons.close,
+                              size: 16, color: AColors.faint),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                const SizedBox(height: 8),
 
                 // 标题
                 Padding(

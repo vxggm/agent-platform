@@ -267,6 +267,26 @@ def patch_manifests(root: pathlib.Path) -> None:
                 )
                 print(f"  {p.name}: +usesCleartextTraffic")
 
+        # ---- Agent 权限（仅 src/main；debug/profile 不需要） ----
+        if "src/main" in str(p):
+            # FOREGROUND_SERVICE + POST_NOTIFICATIONS：对话小窗的前台服务
+            # （一代 AgentFloatingService 语义）。SYSTEM_ALERT_WINDOW 是
+            # 悬浮窗权限——它要用户在设置里手动授（Settings.canDrawOverlays），
+            # 清单里声明只是第一步。
+            agent_perms = [
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.SYSTEM_ALERT_WINDOW",
+            ]
+            for perm in agent_perms:
+                if perm not in s and "</manifest>" in s:
+                    s = s.replace(
+                        "</manifest>",
+                        f'    <uses-permission android:name="{perm}"/>\n'
+                        "</manifest>",
+                    )
+                    print(f"  {p.name}: +{perm.split('.')[-1]}")
+
         p.write_text(s, encoding="utf-8")
 
 
@@ -315,6 +335,151 @@ def patch_icon(root: pathlib.Path) -> None:
             f.unlink()
             print(f"  删除 {f.name}（避免盖住位图图标）")
     print(f"  图标已铺到 {done} 个 mipmap 目录（{len(data)} B/份）")
+
+
+# ============================================================
+# 对话小窗（Kotlin 悬浮窗桥）
+# ============================================================
+# 【来源】工作区 android/native_floating/AgentFloatingService.kt
+#   逐机制照一代 AgentFloatingService 复刻（系统悬浮窗 + 原生触摸流 +
+#   前台服务 + 三态）。android/ 是 CI 现生成的，所以拷贝动作在这里做。
+#
+# 【清单】service 声明 + FOREGROUND_SERVICE（悬浮窗前台服务必需）。
+#   SYSTEM_ALERT_WINDOW 已在 patch_manifests 注入。
+#
+# 【MethodChannel openFloating】Kotlin 侧 MainActivity 要处理
+#   openFloating（校验 overlay 权限 → startForegroundService）；
+#   引擎缓存（FlutterEngineCache id=workspace2_main_engine）由
+#   FlutterActivity 委托 onProvideFlutterEngine 的自定义 Application 做，
+#   这里给 manifest 里 android:name 挂自定义 Application。
+FLOATING_KT_SRC = "android/native_floating/AgentFloatingService.kt"
+FLOATING_KT_PKG_DIR = "android/app/src/main/kotlin/com/agentpad/workspace2/floating"
+
+FLOATING_MANIFEST_SERVICE = (
+    '        <service\n'
+    '            android:name="com.agentpad.workspace2.floating.AgentFloatingService"\n'
+    '            android:exported="false"\n'
+    '            android:foregroundServiceType="specialUse">\n'
+    '            <intent-filter>\n'
+    '                <action android:name="agent.floating.OPEN"/>\n'
+    '            </intent-filter>\n'
+    '        </service>\n'
+    '        <!-- 屏幕控制无障碍服务（照一代 ScreenControlService） -->\n'
+    '        <service\n'
+    '            android:name="com.agentpad.workspace2.screencontrol.ScreenControlService"\n'
+    '            android:exported="false"\n'
+    '            android:label="Workspace2 屏幕控制"\n'
+    '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.accessibilityservice.AccessibilityService"/>\n'
+    '            </intent-filter>\n'
+    '            <meta-data\n'
+    '                android:name="android.accessibilityservice"\n'
+    '                android:resource="@xml/screen_control_config"/>\n'
+    '        </service>\n'
+)
+
+FLOATING_STRINGS = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<resources>\n'
+    '    <string name="screen_control_summary">允许 AI 读取屏幕元素并代你点击、滑动、输入</string>\n'
+    '    <string name="screen_control_desc">开启后 AI 可以观察屏幕内容并执行点击、滑动、输入等操作（支付与银行类应用已排除）。可随时在通知栏停止。</string>\n'
+    '</resources>\n'
+)
+
+
+def patch_floating(root: pathlib.Path) -> None:
+    """拷悬浮窗 Kotlin + MainActivity + 清单声明 service。"""
+    # 1) 拷 AgentFloatingService
+    src = root / FLOATING_KT_SRC
+    pkg = root / FLOATING_KT_PKG_DIR
+    if src.is_file():
+        pkg.mkdir(parents=True, exist_ok=True)
+        dst = pkg / "AgentFloatingService.kt"
+        dst.write_bytes(src.read_bytes())
+        print(f"  AgentFloatingService.kt → {dst}")
+    else:
+        print("  WARN: 找不到悬浮窗 Kotlin 源文件，跳过拷贝")
+
+    # 1.5) 覆盖 MainActivity（模板默认的没有 engine 缓存与 openFloating）
+    main_src = root / "android/native_floating/MainActivity.kt"
+    main_pkg = root / "android/app/src/main/kotlin/com/agentpad/workspace2"
+    if main_src.is_file() and main_pkg.exists():
+        # 包路径与 applicationId 对齐；模板默认包名由 scaffold 决定，
+        # 这里以 find 兜底定位（org 可能不是 workspace2 直下的路径）
+        candidates = list((root / "android/app/src/main/kotlin").rglob("MainActivity.kt"))
+        if candidates:
+            dst = candidates[0]
+            dst.write_bytes(main_src.read_bytes())
+            # 【包名对齐】模板 MainActivity 的 package 行必须与目录一致。
+            # 模板生成的是 org.agentpad... 形态的话要改 package 行。
+            rel = dst.parent
+            # 从目录推导包名（android/app/src/main/kotlin/<path...>）
+            kt_root = root / "android/app/src/main/kotlin"
+            pkg_name = ".".join(rel.relative_to(kt_root).parts)
+            text = main_src.read_text(encoding="utf-8")
+            import re as _re
+            text = _re.sub(
+                r'^package\s+[\w.]+',
+                f'package {pkg_name}',
+                text,
+                count=1,
+                flags=_re.M,
+            )
+            dst.write_text(text, encoding="utf-8")
+            print(f"  MainActivity.kt → {dst}（package={pkg_name}）")
+        else:
+            print("  WARN: 找不到模板 MainActivity.kt，跳过覆盖")
+    elif not main_src.is_file():
+        print("  WARN: 找不到自定义 MainActivity 源文件，跳过")
+
+    # 1.6) 拷 ScreenControlService（屏幕控制无障碍，照一代）
+    sc_src = root / "android/native_floating/ScreenControlService.kt"
+    sc_pkg = root / "android/app/src/main/kotlin/com/agentpad/workspace2/screencontrol"
+    if sc_src.is_file():
+        sc_pkg.mkdir(parents=True, exist_ok=True)
+        (sc_pkg / "ScreenControlService.kt").write_bytes(sc_src.read_bytes())
+        print("  ScreenControlService.kt → screencontrol/")
+
+    # 1.7) 无障碍服务配置 XML + strings
+    cfg_src = root / "android/native_floating/screen_control_config.xml"
+    res_xml = root / "android/app/src/main/res/xml"
+    res_vals = root / "android/app/src/main/res/values"
+    if cfg_src.is_file():
+        res_xml.mkdir(parents=True, exist_ok=True)
+        (res_xml / "screen_control_config.xml").write_bytes(cfg_src.read_bytes())
+        print("  res/xml/screen_control_config.xml 就位")
+    res_vals.mkdir(parents=True, exist_ok=True)
+    strings = res_vals / "strings.xml"
+    if not strings.exists():
+        strings.write_text(FLOATING_STRINGS, encoding="utf-8")
+        print("  res/values/strings.xml 就位（含 screen_control 描述）")
+    else:
+        s = strings.read_text(encoding="utf-8")
+        if "screen_control_desc" not in s:
+            s = s.replace(
+                "</resources>",
+                '    <string name="screen_control_summary">允许 AI 读取屏幕元素并代你点击、滑动、输入</string>\n'
+                '    <string name="screen_control_desc">开启后 AI 可以观察屏幕内容并执行点击、滑动、输入等操作（支付与银行类应用已排除）。可随时在通知栏停止。</string>\n'
+                "</resources>",
+            )
+            strings.write_text(s, encoding="utf-8")
+            print("  strings.xml +screen_control 描述")
+
+    # 2) 清单声明 service（仅 src/main）
+    manifest = root / "android/app/src/main/AndroidManifest.xml"
+    if not manifest.is_file():
+        print("  WARN: 主清单不存在，跳过 service 声明")
+        return
+    s = manifest.read_text(encoding="utf-8")
+    if "AgentFloatingService" in s:
+        print("  (悬浮窗 service 已声明，跳过)")
+    elif "</application>" in s:
+        s = s.replace("</application>", FLOATING_MANIFEST_SERVICE + "    </application>")
+        manifest.write_text(s, encoding="utf-8")
+        print("  AndroidManifest: +AgentFloatingService")
+    else:
+        print("  WARN: 清单里没有 </application>，service 没声明")
 
 
 # 把 android 工程的 AGP 版本升到 9.3.2。
@@ -415,6 +580,7 @@ def main() -> int:
     print(f"gradle 文件: {gradle} (kts={is_kts})")
     patch_manifests(root)
     patch_icon(root)
+    patch_floating(root)
     rc = patch_gradle(gradle, is_kts)
 
     final = gradle.read_text(encoding="utf-8")

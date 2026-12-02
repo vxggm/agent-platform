@@ -16,6 +16,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../agent/agent_loop.dart';
+import '../../agent/tool_protocol.dart';
+import '../../agent/tool_registry.dart';
 import '../../ai/ai_client.dart';
 import '../../ai/message_accumulator.dart';
 import '../../ai/title_generator.dart';
@@ -92,6 +95,145 @@ class ChatController extends ChangeNotifier {
   final List<ChatMessage> _messages = [];
   List<ChatMessage> get messages => List.unmodifiable(_messages);
 
+  // ============================================================
+  // 显示窗口分页（照一代 ChatStore.windowStartForNewestPages，
+  // Operit ChatDisplayWindowPaging 同款：按「用户消息」切页）
+  // ============================================================
+  //
+  // 【为什么不能把整段会话直接丢给 ListView】
+  //   长对话（几百上千条，含大段思考/代码块）直接全量渲染，
+  //   Markdown 解析 + 布局的成本随条数线性涨，列表一进会话就卡。
+  //   分页后只有窗口内的条目参与渲染，UI 成本恒定。
+  //
+  // 【切页单位是用户消息】
+  //   每 DISPLAY_PAGE_TRIGGER_COUNT 条用户消息结束一页 ——
+  //   页边界永远落在一次完整提问上，往上翻不会把一问一答劈开；
+  //   AI 一轮里插多少工具步骤都不影响页边界。
+  static const int _pageTriggerCount = 5;
+  static const int _maxDisplayPages = 2;
+
+  /// 当前显示窗口起点。-1 = 未初始化（首次刷新自动锚到最新 2 页）。
+  int _windowStart = -1;
+
+  /// 用户是否主动翻过历史。翻过后不再自动重锚窗口，
+  /// 避免流式新增时刚补的旧页又被裁掉。
+  bool _userPagedBack = false;
+
+  /// 上次窗口计算时的消息总数：数量没变就跳过重算。
+  int _lastWindowCalcSize = -1;
+
+  /// 从最新往回数「pageCount 页」的起始下标（含）。
+  static int _windowStartForNewestPages(List<ChatMessage> list, int pageCount) {
+    if (list.isEmpty) return 0;
+    final pages = pageCount < 1 ? 1 : pageCount;
+    var cursor = list.length - 1;
+    var done = 0;
+    while (cursor >= 0 && done < pages) {
+      var triggerInPage = 0;
+      var pageClosed = false;
+      while (cursor >= 0 && !pageClosed) {
+        if (list[cursor].isUser) {
+          triggerInPage++;
+          if (triggerInPage >= _pageTriggerCount) {
+            pageClosed = true;
+            cursor--; // 本页起点是 cursor
+          }
+        }
+        if (!pageClosed) cursor--;
+      }
+      if (!pageClosed) cursor = -1; // 走到头了
+      done++;
+    }
+    final s = cursor + 1;
+    return s < 0 ? 0 : (s > list.length ? list.length : s);
+  }
+
+  /// 在 [beforeIndex] 之前再切一页，返回新窗口起点。
+  static int _olderWindowStart(List<ChatMessage> list, int beforeIndex) {
+    if (beforeIndex <= 0) return 0;
+    final end = beforeIndex > list.length ? list.length : beforeIndex;
+    return _windowStartForNewestPages(list.sublist(0, end), 1);
+  }
+
+  /// 维护窗口起点。每次 _messages 变化后由 [_recalcWindow] 调用。
+  void _recalcWindow() {
+    if (_windowStart < 0) {
+      _windowStart = _windowStartForNewestPages(_messages, _maxDisplayPages);
+      _lastWindowCalcSize = _messages.length;
+    } else if (!_userPagedBack) {
+      if (_messages.length != _lastWindowCalcSize) {
+        _lastWindowCalcSize = _messages.length;
+        final newest = _windowStartForNewestPages(_messages, _maxDisplayPages);
+        if (newest > _windowStart) _windowStart = newest;
+      }
+    }
+    if (_windowStart < 0) _windowStart = 0;
+    if (_windowStart > _messages.length) _windowStart = _messages.length;
+  }
+
+  /// 当前窗口内应渲染的消息（分页后的子集）。
+  List<ChatMessage> get visibleMessages {
+    _recalcWindow();
+    return _windowStart == 0
+        ? List.unmodifiable(_messages)
+        : List.unmodifiable(_messages.sublist(_windowStart));
+  }
+
+  /// 窗口之前是否还有更早的消息（顶部「加载更早」按钮的开关）。
+  bool get hasOlderMessages {
+    _recalcWindow();
+    return _windowStart > 0;
+  }
+
+  /// 向上补一页历史。
+  ///
+  /// 【逐条照抄一代 ChatActivity.loadOlderPage():3082】
+  ///   · loadingOlder 防重入：上一页还没算完不接新请求
+  ///   · userPagedBack = true：翻过历史后窗口不再被流式自动重锚裁掉
+  ///   · 记录补页前的窗口长度 previousCount，补完后算 added
+  ///     —— UI 拿它把列表滚到「新补的第一条」，视线不跳
+  ///   · 起点 coerceIn(0, all.size)：恢复/删除消息后旧起点可能越界
+  bool _loadingOlder = false;
+
+  /// 最近一次补页新增的条数（UI 用它做滚动锚定）。
+  int olderPageAdded = 0;
+
+  /// 补页锚定信号：每次自增代表一次新的滚动请求（同一下标也能重复触发）。
+  int olderScrollSignal = 0;
+
+  bool get isLoadingOlder => _loadingOlder;
+
+  void loadOlderMessages() {
+    if (_loadingOlder) return;
+    _recalcWindow();
+    if (_windowStart <= 0) {
+      // 没有更早的了：照原版把 hasOlder 置 false（getter 会算出 false）
+      return;
+    }
+    _loadingOlder = true;
+    _userPagedBack = true;
+    final previousStart = _windowStart;
+    final previousCount = _messages.length - previousStart;
+    final nextStart = _olderWindowStart(_messages, previousStart);
+    _windowStart = nextStart.clamp(0, _messages.length);
+    _loadingOlder = false;
+    // 新补进来的条数 = 新窗口长度 - 旧窗口长度
+    olderPageAdded = (_messages.length - _windowStart) - previousCount;
+    if (olderPageAdded < 0) olderPageAdded = 0;
+    olderScrollSignal++;
+    notifyListeners();
+  }
+
+  /// 重锚到最新（照原版 onReturnToLatest / floatingSend / 清记录）：
+  ///   userPagedBack = false + windowStartIndex = -1 → 下次刷新自动落最新 2 页。
+  void reanchorWindow() {
+    _userPagedBack = false;
+    _windowStart = -1;
+    _lastWindowCalcSize = -1;
+    _recalcWindow();
+    notifyListeners();
+  }
+
   ChatPhase _phase = ChatPhase.idle;
   ChatPhase get phase => _phase;
   bool get isBusy => _phase == ChatPhase.streaming;
@@ -104,6 +246,28 @@ class ChatController extends ChangeNotifier {
   TokenUsage? get lastUsage => _lastUsage;
 
   StreamSubscription<StreamChunk>? _sub;
+
+  // ============================================================
+  // Agent 层（工具循环）
+  // ============================================================
+  //
+  // 【一代语义】send → startTurn → request（agentic loop）：
+  //   非流式带工具请求 → tool_calls → 执行 → 回灌 → 循环 → 正文。
+  //   一个 turn 内所有轮次的 parts 按到达顺序追加进**同一条** assistant
+  //   消息 —— 二代等价实现：AgentLoop 事件映射成 ToolPart/TextPart
+  //   追加进占位消息的 UIMessage.parts。
+  //
+  // 【什么时候走 Agent 循环 vs 纯流式】
+  //   · 有工具可用（specs 非空，即装了 rootfs 的 Android / 桌面）→ Agent 循环
+  //   · 无工具（未装环境 / Web）→ 原流式直调（行为与之前完全一致）
+  ToolRegistry? _agentRegistry;
+  AgentLoop? _agentLoop;
+
+  /// 注入工具注册表（main.dart 在部署 native 后调用）。
+  /// null = 本会话没有 Agent 能力，纯流式。
+  void attachAgentRegistry(ToolRegistry registry) {
+    _agentRegistry = registry;
+  }
 
   /// 当前流式消息的累加器（用于中断时保留已收到的内容）。
   StreamMessageAccumulator? _acc;
@@ -279,6 +443,22 @@ class ChatController extends ChangeNotifier {
         messageCount: msgs.length,
         preview: last.length <= 40 ? last : '${last.substring(0, 40)}…',
       ));
+      // 3) 分支库（v2：真正持久化，重启/切会话不丢）
+      await SessionStore.saveBranches(
+        sessionId,
+        {
+          for (final e in _branchStore.entries)
+            e.key: e.value
+                .map((m) => StoredMessage(
+                      id: m.id,
+                      message: m.message,
+                      errorText: m.errorText,
+                    ))
+                .toList(),
+        },
+        _replyToUserKey,
+        _activeBranch,
+      );
     } catch (_) {
       // 持久化失败绝不影响对话本身（存储满 / 权限异常等）
     } finally {
@@ -319,6 +499,12 @@ class ChatController extends ChangeNotifier {
     final trimmed = text.trim();
     // 只有图片没有文字也算合法消息
     if ((trimmed.isEmpty && dataUrls.isEmpty) || isBusy) return;
+
+    // 照原版 floatingSend / send()：发新消息前重置分页窗口
+    //   userPagedBack = false + windowStartIndex = -1，
+    //   否则用户在翻历史时发消息，新消息会被裁出窗口。
+    _userPagedBack = false;
+    _windowStart = -1;
 
     // 1. 落用户消息
     // 首条用户消息 → 先给一个**临时占位标题**（截断第一句）。
@@ -374,6 +560,13 @@ class ChatController extends ChangeNotifier {
   /// 【前提】
   ///   调用方保证：用户消息已在 _messages 里，且 !isBusy。
   Future<void> _startAssistantTurn() async {
+    // 【Agent 分支】有工具时走 agentic loop（一代 startTurn 语义）
+    final registry = _agentRegistry;
+    if (registry != null && registry.specs().isNotEmpty && !kIsWeb) {
+      await _startAgentTurn(registry);
+      return;
+    }
+
     // 建占位的助手消息
     final assistantId = 'a-${DateTime.now().microsecondsSinceEpoch}';
     final placeholder = ChatMessage(
@@ -485,7 +678,164 @@ class ChatController extends ChangeNotifier {
   }
 
 
-  /// 中断当前生成（保留已收到的内容）。
+  /// Agent 工具轮循环（一代 request() 的 agentic loop 等价物）。
+  ///
+  /// 【事件 → 消息流映射】
+  ///   · AgentRetryingEvent → 占位消息 errorText 显示「重试 n/5…」
+  ///     （照一代顶栏副标题的重试提示；成功后由下一轮内容覆盖）
+  ///   · AgentToolStartEvent → 追加 ToolPart（running 形态）
+  ///   · AgentToolEndEvent  → 回填该 ToolPart 的输出
+  ///   · AgentDoneEvent     → 最终文本作为 TextPart 追加
+  ///   所有轮次追加进**同一条** assistant 消息（一代 allParts 语义）。
+  ///
+  /// 【历史如何喂给模型】
+  ///   AgentLoop 内部维护自己的 messages（OpenAI 侧协议无关结构），
+  ///   首轮把会话历史转成 [{role, content}] 灌进去；工具轮由 loop 自己追加。
+  Future<void> _startAgentTurn(ToolRegistry registry) async {
+    final assistantId = 'a-${DateTime.now().microsecondsSinceEpoch}';
+    final placeholder = ChatMessage(
+      id: assistantId,
+      isUser: false,
+      streaming: true,
+      message: UIMessage(role: MessageRole.assistant, parts: const []),
+    );
+    _messages.add(placeholder);
+    _streamingMessage = placeholder;
+    _acc = StreamMessageAccumulator(model: config.model);
+    _phase = ChatPhase.streaming;
+    _lastError = null;
+    notifyListeners();
+
+    final gen = ++_streamGen;
+    final completer = Completer<void>();
+    _completer = completer;
+
+    // 会话历史 → 协议无关消息数组（TextPart 拼正文，图片走注释占位——
+    // 工具循环以文本为主，多模态历史在纯流式路径已支持）
+    final history = <Map<String, dynamic>>[
+      for (final m in _messages)
+        if (m.id != assistantId)
+          {
+            'role': m.isUser ? 'user' : 'assistant',
+            'content': m.text,
+          },
+    ];
+
+    final loop = AgentLoop(
+      registry: registry,
+      wire: _wireOf(config.kind),
+      requestFn: (msgs, wireTools) async {
+        final resp = await _client.completeWithTools(msgs, wireTools, config);
+        // 用量统计：非流式响应的 usage 在 completeWithTools 未回传，
+        // 估算兜底照 _subtitleWithUsage 的字符法（顶栏已有 ≈ 显示）。
+        return resp;
+      },
+    );
+    // 首轮历史灌入（loop.run 只追加 user 消息，历史先手动铺）
+    for (final m in history) {
+      loop.messages.add(m);
+    }
+    _agentLoop = loop;
+
+    try {
+      // 用户刚发的那条已经在 history 尾部，loop.run 不再重复加 user
+      final lastUser = _messages.lastWhere((m) => m.isUser, orElse: () => placeholder);
+      final userText = lastUser.text;
+
+      await loop.run(userText.isEmpty ? '（见上方附件）' : userText, onEvent: (ev) {
+        if (gen != _streamGen) return; // 迟到的旧轮事件丢弃
+        switch (ev) {
+          case AgentRetryingEvent(:final attempt, :final max):
+            placeholder.errorText = '重试 $attempt/$max…';
+            notifyListeners();
+          case AgentToolStartEvent(:final call):
+            placeholder.message.parts.add(ToolPart(
+              toolCallId: call.id,
+              toolName: call.name,
+              input: call.argumentsJson,
+            ));
+            placeholder.errorText = null; // 重试成功，清掉提示
+            _notifyThrottled();
+          case AgentToolEndEvent(:final result):
+            // 回填输出：找同 id 的 ToolPart
+            final idx = placeholder.message.parts
+                .indexWhere((p) => p is ToolPart && p.toolCallId == result.id);
+            if (idx >= 0) {
+              final tp = placeholder.message.parts[idx] as ToolPart;
+              placeholder.message.parts[idx] = ToolPart(
+                toolCallId: tp.toolCallId,
+                toolName: tp.toolName,
+                input: tp.input,
+                output: [TextPart(result.content)],
+              );
+            }
+            _notifyThrottled();
+            _schedulePersist();
+          case AgentDoneEvent(:final finalText):
+            if (finalText.trim().isNotEmpty) {
+              placeholder.message.parts.add(TextPart(finalText));
+            }
+            placeholder.streaming = false;
+            if (_phase != ChatPhase.error) _phase = ChatPhase.idle;
+            notifyListeners();
+            flush();
+            if (!completer.isCompleted) completer.complete();
+          case AgentChunkEvent():
+            break; // Agent 循环无流式 chunk（非流式请求）
+        }
+      });
+
+      if (gen == _streamGen) {
+        placeholder.streaming = false;
+        if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
+        notifyListeners();
+        flush();
+        unawaited(_maybeAutoTitle());
+      }
+    } catch (e) {
+      if (gen == _streamGen && e.toString() != 'aborted') {
+        _lastError = _friendlyError(e);
+        placeholder.errorText = _lastError;
+        placeholder.streaming = false;
+        _phase = ChatPhase.error;
+        notifyListeners();
+      } else if (gen == _streamGen) {
+        // 主动中止：保留已收到的部分（照一代 snapshotInterruptStats 语义）
+        placeholder.streaming = false;
+        _phase = ChatPhase.idle;
+        notifyListeners();
+      }
+    } finally {
+      if (gen == _streamGen) {
+        _sub = null;
+        _acc = null;
+        _streamingMessage = null;
+        _agentLoop = null;
+        _completer = null;
+        if (_phase == ChatPhase.streaming) _phase = ChatPhase.idle;
+        notifyListeners();
+        flush();
+      }
+    }
+  }
+
+  /// ProviderKind → 工具协议线型。
+  static dynamic _wireOf(ProviderKind kind) {
+    switch (kind) {
+      case ProviderKind.claude:
+        return ToolWire.claude;
+      case ProviderKind.gemini:
+        return ToolWire.gemini;
+      default:
+        return ToolWire.openai; // openaiChat / grok 同 OpenAI 协议
+    }
+  }
+
+  /// 中止 Agent 循环（stop() 里调用）。
+  void _abortAgentLoop() {
+    _agentLoop?.abort();
+  }
+
   ///
   /// 【为什么必须把 completer 也完成掉，否则「中断」是假的】
   ///   send() 的流程是：
@@ -502,6 +852,9 @@ class ChatController extends ChangeNotifier {
   ///   修法：把 completer 提到字段层，stop() 里显式 complete 它。
   Future<void> stop() async {
     if (!isBusy) return;
+    // ⓪ Agent 循环中止：正在跑的工具轮在当前步结束后立即退出，
+    //   迟到事件被 gen 检查挡掉（照一代 abortActiveRequests）。
+    _abortAgentLoop();
 
     // ① 先让本轮作废：之后所有迟到的 chunk / onDone / onError 都会被
     //    gen != _streamGen 挡掉，不会再往界面上写内容。
@@ -540,11 +893,12 @@ class ChatController extends ChangeNotifier {
   // 消息操作：重新生成 / 分支 / 编辑 / 删除
   // ============================================================
   //
-  // 【分支存储的取舍（要诚实）】
-  //   一代把分支存进消息树（数据库级持久化）。二代消息是线性数组 +
-  //   JSON 文件，改成树要动存储结构，风险大。这里先用内存 Map 保存：
-  //   本会话内可来回切分支；切换会话 / 重启 App 后分支丢失。
-  //   这是**已知的简化**，不伪装成已持久化。
+  // 【分支存储（v2：已持久化）】
+  //   一代把分支存进消息树（数据库级）。二代消息是线性数组 + JSON，
+  //   改成树要动存储结构，风险大。现在的方案：分支库单独落盘到
+  //   sessions/<id>.branches.json（SessionStore.saveBranches /
+  //   loadBranches），flush 时写、restore 时读 —— 切换会话 / 重启 App
+  //   分支不再丢失。独立文件是为了不让主会话文件被分支体量拖大。
 
   /// 重新生成：把「用户消息 + 助手回复」这一整对都摘下来，
   /// 旧回复存为分支，然后以**原用户消息**重新请求一条新回复。
@@ -611,6 +965,9 @@ class ChatController extends ChangeNotifier {
   /// 分支仓库：用户消息 id → 该位置的历史回复版本。
   final Map<String, List<ChatMessage>> _branchStore = {};
 
+  /// 用户消息 id → 当前显示的分支下标（持久化用，恢复后 UI 状态一致）。
+  final Map<String, int> _activeBranch = {};
+
   /// 查某条助手消息的分支数。
   ///
   /// 【兼容两种 key】
@@ -639,6 +996,7 @@ class ChatController extends ChangeNotifier {
     _messages[i] = target;
     // id 可能变了，更新映射
     _replyToUserKey[target.id] = key;
+    _activeBranch[key] = index;
     notifyListeners();
     flush();
   }
@@ -648,6 +1006,12 @@ class ChatController extends ChangeNotifier {
     final i = _messages.indexWhere((m) => m.id == messageId);
     if (i < 0) return;
     final isUser = _messages[i].isUser;
+    if (isUser) {
+      // 连带清掉以这条用户消息为 key 的分支库（留着也没人能切到它）
+      _branchStore.remove(messageId);
+      _activeBranch.remove(messageId);
+      _replyToUserKey.removeWhere((_, v) => v == messageId);
+    }
     _messages.removeAt(i);
     if (withPair && isUser && i < _messages.length && !_messages[i].isUser) {
       _messages.removeAt(i);
@@ -744,6 +1108,13 @@ class ChatController extends ChangeNotifier {
   /// 清空会话。
   void clear() {
     _messages.clear();
+    _branchStore.clear();
+    _replyToUserKey.clear();
+    _activeBranch.clear();
+    // 照原版清记录：窗口重新锚定，否则旧分页起点指向已不存在的下标
+    _windowStart = -1;
+    _userPagedBack = false;
+    _lastWindowCalcSize = -1;
     _phase = ChatPhase.idle;
     _lastError = null;
     _lastUsage = null;
@@ -760,6 +1131,31 @@ class ChatController extends ChangeNotifier {
   ///   （_RootHostState）自己 await，好控制启动时序。
   Future<void> restore() async {
     final stored = await SessionStore.loadMessages(sessionId);
+    // 分支库也一起恢复（v2 持久化：重启后分支还在）
+    final b = await SessionStore.loadBranches(sessionId);
+    _branchStore
+      ..clear()
+      ..addAll({
+        for (final e in b.branches.entries)
+          e.key: e.value
+              .map((s) => ChatMessage(
+                    id: s.id,
+                    isUser: s.message.role == MessageRole.user,
+                    message: s.message,
+                    errorText: s.errorText,
+                  ))
+              .toList(),
+      });
+      _replyToUserKey
+      ..clear()
+      ..addAll(b.replyMap);
+    _activeBranch
+      ..clear()
+      ..addAll(b.active);
+    // 恢复后窗口重新锚定（原版 loadSession 后同样重置 windowStartIndex）
+    _windowStart = -1;
+    _userPagedBack = false;
+    _lastWindowCalcSize = -1;
     if (stored.isEmpty) return;
     _messages
       ..clear()

@@ -44,7 +44,9 @@ enum AppRoute {
   auth('登录'),
   createPost('发帖'),
   postDetail('帖子详情'),
-  profileManage('方案管理');
+  profileManage('方案管理'),
+  wallet('钱包与卡密'),
+  about('关于');
 
   const AppRoute(this.label);
   final String label;
@@ -285,7 +287,10 @@ class AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
-    final sc = sizeClassOf(width);
+    // 【桌面预览覆盖】手机上强制 expanded 布局（调试用，见 responsive_shell）
+    final sc = kForceDesktopPreview
+        ? SizeClass.expanded
+        : sizeClassOf(width);
 
     final rawPage = widget.builder(context, _current, _openSidebar);
 
@@ -350,6 +355,23 @@ class AppShellState extends State<AppShell> {
   }
 
   Widget _sidebar(bool persistent) {
+    // 【跳转后自动关抽屉 —— 仅手机抽屉档生效】
+    //   桌面/宽屏(persistent=true)侧栏是常驻布局的一部分，
+    //   点会话/跳页面后绝不能收 —— 主人明确要求。
+    //   只有 compact 档的 Drawer 才在动作落地后自动 closeDrawer()
+    //   （走 Scaffold 抽屉动画，不是瞬间消失）。
+    final isDrawer = !persistent;
+    VoidCallback? withAutoClose(VoidCallback? action) {
+      if (!isDrawer || action == null) return action;
+      return () {
+        action();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _scaffoldKey.currentState?.closeDrawer();
+        });
+      };
+    }
+
     return SessionSidebar(
       sessions: widget.sessions,
       currentId: widget.currentSessionId,
@@ -362,20 +384,27 @@ class AppShellState extends State<AppShell> {
         widget.onOpenSession?.call(s);
         // 同理：当前已经在 chat 页时 push 无效，直接 resetTo 保证一定能看到对话
         resetTo(AppRoute.chat);
+        // 手机抽屉：切完会话自动收（桌面常驻栏不受影响）
+        if (isDrawer) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _scaffoldKey.currentState?.closeDrawer();
+          });
+        }
       },
-      onClose: persistent ? null : () => Navigator.of(context).maybePop(),
-      onNewChat: () {
+      onClose: persistent ? null : () => _scaffoldKey.currentState?.closeDrawer(),
+      onNewChat: withAutoClose(() {
         widget.onNewChat?.call();
         // 【为什么用 resetTo 而不是 push】
         // push 会先把 chat 压到栈顶，但栈里可能已经有 chat（默认页就是 chat），
         // _push 里 `if (_current == r) return;` 会直接返回，看起来「没反应」。
         resetTo(AppRoute.chat);
-      },
-      onOpenProfile: () => _push(AppRoute.profile),
-      onOpenFiles: () => _push(AppRoute.files),
-      onOpenForum: () => _push(AppRoute.forum),
-      onOpenMarket: () => _push(AppRoute.market),
-      onOpenSettings: () => _push(AppRoute.settings),
+      }),
+      onOpenProfile: withAutoClose(() => _push(AppRoute.profile)),
+      onOpenFiles: withAutoClose(() => _push(AppRoute.files)),
+      onOpenForum: withAutoClose(() => _push(AppRoute.forum)),
+      onOpenMarket: withAutoClose(() => _push(AppRoute.market)),
+      onOpenSettings: withAutoClose(() => _push(AppRoute.settings)),
     );
   }
 }

@@ -146,19 +146,10 @@ class SettingsPage extends StatelessWidget {
                       onChanged: (v) => store.setFollowSystem(v),
                     ),
                   ),
-                  _divider(),
-                  QSettingRow(
-                    title: '旧款界面',
-                    subtitle: '对话页使用经典布局',
-                    icon: Icons.history_outlined,
-                    trailing: Switch.adaptive(
-                      value: store.legacyUi,
-                      activeColor: AColors.accent,
-                      onChanged: store.setLegacyUi,
-                    ),
-                  ),
                 ],
               ),
+            ),
+          ),
             ),
           ),
 

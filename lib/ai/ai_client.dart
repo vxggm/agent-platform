@@ -21,6 +21,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../agent/tool_protocol.dart';
+import '../agent/tool_types.dart';
 import 'models.dart';
 import 'providers/claude_decoder.dart';
 import 'providers/google_decoder.dart';
@@ -444,6 +446,174 @@ class AiClient {
       default:
         return 8192;
     }
+  }
+
+  // ============================================================
+  // 非流式：带工具的单次请求（AgentLoop 的 requestFn）
+  // ============================================================
+  //
+  // 【为什么不用流式接口跑 Agent 循环】
+  //   工具轮的中间响应不需要逐字渲染（模型回 tool_calls 时根本没有
+  //   正文增量），非流式一次拿全响应解析简单且稳。UI 侧的「思考/
+  //   工具步骤」卡片由 AgentLoop 的 AgentToolStart/EndEvent 驱动。
+  //
+  // 【三协议工具格式】见 agent/tool_protocol.dart 的规格转换与解析。
+  //   本方法收协议无关的 messages + wireTools（已是目标协议格式），
+  //   返回 {content, toolCalls:[ToolCall]} 统一结构。
+
+  /// 单次非流式请求（带工具）。
+  Future<Map<String, dynamic>> completeWithTools(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> wireTools,
+    ProviderConfig config,
+  ) async {
+    switch (config.kind) {
+      case ProviderKind.openaiChat:
+      case ProviderKind.grok:
+        return _completeOpenAi(messages, wireTools, config);
+      case ProviderKind.claude:
+        return _completeClaude(messages, wireTools, config);
+      case ProviderKind.gemini:
+        return _completeGemini(messages, wireTools, config);
+    }
+  }
+
+  Future<Map<String, dynamic>> _completeOpenAi(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> wireTools,
+    ProviderConfig config,
+  ) async {
+    final url = Uri.parse('${config.trimmedBase}/chat/completions');
+    final body = <String, dynamic>{
+      'model': config.model,
+      'messages': [
+        if (config.systemPrompt != null && config.systemPrompt!.isNotEmpty)
+          {'role': 'system', 'content': config.systemPrompt},
+        ...messages,
+      ],
+      if (wireTools.isNotEmpty) 'tools': wireTools,
+      if (config.maxTokens != null) 'max_tokens': config.maxTokens,
+      if (config.temperature != null) 'temperature': config.temperature,
+      if (config.reasoningEffort != null)
+        'reasoning_effort': config.reasoningEffort,
+    };
+    final r = await _post(url, body, {
+      'Authorization': 'Bearer ${config.apiKey}',
+      'Content-Type': 'application/json',
+      ...config.extraHeaders,
+    });
+    final decoded = jsonDecode(await r.stream.bytesToString());
+    final msg = (decoded is Map && decoded['choices'] is List)
+        ? decoded['choices'][0]['message'] as Map<String, dynamic>? ?? {}
+        : <String, dynamic>{};
+    return {
+      'content': msg['content'] as String?,
+      'tool_calls': toolCallsFromOpenAi(msg),
+    };
+  }
+
+  Future<Map<String, dynamic>> _completeClaude(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> wireTools,
+    ProviderConfig config,
+  ) async {
+    final url = Uri.parse('${config.trimmedBase}/messages');
+    // Claude: system 抽出，tool 消息（user 侧 tool_result）原样透传
+    final sys = [
+      if (config.systemPrompt != null && config.systemPrompt!.isNotEmpty)
+        config.systemPrompt!,
+      ...messages
+          .where((m) => m['role'] == 'system')
+          .map((m) => '${m['content']}'),
+    ].join('\n');
+
+    final body = <String, dynamic>{
+      'model': config.model,
+      'max_tokens': config.maxTokens ?? 4096,
+      'messages': [
+        for (final m in messages)
+          if (m['role'] != 'system') m,
+      ],
+      if (wireTools.isNotEmpty) 'tools': wireTools,
+      if (sys.isNotEmpty) 'system': sys,
+      if (config.temperature != null) 'temperature': config.temperature,
+    };
+    final r = await _post(url, body, {
+      'x-api-key': config.apiKey,
+      'anthropic-version': '2023-06-01',
+      'Content-Type': 'application/json',
+      ...config.extraHeaders,
+    });
+    final decoded = jsonDecode(await r.stream.bytesToString());
+    if (decoded is! Map) {
+      return {'content': null, 'tool_calls': const <ToolCall>[]};
+    }
+    final textBlocks = (decoded['content'] as List? ?? const [])
+        .whereType<Map>()
+        .where((b) => b['type'] == 'text')
+        .map((b) => '${b['text']}')
+        .join();
+    return {
+      'content': textBlocks.isEmpty ? null : textBlocks,
+      'tool_calls': toolCallsFromClaude(Map<String, dynamic>.from(decoded)),
+    };
+  }
+
+  Future<Map<String, dynamic>> _completeGemini(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> wireTools,
+    ProviderConfig config,
+  ) async {
+    final url = Uri.parse('${config.trimmedBase}/models/${config.model}:generateContent');
+    // Gemini: contents + tools.functionDeclarations + functionResponse parts
+    final contents = <Map<String, dynamic>>[];
+    var systemText = '';
+    for (final m in messages) {
+      if (m['role'] == 'system') {
+        systemText += '${m['content']}\n';
+        continue;
+      }
+      // 已是 Gemini 形态的消息（role: user/model, parts:[...]）直接透传
+      contents.add(m);
+    }
+
+    final body = <String, dynamic>{
+      'contents': contents,
+      if (wireTools.isNotEmpty) 'tools': wireTools,
+      if (systemText.trim().isNotEmpty)
+        'systemInstruction': {
+          'parts': [
+            {'text': systemText.trim()}
+          ]
+        },
+      'generationConfig': {
+        if (config.maxTokens != null) 'maxOutputTokens': config.maxTokens,
+        if (config.temperature != null) 'temperature': config.temperature,
+      },
+    };
+    final r = await _post(url, body, {
+      'x-goog-api-key': config.apiKey,
+      'Content-Type': 'application/json',
+      ...config.extraHeaders,
+    });
+    final decoded = jsonDecode(await r.stream.bytesToString());
+    if (decoded is! Map) {
+      return {'content': null, 'tool_calls': const <ToolCall>[]};
+    }
+    final candidates = decoded['candidates'];
+    final parts = (candidates is List && candidates.isNotEmpty)
+        ? candidates[0]['content']['parts'] as List? ?? const []
+        : const [];
+    final text = parts
+        .whereType<Map>()
+        .where((p) => p.containsKey('text'))
+        .map((p) => '${p['text']}')
+        .join();
+    return {
+      'content': text.isEmpty ? null : text,
+      'tool_calls': toolCallsFromGemini(
+          {'parts': parts}),
+    };
   }
 
   // ============================================================

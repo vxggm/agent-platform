@@ -8,15 +8,16 @@ on:
     branches: [main]
     paths:
       - 'lib/**'
+      - 'native/**'
       - 'pubspec.yaml'
       - 'tools/**'
       - '.github/workflows/flutter-build.yml'
   workflow_dispatch:
     inputs:
       platforms:
-        description: '要构建的平台（空格分隔）：android linux macos windows web ios'
+        description: '要构建的平台（空格分隔）：android linux windows macos web'
         required: false
-        default: 'android linux web'
+        default: 'android linux windows web macos'
 
 permissions:
   contents: read
@@ -67,14 +68,176 @@ jobs:
           retention-days: 7
 
   # ============================================================
+  # Native（proot × 3 架构 + 共享终端 so）
+  # ============================================================
+  #
+  # 【proot 来源】proot-me/proot v5.5.0 源码（vendor 内 tarball）
+  # 【交叉编译配方】（本地 arm64 Ubuntu 真机踩出来的，2026-12-02）
+  #   · 编译器用 Ubuntu 仓库的 gcc-aarch64/arm/x86_64-linux-gnu
+  #     （NDK r27c 的 clang 是 x86_64 二进制，arm64 宿主跑不了）
+  #   · talloc 2.4.2 的 waf configure 在交叉环境下卡死 → 手写
+  #     replace.h（版本宏 + MIN/MAX + limits.h）绕过 waf，单文件编
+  #   · LDFLAGS -static：Android bionic 不兼容 glibc 动态链，
+  #     全静态 proot 可直接 exec
+  #   · 共享终端 shx_pty so（pty 多路复用，用户交互 + AI 镜像共用
+  #     同一条 pty，照一代「绝不开两条」铁律）用 NDK 编 bionic 动态库
+  proot_native:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchains
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            gcc-x86-64-linux-gnu gcc-multilib-x86-64-linux-gnu \
+            zip
+
+      - name: Build talloc (static, 3 arch)
+        run: |
+          curl -sL -o /tmp/talloc.tar.gz \
+            https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz
+          tar xzf /tmp/talloc.tar.gz -C /tmp
+          cd /tmp/talloc-2.4.2
+
+          # 手写 replace.h：绕过 waf（waf 交叉环境卡死，本地实测）
+          cat > replace.h <<'EOF'
+          #ifndef _TALLOC_REPLACE_H
+          #define _TALLOC_REPLACE_H
+          #define _GNU_SOURCE 1
+          #define TALLOC_BUILD_VERSION_MAJOR 2
+          #define TALLOC_BUILD_VERSION_MINOR 4
+          #define TALLOC_BUILD_VERSION_RELEASE 2
+          #include <stdint.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <stdio.h>
+          #include <stdarg.h>
+          #include <stdbool.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <strings.h>
+          #include <limits.h>
+          #include <sys/types.h>
+          #define discard_const(ptr) ((void *)(uintptr_t)(ptr))
+          #define discard_const_p(type, ptr) ((type *)discard_const(ptr))
+          #define PRINTF_ATTRIBUTE(a1, a2) __attribute__((format(__printf__, a1, a2)))
+          #define _PUBLIC_
+          #define MIN(a,b) ((a)<(b)?(a):(b))
+          #define MAX(a,b) ((a)>(b)?(a):(b))
+          #define HAVE_VA_COPY 1
+          #define HAVE___VA_COPY 1
+          #define HAVE_FUNC_ATTRIBUTE_PRINTF_FORMAT 1
+          #endif
+          EOF
+
+          mkdir -p /opt/talloc-arm64 /opt/talloc-arm32 /opt/talloc-x64
+          aarch64-linux-gnu-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm64/talloc.o
+          arm-linux-gnueabi-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm32/talloc.o
+          x86_64-linux-gnu-gcc     -c talloc.c -I. -O2 -fPIC -o /opt/talloc-x64/talloc.o
+          for a in arm64 arm32 x64; do
+            p=/opt/talloc-$a
+            case $a in
+              arm64) ar=aarch64-linux-gnu-ar;;
+              arm32) ar=arm-linux-gnueabi-ar;;
+              x64)   ar=x86_64-linux-gnu-ar;;
+            esac
+            $ar rcs $p/libtalloc.a $p/talloc.o
+            cp talloc.h $p/
+          done
+          echo "=== talloc 3 架构 ==="
+          ls -la /opt/talloc-arm64/libtalloc.a /opt/talloc-arm32/libtalloc.a /opt/talloc-x64/libtalloc.a
+
+      - name: Build proot (static, 3 arch)
+        run: |
+          mkdir -p /tmp/proot-build /tmp/proot-out
+          tar xzf native/vendor/proot-5.5.0.tar.gz -C /tmp/proot-build --strip-components=1
+
+          build_one() {
+            local arch=$1 cc=$2 strip=$3 tallocdir=$4
+            cd /tmp/proot-build
+            make -C src clean >/dev/null 2>&1 || true
+            make -C src build.h >/dev/null 2>&1 || true
+            CROSS_COMPILE=$cc WITHOUT_PYTHON=1 \
+              CPPFLAGS="-I$tallocdir" \
+              LDFLAGS="-static -L$tallocdir" \
+              make -C src proot 2>&1 | tail -2
+            $strip src/proot
+            cp src/proot /tmp/proot-out/proot-$arch
+            file /tmp/proot-out/proot-$arch || true
+          }
+
+          build_one arm64 aarch64-linux-gnu- aarch64-linux-gnu-strip /opt/talloc-arm64
+          build_one arm32 arm-linux-gnueabi- arm-linux-gnueabi-strip /opt/talloc-arm32
+          build_one x64  x86_64-linux-gnu- x86_64-linux-gnu-strip /opt/talloc-x64
+
+          echo "=== proot 3 架构 ==="
+          ls -la /tmp/proot-out/
+
+      - name: Build shared-pty so (3 arch, NDK)
+        run: |
+          # NDK x86_64 工具链在 x86_64 runner 上可以直接跑
+          curl -sL -o /tmp/ndk.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d /tmp/ndk
+          NKBIN=$(echo /tmp/ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin)
+
+          # 源码在仓库 native/shared_pty/shared_pty.c
+          SRC=native/shared_pty/shared_pty.c
+          test -f "$SRC" || { echo "::error::找不到 $SRC"; exit 1; }
+
+          # Android arm64 + arm32 + x86_64
+          #   x86_64 必须编：Android 出 x86_64 分包（模拟器 / x86 平板 /
+          #   Windows 上的 Android 子系统），包里没 x64 的 so 就用不了共享终端。
+          $NKBIN/aarch64-linux-android26-clang -shared -fPIC -O2 \
+            -o /tmp/proot-out/libshxpty-arm64.so "$SRC" -lutil
+          $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm64.so
+          $NKBIN/armv7a-linux-androideabi21-clang -shared -fPIC -O2 \
+            -o /tmp/proot-out/libshxpty-arm32.so "$SRC" -lutil
+          $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm32.so
+          $NKBIN/x86_64-linux-android26-clang -shared -fPIC -O2 \
+            -o /tmp/proot-out/libshxpty-x64.so "$SRC" -lutil
+          $NKBIN/llvm-strip /tmp/proot-out/libshxpty-x64.so
+          ls -la /tmp/proot-out/libshxpty-*.so
+
+      - name: Upload native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: proot-native
+          path: |
+            /tmp/proot-out/proot-arm64
+            /tmp/proot-out/proot-arm32
+            /tmp/proot-out/proot-x64
+            /tmp/proot-out/libshxpty-arm64.so
+            /tmp/proot-out/libshxpty-arm32.so
+            /tmp/proot-out/libshxpty-x64.so
+          retention-days: 14
+          if-no-files-found: error
+
+  # ============================================================
   # Android APK
   # ============================================================
   build-android:
-    needs: analyze
+    needs: [analyze, proot_native]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      # 【native 产物 → APK assets】
+      #   proot_native job 的三架构 proot + 双架构 pty so 先取回来，
+      #   fetch_native.sh 拷进 assets。App 首次运行时
+      #   NativeDeployer.deploy() 解到 filesDir 并 chmod。
+      - uses: actions/download-artifact@v4
+        with:
+          name: proot-native
+          path: /tmp/pn
+
+      - name: Stage native assets
+        run: bash tools/fetch_native.sh /tmp/pn
 
       - uses: actions/setup-java@v4
         with:
@@ -187,81 +350,110 @@ jobs:
           fi
           echo "✅ AGP 9.3.2 / lint 可正常运行"
 
-      - name: Build APK (release)
+      - name: Build APK (release, 每个架构一个独立包)
         run: |
+          # 【分包铁律】主人 2026-12-02 明确要求：
+          #   「并不是把全架构全部打进一个包里，64 位装 64 位版本，
+          #     32 位装 32 位版本」
+          #
+          #   → 必须 --split-per-abi，出三个互斥的独立 APK：
+          #       arm64-v8a   现代手机（主力，含骁龙 8 系等全部 64 位 SoC）
+          #       armeabi-v7a 32 位老机 / 32 位 IoT 板
+          #       x86_64      模拟器 / x86 平板 / Windows 上的 Android 子系统
+          #   每个包只带自己 ABI 的 lib*.so，装到对应设备上体积最小。
+          #
+          #   ⚠ 绝不能退化成 universal：一个包塞三套 so，
+          #     32 位机上会去加载 arm64 的 so 直接崩，
+          #     而且体积翻倍。所以下面 Rename 步骤里
+          #     universal 只作为「构建异常证据」上传，不当作可用产物。
           flutter build apk --release \
-            --target-platform android-arm64 \
+            --split-per-abi \
+            --target-platform android-arm64,android-arm32,android-x64 \
             --dart-define=BUILD_CHANNEL=ci
 
-      - name: Rename artifact
+      - name: Rename artifact (按 ABI 分开)
         run: |
+          # 【命名规范】AgentPlatform-<日期>-<abi>.apk
+          #   名字里带 ABI，主人下载时一眼知道该装哪个，
+          #   不会拿错包导致装完打不开。
           mkdir -p out
-          cp build/app/outputs/flutter-apk/app-release.apk \
-             "out/AgentPlatform-$(date +%Y%m%d)-arm64.apk" || true
-          ls -la out/ || true
+          STAMP=$(date +%Y%m%d)
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            if [ -f "build/app/outputs/flutter-apk/app-$abi-release.apk" ]; then
+              cp "build/app/outputs/flutter-apk/app-$abi-release.apk" \
+                 "out/AgentPlatform-$STAMP-$abi.apk"
+              echo "ok: $abi ($(stat -c%s "out/AgentPlatform-$STAMP-$abi.apk") B)"
+            else
+              echo "::error::缺少 $abi 分包（--split-per-abi 没产出该 ABI）"
+              exit 1
+            fi
+          done
+
+          # 【为什么这里只警告不失败】
+          #   universal 是 split 失败时 Flutter 的兜底产物。
+          #   它出现本身就说明 split 没按预期工作，
+          #   但三个分包已经逐个断言过了，所以这里只提示、
+          #   并把 universal 单独改名带 _UNUSABLE 后缀，
+          #   防止有人误把它当正式包分发。
+          if [ -f build/app/outputs/flutter-apk/app-release.apk ]; then
+            echo "::warning::检测到 universal APK —— split 未完全生效，已标记为不可用"
+            cp build/app/outputs/flutter-apk/app-release.apk \
+               "out/_UNUSABLE-universal-$STAMP.apk"
+          fi
+          echo '=== out/ ==='
+          ls -la out/
 
       - name: Verify APK signature (must be 一代官方身份)
         run: |
           # 期望的证书 SHA-256（一代 WorkspaceNB666.jks / alias=workspacenb666）
           EXPECT=986e7b18f3e9eccb9e2e9ebbd1aa0f92647c3cb77400efbc08b89d9e0a1e59b3
-          A=$(ls out/*.apk | head -1)
-          echo "APK=$A  size=$(stat -c%s "$A")"
 
           # 【为什么不能去 META-INF 里找 *.RSA】
-          #   现代 AGP（含 Flutter 3.50 用的 AGP 9）默认使用
-          #   enableV1Signing=false / enableV2Signing=true / enableV3Signing=true。
-          #   v1（JAR 签名）根本不生成，因此 META-INF 下没有 .RSA/.SF，
-          #   之前这里判"没有 v1 签名块"直接 exit 1 —— 是我们的断言写错了，
-          #   不是签名没生效。
-          #
-          # 【正确做法】
-          #   用 apksigner verify --print-certs，它直接读 v2/v3 的签名块，
-          #   输出 Signer #1 certificate SHA-256 digest。
-          #   apksigner 在 Android SDK build-tools 里，Flutter 环境已自带。
+          #   现代 AGP 默认 v2/v3 签名，v1（JAR 签名）根本不生成。
+          #   用 apksigner verify --print-certs 直接读 v2/v3 签名块。
           APKSIGNER=$(find "$ANDROID_SDK_ROOT" "$ANDROID_HOME" /usr/local/lib/android/sdk \
             -name apksigner -type f 2>/dev/null | sort -r | head -1)
           if [ -z "$APKSIGNER" ]; then
             APKSIGNER=$(command -v apksigner || true)
           fi
-          echo "apksigner=$APKSIGNER"
           if [ -z "$APKSIGNER" ]; then
             echo "::error::找不到 apksigner（Android SDK build-tools 缺失）"
             exit 1
           fi
 
-          echo '=== 签名方案 ==='
-          "$APKSIGNER" verify --verbose "$A" | grep -iE 'Verified using v[0-9] scheme' || true
-
-          # 【为什么先落盘再解析，不用管道链】
-          #   GitHub Actions 的 shell 是 `bash -e`，管道里任何一环返回非零
-          #   都会让整步直接退出。`grep` 匹配不到就是退出码 1，
-          #   于是 "证书那一行没匹配上" 会被误报成 "签名校验失败"。
-          #   所以这里：先把输出写到文件，再逐条读取。
-          #
-          # 【为什么不用 python3 heredoc 解析】
-          #   heredoc 里的 python 代码必须顶格写，而 YAML 的 `run: |` 块
-          #   要求每一行都保持相同缩进；一旦顶格，YAML 立刻解析失败，
-          #   表现为 run 秒挂、一个 job 都不产生。所以这里全部用纯 shell。
-          "$APKSIGNER" verify --print-certs "$A" > /tmp/certs.txt 2>&1 || true
-          echo '--- print-certs 原文 ---'
-          cat /tmp/certs.txt || true
-
-          # 抽 SHA-256。
-          #
-          # ⚠ 实际输出格式（build-tools 37.0.0 实测）是：
-          #     V2 Signer: certificate SHA-256 digest: 986e7b18...
-          #   不是文档里常见的 "Signer #1 certificate SHA-256 digest:"。
-          #   之前按 "Signer #1" 去 sed，永远匹配不到 → ACT 为空 → 误报
-          #   "签名指纹不匹配"。这里两种格式都认，且只取 digest 行。
-          ACT=$(sed -n 's/.*certificate SHA-256 digest: *//p' /tmp/certs.txt \
-                | head -1 | tr -d ':[:space:]' | tr 'A-F' 'a-f')
-          echo "expect=$EXPECT"
-          echo "actual=$ACT"
-          if [ "$ACT" != "$EXPECT" ]; then
-            echo "::error::签名指纹不匹配 —— 不是一代官方身份"
+          # 【多 APK：逐个验，全部必须是一代身份】
+          #   只验正式分包（AgentPlatform-*.apk），
+          #   _UNUSABLE-universal-* 是构建异常证据，不参与验签与分发。
+          FAIL=0
+          COUNT=0
+          for A in out/AgentPlatform-*.apk; do
+            [ -f "$A" ] || continue
+            COUNT=$((COUNT+1))
+            echo "=== $A ($(stat -c%s "$A") B) ==="
+            "$APKSIGNER" verify --verbose "$A" | grep -iE 'Verified using v[0-9] scheme' || true
+            "$APKSIGNER" verify --print-certs "$A" > /tmp/certs.txt 2>&1 || true
+            ACT=$(sed -n 's/.*certificate SHA-256 digest: *//p' /tmp/certs.txt \
+                  | head -1 | tr -d ':[:space:]' | tr 'A-F' 'a-f')
+            echo "  expect=$EXPECT"
+            echo "  actual=$ACT"
+            if [ "$ACT" != "$EXPECT" ]; then
+              echo "::error::$A 签名指纹不匹配"
+              FAIL=1
+            fi
+          done
+          # 【硬断言：必须正好 3 个分包】
+          #   arm64-v8a / armeabi-v7a / x86_64 各一个。
+          #   少于 3 个说明 split 没按主人要求产出全架构，
+          #   不能让构建绿着过去。
+          if [ "$COUNT" != "3" ]; then
+            echo "::error::分包数量 $COUNT ≠ 3（应有 arm64-v8a / armeabi-v7a / x86_64）"
+            FAIL=1
+          fi
+          if [ "$FAIL" != "0" ]; then
+            echo "::error::存在签名不匹配或分包缺失的 APK"
             exit 1
           fi
-          echo "✅ 签名 = 一代官方身份（v2，986e7b18…）"
+          echo "✅ 3 个分包签名全部 = 一代官方身份（v2，986e7b18…）"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -272,14 +464,39 @@ jobs:
           if-no-files-found: warn
 
   # ============================================================
-  # Linux 桌面
+  # Linux 桌面（x64 + arm64 双架构，arm64 即「骁龙版本」）
   # ============================================================
+  #
+  # 【为什么要出 arm64 的 Linux 包】
+  #   主人 2026-12-02：「并编译骁龙版本，也就是手机芯片版本，
+  #   毕竟有一些手机芯片电脑」。
+  #   骁龙 X 系列（Snapdragon X Elite / X Plus）笔记本除了 Windows on ARM，
+  #   同代 SoC 也有跑 ARM Linux 的机型；ARM 开发板/服务器同样直接用得上。
+  #
+  # 【为什么用 ubuntu-24.04-arm 原生 runner，而不是交叉编译】
+  #   Linux 桌面版要链 GTK3、liblzma、libstdc++ 等一大堆宿主库。
+  #   在 x86 runner 上交叉编 arm64 要 dpkg --add-architecture arm64
+  #   + ports.ubuntu.com 源 + 全套 libgtk-3-dev:arm64，
+  #   混源极易让 amd64 / arm64 包互相冲突把 apt 搞崩，排查成本极高。
+  #   GitHub 官方给原生 arm64 runner（ubuntu-24.04-arm），
+  #   原生编译零污染，是最稳的路。
   build-linux:
     needs: analyze
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: Show runner arch
+        run: uname -m
 
       - name: Install Linux deps
         run: |
@@ -301,24 +518,33 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
-      - name: Build Linux
+      - name: Build Linux (${{ matrix.arch }})
         run: flutter build linux --release
 
       - name: Package
         run: |
           # ⚠ 之前用相对路径 ../../../../../../out 算错层级导致失败。
           # 改用绝对路径：$GITHUB_WORKSPACE/out
-          BUNDLE="$GITHUB_WORKSPACE/build/linux/x64/release/bundle"
+          #
+          # 【目录名随 runner 架构变】
+          #   x86_64 runner → build/linux/x64/release/bundle
+          #   arm64  runner → build/linux/arm64/release/bundle
+          #   写死 x64 会在 arm runner 上直接「目录不存在」。
+          BUNDLE="$GITHUB_WORKSPACE/build/linux/${{ matrix.arch }}/release/bundle"
           OUT="$GITHUB_WORKSPACE/out"
-          test -d "$BUNDLE" || { echo "ERROR: bundle 目录不存在: $BUNDLE"; ls -la build/linux/x64/release/ 2>/dev/null; exit 1; }
+          test -d "$BUNDLE" || {
+            echo "ERROR: bundle 目录不存在: $BUNDLE"
+            ls -la build/linux/ 2>/dev/null || true
+            exit 1
+          }
           mkdir -p "$OUT"
-          tar czf "$OUT/Workspace2-linux-x64.tar.gz" -C "$BUNDLE" .
+          tar czf "$OUT/Workspace2-linux-${{ matrix.arch }}.tar.gz" -C "$BUNDLE" .
           ls -lh "$OUT"
 
       - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
         with:
-          name: linux-bundle
+          name: linux-bundle-${{ matrix.arch }}
           path: out/*.tar.gz
           retention-days: 14
           if-no-files-found: warn
@@ -367,6 +593,22 @@ jobs:
   # ============================================================
   # Windows 桌面
   # ============================================================
+  #
+  # 【关于「骁龙版本 Windows」的实测结论 —— 别浪费时间试】
+  #   主人 2026-12-02 要求「编译骁龙版本，也就是手机芯片版本」。
+  #   骁龙 X Elite / X Plus 笔记本跑的是 Windows on ARM。
+  #   但 Flutter **官方不支持** Windows ARM64 原生编译：
+  #     · flutter build windows 没有 --target-platform 参数
+  #     · flutter_tools 的 windows 构建只生成 x64 目标
+  #       （flutter/flutter#104237 至今仍是 open 状态）
+  #   所以在 CI 里加 arm64 Windows job 只会得到一条必失败的红线。
+  #
+  #   【实际可用路径】Windows 11 ARM 自带 x64 模拟层（Prism，
+  #   前身 x86-64 模拟），本 job 产出的 x64 包在骁龙本上
+  #   双击就能跑，性能损失有限。这是当前唯一能交付的方案。
+  #
+  #   ARM 原生交付由 Linux arm64 包承担（见 build-linux 的
+  #   ubuntu-24.04-arm 矩阵项，那个是真原生）。
   build-windows:
     needs: analyze
     # ⚠ 必须钉 windows-2022，不能用 windows-latest（2026-11-29 实测）
@@ -485,44 +727,6 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # ============================================================
-  # iOS（无签名 .app 包，需自己签名后才能装机）
-  # ============================================================
-  build-ios:
-    needs: analyze
-    runs-on: macos-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Generate platform scaffolding
-        run: bash tools/scaffold.sh ios
-
-      - name: Pub get
-        run: flutter pub get
-
-      - name: Build iOS (no codesign)
-        run: |
-          flutter build ios --release --no-codesign
-
-      - name: Package .app
-        run: |
-          mkdir -p out
-          cd build/ios/iphoneos
-          zip -r -y ../../../out/Workspace2-ios-unsigned.zip Runner.app
-          cd ../../..
-          ls -la out/
-
-      - name: Upload iOS bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-unsigned
-          path: out/*.zip
-          retention-days: 14
-          if-no-files-found: warn
+  # 【iOS job 已移除 —— 主人 2026-12-02 决定：iOS 暂不做】
+  #   macos-latest runner 时间贵且 iOS 装机要自签，意义不大。
+  #   需要时从一代 git 历史恢复本段即可。

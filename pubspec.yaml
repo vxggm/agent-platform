@@ -1,7 +1,7 @@
 name: workspace2
 description: Workspace2 全平台客户端（Flutter：Android/iOS/桌面/Web）
 publish_to: 'none'
-version: 6.0.0+100
+version: 6.1.0+101
 
 environment:
   # Flutter 3.50.1 自带 Dart 3.14。
@@ -89,6 +89,12 @@ dependencies:
   #   的 flutter create --overwrite 冲掉（主人不喜欢注入）。
   #   ImagePart 与 AiClient 的多模态转换早就写好了，只缺选图入口。
   image_picker: ^1.1.2
+
+  # ---- 文件选择（发帖/回帖附件）----
+  # 【为什么用 file_selector】
+  #   同 url_launcher：flutter.dev 官方一等插件，Android 走 SAF，
+  #   六平台通吃，符合主人「用官方插件不注入」的原则。
+  file_selector: ^1.0.3
 
 dev_dependencies:
   flutter_test:

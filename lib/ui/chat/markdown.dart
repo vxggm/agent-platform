@@ -350,64 +350,73 @@ class _MdCodeBlockState extends State<MdCodeBlock> {
             ),
           ),
 
-          // ---------------- 代码本体 ----------------
-          // 横向滚动，禁软换行（长命令不能被折成几行）
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(0, 8, 12, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 行号栏：右侧 1dp 竖线，弱化成背景的一部分
-                  if (widget.showLineNumbers && lineCount > 1) ...[
-                    Container(
-                      padding: const EdgeInsets.only(left: 10, right: 10),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          right: BorderSide(
-                            color: AColors.lineSoft,
-                            width: 1,
-                          ),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < visible.length; i++)
-                            Text(
-                              '${i + 1}',
-                              style: codeLineNoStyle,
-                              softWrap: false,
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  // 代码行：逐行 RichText，带语法高亮
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final tokens in visible)
-                        Text.rich(
-                          TextSpan(
-                            children: CodeHighlighter.spansOf(
-                              tokens,
-                              codeBlockStyle,
-                              palette,
+          // ---------------- 代码本体（折叠/展开带尺寸动画） ----------------
+          // 【为什么用 AnimatedSize】
+          //   行数变化只是 Column 内容变多/变少，容器尺寸瞬时跳变，
+          //   看上去「啪一下出现」。AnimatedSize 对尺寸做插值，
+          //   与思考区 _ReasoningBlock 的 260ms 同一套手感，
+          //   全 App 展开/收起统一。
+          AnimatedSize(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 8, 12, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 行号栏：右侧 1dp 竖线，弱化成背景的一部分
+                    if (widget.showLineNumbers && lineCount > 1) ...[
+                      Container(
+                        padding: const EdgeInsets.only(left: 10, right: 10),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            right: BorderSide(
+                              color: AColors.lineSoft,
+                              width: 1,
                             ),
                           ),
-                          // 空行也要占一行高度，否则行号会错位
-                          style: codeBlockStyle,
-                          softWrap: false,
                         ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (var i = 0; i < visible.length; i++)
+                              Text(
+                                '${i + 1}',
+                                style: codeLineNoStyle,
+                                softWrap: false,
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
                     ],
-                  ),
-                ],
+                    // 代码行：逐行 RichText，带语法高亮
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final tokens in visible)
+                          Text.rich(
+                            TextSpan(
+                              children: CodeHighlighter.spansOf(
+                                tokens,
+                                codeBlockStyle,
+                                palette,
+                              ),
+                            ),
+                            // 空行也要占一行高度，否则行号会错位
+                            style: codeBlockStyle,
+                            softWrap: false,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

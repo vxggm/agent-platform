@@ -10,14 +10,23 @@ out/
 .flutter-plugins-dependencies
 
 # 平台生成的工程（由 flutter create 在 CI 里生成，不进版本库）
-/android/
+# ⚠ android 必须写成 /android/* 而不是 /android/：
+#   git 忽略整个目录后，不允许用 ! 恢复目录内的文件（父目录已被排除）。
+#   写成 /android/ 时 android/native_floating/ 会静默丢出仓库，
+#   CI 里 prepare_android.py 只打 WARN 跳过，悬浮窗/屏幕控制不进 APK。
+/android/*
 /ios/
 /linux/
 /macos/
 /windows/
 /web/
-# 但保留我们手写的 ios 桥接（如果有）
+# 手写替换件必须进版本库（flutter create 生成的是空壳，这些是真实现）
+!/android/native_floating/
 !/ios/Runner/Arm64TerminalBridge.mm
+
+# proot 上游解压副本：CI 只用 vendor 里的 tarball，
+# 解压出来的 5.2MB / 400+ 文件不进库
+/native/vendor/proot-src/
 
 # IDE
 .idea/

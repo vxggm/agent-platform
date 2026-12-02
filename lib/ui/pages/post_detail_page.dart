@@ -8,7 +8,11 @@
 //
 // 【为什么详情要单独一页而不是弹层】
 //   回复可能很多，弹层高度有限且不好滚动；一代也是独立 Activity。
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/backend_api.dart';
 import '../../theme/theme_store.dart';
@@ -57,6 +61,46 @@ class _PostDetailPageState extends State<PostDetailPage> {
   bool _sending = false;
   String? _replyError;
 
+  /// 回帖附件（file_selector 全平台选择，Web 拿不到真实路径则提示不支持）。
+  String? _replyAttachPath;
+  String? _replyAttachName;
+
+  Future<void> _pickReplyAttach() async {
+    try {
+      final f = await openFile();
+      if (f == null) return;
+      final p = f.path;
+      if (p.isEmpty || p.startsWith('blob:') || p.startsWith('http')) {
+        setState(() => _replyError = '当前平台无法以文件方式上传附件');
+        return;
+      }
+      final file = File(p);
+      if (!await file.exists()) {
+        setState(() => _replyError = '读取所选文件失败');
+        return;
+      }
+      if (await file.length() > 50 * 1048576) {
+        setState(() => _replyError = '附件超过 50MB 上限');
+        return;
+      }
+      setState(() {
+        _replyAttachPath = p;
+        _replyAttachName = f.name;
+        _replyError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _replyError = '选择文件失败: $e');
+    }
+  }
+
+  void _clearReplyAttach() {
+    setState(() {
+      _replyAttachPath = null;
+      _replyAttachName = null;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -98,9 +142,16 @@ class _PostDetailPageState extends State<PostDetailPage> {
       _replyError = null;
     });
     try {
-      await widget.api.reply(postId: widget.postId, content: text);
+      await widget.api.reply(
+        postId: widget.postId,
+        content: text,
+        attachPath: _replyAttachPath,
+        attachName: _replyAttachName,
+      );
       if (!mounted) return;
       _replyCtrl.clear();
+      _replyAttachPath = null;
+      _replyAttachName = null;
       // 回帖成功后重拉，拿到服务端结果（含楼层/时间）
       await _load();
       if (!mounted) return;
@@ -194,6 +245,67 @@ class _PostDetailPageState extends State<PostDetailPage> {
             fontWeight: FontWeight.w600,
             color: color,
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 下载附件：走系统浏览器/下载器（一代 ForumPage.kt:662 同款行为）。
+  ///
+  /// 【为什么用 url_launcher 而不是 App 内下载】
+  ///   系统下载器自己处理文件名、断点、通知栏 —— 不用重复造。
+  ///   externalApplication 模式保证交给真正的浏览器而不是 App 内 WebView。
+  Future<void> _downloadAttach(int id, String kind) async {
+    final url = kind == 'post'
+        ? widget.api.postDownloadUrl(id)
+        : widget.api.replyDownloadUrl(id);
+    try {
+      final ok = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有可用的浏览器/下载器')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('打开下载失败: $e')),
+      );
+    }
+  }
+
+  /// 附件展示条（点击下载，照一代 AttachChip：图标+名+大小+下载图标）。
+  Widget _attachChip(int id, String kind, String name, String sizeText) {
+    return GestureDetector(
+      onTap: () => _downloadAttach(id, kind),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: AColors.surfaceAlt,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.attach_file, size: 14, color: AColors.muted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: AColors.muted),
+              ),
+            ),
+            if (sizeText.isNotEmpty)
+              Text(sizeText,
+                  style: TextStyle(fontSize: 11, color: AColors.faint)),
+            const SizedBox(width: 6),
+            Icon(Icons.download_outlined, size: 16, color: AColors.accent),
+          ],
         ),
       ),
     );
@@ -300,38 +412,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                     ),
                     if (p.attachName.isNotEmpty) ...[
                       const SizedBox(height: QSpace.md),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AColors.surfaceAlt,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.attach_file,
-                                size: 14, color: AColors.muted),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                p.attachName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 12, color: AColors.muted),
-                              ),
-                            ),
-                            if (p.attachSizeText.isNotEmpty)
-                              Text(
-                                p.attachSizeText,
-                                style: TextStyle(
-                                    fontSize: 11, color: AColors.faint),
-                              ),
-                          ],
-                        ),
-                      ),
+                      _attachChip(p.id, 'post', p.attachName, p.attachSizeText),
                     ],
 
                     // ---------------- 版主 / 管理员操作 ----------------
@@ -444,6 +525,11 @@ class _PostDetailPageState extends State<PostDetailPage> {
                               color: AColors.inkSoft,
                             ),
                           ),
+                          if (r.attachName.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            _attachChip(
+                                r.id, 'reply', r.attachName, r.attachSizeText),
+                          ],
                         ],
                       ),
                     ),
@@ -482,6 +568,22 @@ class _PostDetailPageState extends State<PostDetailPage> {
             ),
           Row(
             children: [
+              // 回形针：选回帖附件（一代 ReplyBar 同款入口）
+              GestureDetector(
+                onTap: disabled ? null : _pickReplyAttach,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(
+                    _replyAttachPath != null
+                        ? Icons.attach_file
+                        : Icons.attach_file_outlined,
+                    size: 20,
+                    color: _replyAttachPath != null
+                        ? AColors.accent
+                        : AColors.muted,
+                  ),
+                ),
+              ),
               Expanded(
                 child: TextField(
                   controller: _replyCtrl,
@@ -490,7 +592,11 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   maxLines: 4,
                   style: TextStyle(fontSize: 13.5, color: AColors.ink),
                   decoration: InputDecoration(
-                    hintText: widget.canReply ? '写点什么…' : '登录后才能回复',
+                    hintText: _replyAttachPath != null
+                        ? '附件：${_replyAttachName ?? ''}'
+                        : widget.canReply
+                            ? '写点什么…'
+                            : '登录后才能回复',
                     isDense: true,
                     filled: true,
                     fillColor: AColors.surfaceAlt,

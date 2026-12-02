@@ -29,6 +29,18 @@ SizeClass sizeClassOf(double width) {
   return SizeClass.expanded;
 }
 
+/// 【桌面预览覆盖】手机上预览桌面布局用。
+///
+/// 【为什么需要】主人只有手机，看不到桌面断点的真实效果。
+///   调试开关（prefs: desktop_preview）置 true 时无视窗口宽度，
+///   强制走 expanded 布局。
+///   【必须配横屏】手机竖屏宽 <600，expanded 三栏（280 侧栏 + 内容区）
+///   会被压到不可用。开启预览时自动锁定 landscape —— 方向由
+///   AgentPlatformApp 在 build 里同步（见 main.dart 的 _syncOrientation），
+///   关闭预览恢复自由旋转。
+///   正式发布不暴露入口，仅侧栏长按 logo 彩蛋进入。
+bool kForceDesktopPreview = false;
+
 /// 聊天内容区最大宽度。桌面上一行字太多没法读，所以限宽居中。
 const double kChatContentMaxWidth = 900;
 
@@ -94,7 +106,10 @@ class _ResponsiveChatShellState extends State<ResponsiveChatShell> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
-    final sc = sizeClassOf(width);
+    // 【桌面预览覆盖】手机上强制 expanded 布局（调试用）
+    final sc = kForceDesktopPreview
+        ? SizeClass.expanded
+        : sizeClassOf(width);
 
     switch (sc) {
       case SizeClass.compact:
@@ -201,20 +216,43 @@ class _ResponsiveChatShellState extends State<ResponsiveChatShell> {
   // 公共
   // ============================================================
   Widget _sidebar({required bool isPersistent}) {
+    // 【抽屉模式下跳转后自动关闭】
+    //   手机(compact)档侧栏是 Drawer：点会话 / 新建 / 四宫格跳其它页后
+    //   侧栏还开着，内容已经切走了 —— 必须自动收。
+    //   closeDrawer() 走 Scaffold 的 drawer 动画（滑出 + 遮罩淡出），
+    //   与 openDrawer 的入场动画同一套 transition，不是瞬间消失。
+    //   桌面(isPersistent=true)常驻栏没有「关」的概念，原样透传。
+    //
+    // 【为什么包一层而不是让 SessionSidebar 自己关】
+    //   关闭动作依赖本 State 的 _scaffoldKey，sidebar 组件不该知道壳。
+    final isDrawer = !isPersistent;
+    VoidCallback? withAutoClose(VoidCallback? action) {
+      if (!isDrawer || action == null) return action;
+      return () {
+        action();
+        // 等 action 落地（切会话/路由已 setState）再收抽屉，顺序照原版：
+        // 先切内容后关侧栏，避免用户看到空白的一帧。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _scaffoldKey.currentState?.closeDrawer();
+        });
+      };
+    }
+
     return SessionSidebar(
       sessions: widget.sessions,
       currentId: widget.currentId,
-      onOpen: widget.onOpenSession,
+      onOpen: withAutoClose(widget.onOpenSession) ?? widget.onOpenSession,
       onClose: isPersistent
           ? null
-          : () => Navigator.of(context).maybePop(),
-      onNewChat: widget.onNewChat,
+          : () => _scaffoldKey.currentState?.closeDrawer(),
+      onNewChat: withAutoClose(widget.onNewChat),
       onDelete: widget.onDeleteSession,
-      onOpenProfile: widget.onOpenProfile,
-      onOpenFiles: widget.onOpenFiles,
-      onOpenForum: widget.onOpenForum,
-      onOpenMarket: widget.onOpenMarket,
-      onOpenSettings: widget.onOpenSettings,
+      onOpenProfile: withAutoClose(widget.onOpenProfile),
+      onOpenFiles: withAutoClose(widget.onOpenFiles),
+      onOpenForum: withAutoClose(widget.onOpenForum),
+      onOpenMarket: withAutoClose(widget.onOpenMarket),
+      onOpenSettings: withAutoClose(widget.onOpenSettings),
       userName: widget.userName,
       loggedIn: widget.loggedIn,
       isPersistent: isPersistent,

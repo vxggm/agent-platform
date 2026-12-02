@@ -1,0 +1,400 @@
+// 工具注册表 —— 一代 ToolRegistry 的 Dart 移植（P1：文件/计划/终端骨架）。
+//
+// 【一代真源】ai/ToolRegistry.kt
+//   工具面：terminal / terminal_screen / write_file / edit_file /
+//   read_file / install_apk / plan / ask_user / generate_image 系 /
+//   dexkit 系 / use_skill / MCP 远程。
+//
+// 【P1 范围（本轮落地）】
+//   · read_file / write_file / edit_file —— dart:io 直接实现，六端通用
+//   · list_files —— 目录浏览（模型自主探索工作区）
+//   · plan —— 任务规划（状态存内存 + 可选落盘）
+//   · 终端类（terminal / terminal_screen）—— 接口位：Android 走
+//     proot so（P2），桌面走本机 shell 进程；本文件只留抽象。
+//   · install_apk / dexkit_* / generate_image —— 声明 + 平台位，
+//     实现挂 P2/P3。
+//
+// 【平台判断】不引 dart:io 的 Platform 类到 web——用
+//   kIsWeb + defaultTargetPlatform 组合判断，web 上终端类直接不可用。
+//
+// 【Web 平台定位（主人 2026-12-02 铁律）】
+//   「web无法调用agent的命令，不是我们apk的初衷，不再支持」。
+//   Web 端 = 纯对话客户端（浏览对话/论坛/账号），Agent 工具层
+//   全部关闭：无终端、无文件系统写、无 proot。不硬凑假实现。
+import 'dart:io' show File, Directory, Platform;
+
+import 'package:flutter/foundation.dart';
+
+import 'screen_control_tool.dart';
+import 'tool_types.dart';
+
+/// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
+abstract class TerminalExecutor {
+  /// 同步式执行：跑完（或超时）返回全部输出。
+  Future<String> run(String command, {int timeoutMs = 30000});
+
+  /// 是否可用（未装 proot 环境 / web = false）。
+  bool get isAvailable;
+}
+
+/// 工具执行上下文（工作区根、终端执行器由外部注入）。
+class ToolRegistry {
+  ToolRegistry({
+    required this.workspaceDir,
+    this.terminal,
+    this.onPlanChanged,
+  });
+
+  /// 会话工作区根。路径类工具的相对路径都解析到这里。
+  final String workspaceDir;
+
+  /// 终端执行器（null = 平台不支持，terminal 工具不可用）。
+  final TerminalExecutor? terminal;
+
+  /// plan 变化回调（UI 刷任务面板用，对应一代 onPlanChanged）。
+  final VoidCallback? onPlanChanged;
+
+  /// 屏幕控制工具（有权限服务连接时可用；null = 未注册/平台不支持）。
+  ScreenControlTool? screenControl;
+
+  /// 注册屏幕控制（main.dart _attachAgent 里调；null = 平台不支持，跳过）。
+  void registerScreenControl(ScreenControlTool? tool) {
+    if (tool == null) return;
+    screenControl = tool;
+  }
+
+  // ---------------- plan 状态 ----------------
+  // 【照一代 PlanStore 语义】plan 存内存即可：一个会话一份，
+  // 会话结束随 controller 释放。条目 = (id, text, status)。
+  final List<Map<String, String>> _plan = [];
+
+  List<Map<String, String>> get plan => List.unmodifiable(_plan);
+
+  // ---------------- 平台可用性 ----------------
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// 当前平台可用的全部工具规格（发给模型的 tools 数组）。
+  ///
+  /// 【Web 端永远返回空】主人铁律：web 不支持 Agent（无法调命令，
+  /// 不是初衷）。纯对话模式，不向模型暴露任何工具。
+  List<ToolSpec> specs() {
+    if (kIsWeb) return const [];
+    final out = <ToolSpec>[
+      _specReadFile,
+      _specWriteFile,
+      _specEditFile,
+      _specListFiles,
+      _specPlan,
+    ];
+    if (terminal?.isAvailable ?? false) {
+      out.add(_specTerminal);
+      out.add(_specTerminalScreen);
+    }
+    if (_isAndroid) {
+      out.add(_specInstallApk);
+    }
+    // 屏幕控制（一代 ScreenControlTools.register 同条件：服务支持才暴露）
+    if (screenControl != null && !_isWebLike) {
+      out.add(screenControl!.spec());
+    }
+    return out;
+  }
+
+  /// Web 判定（screen_control 不上 Web）。
+  static bool get _isWebLike => kIsWeb;
+
+  // ---------------- 分发 ----------------
+  ///
+  /// 【与一代 executeTool 等价】按名字分发，未知工具返回错误文本
+  /// （不抛异常 —— 工具错误要回灌给模型让它自我修正）。
+  Future<ToolResult> execute(ToolCall call) async {
+    final a = call.args;
+    try {
+      switch (call.name) {
+        case 'read_file':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _readFile(a),
+          );
+        case 'write_file':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _writeFile(a),
+          );
+        case 'edit_file':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _editFile(a),
+          );
+        case 'list_files':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _listFiles(a),
+          );
+        case 'plan':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: _planOp(a),
+          );
+        case 'terminal':
+          final t = terminal;
+          if (t == null || !t.isAvailable) {
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: '错误：当前平台没有可用终端（需要先安装 proot 环境）',
+            );
+          }
+          final cmd = '${a['command'] ?? ''}';
+          if (cmd.trim().isEmpty) {
+            return ToolResult(
+                id: call.id, name: call.name, content: '错误：command 为空');
+          }
+          final out = await t.run(
+            cmd,
+            timeoutMs: (a['timeout_ms'] is int)
+                ? a['timeout_ms'] as int
+                : 30000,
+          );
+          return ToolResult(id: call.id, name: call.name, content: out);
+        case 'terminal_screen':
+          // P2：接共享终端 so 的屏幕读取；现在如实告知不可用
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: '错误：terminal_screen 尚未接入（P2 共享终端 so 落地后可用）',
+          );
+        case 'install_apk':
+          if (!_isAndroid) {
+            return ToolResult(
+                id: call.id,
+                name: call.name,
+                content: '错误：install_apk 仅 Android 可用');
+          }
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: '错误：install_apk 待 P2 平台通道接入',
+          );
+        case 'screen_control':
+          final sc = screenControl;
+          if (sc == null) {
+            return ToolResult(
+                id: call.id,
+                name: call.name,
+                content: '错误：屏幕控制未启用');
+          }
+          return await sc.run(call);
+        default:
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: '错误：未知工具 ${call.name}',
+          );
+      }
+    } catch (e) {
+      // 工具异常不炸 Agent 循环：转成错误文本回灌
+      return ToolResult(
+        id: call.id,
+        name: call.name,
+        content: '工具执行异常：$e',
+      );
+    }
+  }
+
+  // ---------------- 路径解析 ----------------
+  /// 工作区相对路径 → 绝对路径；绝对路径原样（照一代语义）。
+  String resolve(String path) {
+    if (path.startsWith('/')) return path;
+    return '$workspaceDir/$path';
+  }
+
+  // ---------------- 文件工具 ----------------
+  Future<String> _readFile(Map<String, dynamic> a) async {
+    final path = '${a['path'] ?? ''}';
+    if (path.isEmpty) return '错误：path 为空';
+    final f = File(resolve(path));
+    if (!await f.exists()) return '错误：文件不存在 $path';
+    final raw = await f.readAsString();
+    final lines = raw.split('\n');
+    // 大文件窗口（照一代 start_line/end_line）
+    final start = (a['start_line'] is int) ? a['start_line'] as int : 1;
+    final end = (a['end_line'] is int)
+        ? a['end_line'] as int
+        : lines.length;
+    final s = start < 1 ? 1 : start;
+    final e = end > lines.length ? lines.length : end;
+    final buf = StringBuffer();
+    for (var i = s; i <= e; i++) {
+      buf.writeln('${i.toString().padLeft(4)}| ${lines[i - 1]}');
+    }
+    if (e < lines.length) buf.writeln('…（共 ${lines.length} 行，已截取 $s-$e）');
+    return buf.toString();
+  }
+
+  Future<String> _writeFile(Map<String, dynamic> a) async {
+    final path = '${a['path'] ?? ''}';
+    final content = '${a['content'] ?? ''}';
+    if (path.isEmpty) return '错误：path 为空';
+    final f = File(resolve(path));
+    await f.parent.create(recursive: true);
+    await f.writeAsString(content, flush: true);
+    return '已写入 $path（${content.length} 字符）';
+  }
+
+  Future<String> _editFile(Map<String, dynamic> a) async {
+    final path = '${a['path'] ?? ''}';
+    final old = '${a['old'] ?? ''}';
+    final new_ = '${a['new'] ?? ''}';
+    if (path.isEmpty) return '错误：path 为空';
+    final f = File(resolve(path));
+    if (!await f.exists()) return '错误：文件不存在 $path';
+    final raw = await f.readAsString();
+    if (!raw.contains(old)) {
+      return '错误：old 内容在文件中没有精确匹配（区分大小写与缩进）';
+    }
+    // 照一代：只替换第一次出现
+    final updated = raw.replaceFirst(old, new_);
+    await f.writeAsString(updated, flush: true);
+    return '已编辑 $path（替换 1 处，${old.length} → ${new_.length} 字符）';
+  }
+
+  Future<String> _listFiles(Map<String, dynamic> a) async {
+    final path = '${a['path'] ?? ''}';
+    final dir = Directory(resolve(path.isEmpty ? '.' : path));
+    if (!await dir.exists()) return '错误：目录不存在 $path';
+    final ents = await dir.list(followLinks: false).toList();
+    final buf = StringBuffer();
+    for (final e in ents.take(200)) {
+      final name = e.path.split(Platform.pathSeparator).last;
+      if (e is Directory) {
+        buf.writeln('d $name/');
+      } else {
+        var size = 0;
+        try {
+          size = await File(e.path).length();
+        } catch (_) {}
+        buf.writeln('f $name ($size B)');
+      }
+    }
+    if (ents.length > 200) buf.writeln('…共 ${ents.length} 项，已截断');
+    return buf.isEmpty ? '（空目录）' : buf.toString();
+  }
+
+  // ---------------- plan ----------------
+  // 【照一代 PlanStore 语义】
+  //   action=set        → 整体替换计划（3-7 项，每项一行）
+  //   action=update     → 改某项状态（pending/in_progress/done）
+  String _planOp(Map<String, dynamic> a) {
+    final action = '${a['action'] ?? ''}';
+    switch (action) {
+      case 'set':
+        final items = a['items'];
+        final list = items is List ? items : const [];
+        _plan
+          ..clear()
+          ..addAll([
+            for (var i = 0; i < list.length; i++)
+              {
+                'id': 'p$i',
+                'text': '${list[i]}',
+                'status': 'pending',
+              }
+          ]);
+        onPlanChanged?.call();
+        return '已创建 ${_plan.length} 项计划';
+      case 'update':
+        final id = '${a['id'] ?? ''}';
+        final status = '${a['status'] ?? ''}';
+        final i = _plan.indexWhere((e) => e['id'] == id);
+        if (i < 0) return '错误：找不到计划项 $id';
+        _plan[i]['status'] = status;
+        onPlanChanged?.call();
+        return '计划项 $id → $status';
+      case 'get':
+        return _plan.isEmpty
+            ? '（当前没有计划）'
+            : _plan
+                .map((e) => '[${e['status']}] ${e['id']}: ${e['text']}')
+                .join('\n');
+      default:
+        return '错误：action 必须是 set / update / get';
+    }
+  }
+
+  // ---------------- 规格（文案照一代，改动处有注释） ----------------
+  static const _specReadFile = ToolSpec(
+    'read_file',
+    'Read a text file. Path is workspace-relative (e.g. "src/main.dart") '
+        'or absolute. Optional line-based windowing for large files.',
+    '{"type":"object","properties":{"path":{"type":"string"},'
+        '"start_line":{"type":"integer"},"end_line":{"type":"integer"}},'
+        '"required":["path"]}',
+  );
+
+  static const _specWriteFile = ToolSpec(
+    'write_file',
+    'Create a file or fully overwrite it. Path is workspace-relative or '
+        'absolute. Parent directories are created automatically.',
+    '{"type":"object","properties":{"path":{"type":"string"},'
+        '"content":{"type":"string"}},"required":["path","content"]}',
+  );
+
+  static const _specEditFile = ToolSpec(
+    'edit_file',
+    'Partially edit an existing file: replace the FIRST occurrence of '
+        '[old] with [new]. Cheaper than rewriting the whole file.',
+    '{"type":"object","properties":{"path":{"type":"string"},'
+        '"old":{"type":"string"},"new":{"type":"string"}},'
+        '"required":["path","old","new"]}',
+  );
+
+  static const _specListFiles = ToolSpec(
+    'list_files',
+    'List files and directories. Path is workspace-relative or absolute. '
+        'Use it to explore the workspace before reading files.',
+    '{"type":"object","properties":{"path":{"type":"string"}}}',
+  );
+
+  static const _specPlan = ToolSpec(
+    'plan',
+    'Optional task planning tool. Use it WHENEVER you take on a multi-step '
+        'task: 1) BEFORE starting, call action=set with 3-7 items; '
+        '2) when starting an item call action=update status=in_progress; '
+        '3) when done call action=update status=done.',
+    '{"type":"object","properties":{"action":{"type":"string",'
+        '"enum":["set","update","get"]},'
+        '"items":{"type":"array","items":{"type":"string"}},'
+        '"id":{"type":"string"},'
+        '"status":{"type":"string","enum":["pending","in_progress","done"]}},'
+        '"required":["action"]}',
+  );
+
+  static const _specTerminal = ToolSpec(
+    'terminal',
+    'Run a shell command in the current interactive terminal directory',
+    '{"type":"object","properties":{"command":{"type":"string"},'
+        '"timeout_ms":{"type":"integer"}},"required":["command"]}',
+  );
+
+  static const _specTerminalScreen = ToolSpec(
+    'terminal_screen',
+    'Read output for a running or interactive task.',
+    '{"type":"object","properties":{"session_id":{"type":"string"},'
+        '"max_chars":{"type":"integer"}}}',
+  );
+
+  static const _specInstallApk = ToolSpec(
+    'install_apk',
+    'Open the Android system installer for an APK file (Android only).',
+    '{"type":"object","properties":{"path":{"type":"string"}},'
+        '"required":["path"]}',
+    platform: ToolPlatform.androidOnly,
+  );
+}

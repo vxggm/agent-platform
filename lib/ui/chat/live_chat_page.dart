@@ -15,13 +15,16 @@
 //   · 思考区在有 reasoning 时才出现，且流式中显示呼吸点
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:convert' show Base64Codec;
 import 'dart:typed_data' show Uint8List;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
@@ -29,6 +32,7 @@ import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
 import 'chat_controller.dart';
+import 'chat_tools_sheet.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
 import 'message_actions.dart';
@@ -91,6 +95,21 @@ class _LiveChatPageState extends State<LiveChatPage> {
   ///     · 用户自己滑回底部（或点「回到底部」/ 发出新消息）→ stick 恢复
   bool _stickBottom = true;
 
+  /// 【照一代 isScrollInProgress 的等价物】
+  ///   拖动/动画滚动期间置 true，跟随逻辑暂停 —— 原版靠
+  ///   `state.isScrollInProgress` 判断，Flutter 用
+  ///   `scroll.position.isScrollingNotifier.value` 等价。
+  ///
+  /// 【_stickGuard：内部滚动动作的互斥闸】
+  ///   补页锚定、首次贴底这类「我们自己发起的 jumpTo」也会触发
+  ///   _onScroll → 可能误改 _stickBottom / 触发跟随。原版 Compose 的
+  ///   requestScrollToItem 排帧执行不受 isScrollInProgress 干扰；
+  ///   Flutter 没有这个隔离，所以用 _stickGuard 手动挡一帧。
+  bool _stickGuard = false;
+
+  /// 是否做过「首次/切会话」贴底（照一代 didInitialScroll，一次性）。
+  bool _didInitialScroll = false;
+
   /// 距底部多少像素内算「在底部」。留 32px 容差，
   /// 避免最后一行高度取整误差导致一直判定为「不在底部」。
   static const double _stickSlop = 32;
@@ -101,6 +120,16 @@ class _LiveChatPageState extends State<LiveChatPage> {
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
     _lastCount = widget.controller.messages.length;
+    // 【照一代 didInitialScroll 一次性贴底】
+    //   非流式打开已有对话时自动跟随不生效（原版同样如此），
+    //   首帧布局后绝对贴底，否则用户要手动翻几百屏。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_didInitialScroll) return;
+      if (!_scroll.hasClients) return;
+      _didInitialScroll = true;
+      _scrollToBottom(force: true);
+    });
   }
 
   /// 【这是「切换对话就不刷新」的根治点】
@@ -124,8 +153,14 @@ class _LiveChatPageState extends State<LiveChatPage> {
       // 换了会话：条数基线重置、吸附态恢复、滚动位置回到最新
       _lastCount = widget.controller.messages.length;
       _stickBottom = true;
+      // 【照一代 didInitialScroll】切会话允许重新做一次绝对贴底
+      _didInitialScroll = false;
       setState(() {});
-      _scrollToBottom(force: true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _didInitialScroll = true;
+        _scrollToBottom(force: true);
+      });
     }
   }
 
@@ -140,10 +175,10 @@ class _LiveChatPageState extends State<LiveChatPage> {
 
   /// 监听滚动位置变化，维护 [_stickBottom]。
   ///
-  /// ⚠ 这里会被我们自己的 jumpTo 触发，但那正好是期望行为：
-  ///   jumpTo 到 max 后 pixels == maxScrollExtent → 判定在底部 → stick 保持 true。
+  /// 【_stickGuard 期间不判定】：我们自己的 jumpTo（补页锚定/贴底）
+  /// 产生的滚动事件不算用户滚动。
   void _onScroll() {
-    if (!_scroll.hasClients) return;
+    if (_stickGuard || !_scroll.hasClients) return;
     final p = _scroll.position;
     final atBottom = p.pixels >= p.maxScrollExtent - _stickSlop;
     if (atBottom != _stickBottom) {
@@ -154,63 +189,69 @@ class _LiveChatPageState extends State<LiveChatPage> {
   void _onChanged() {
     if (!mounted) return;
     setState(() {});
-    // 消息条数变化 = 用户发了新消息或来了新的一轮 → 无条件回到最新
     final count = widget.controller.messages.length;
     if (count != _lastCount) {
+      // 消息条数变化：新消息追加或删除。
+      //
+      // 【照一代：只有发新消息才无条件重锚+贴底】
+      //   一代 send() / floatingSend 里做 userPagedBack=false +
+      //   windowStartIndex=-1 并贴底；流式增长不算「新消息」，
+      //   它走下面的布局帧跟随。
       _lastCount = count;
       _stickBottom = true;
       _scrollToBottom(force: true);
-    } else if (widget.controller.isBusy && _stickBottom) {
-      // 流式增长：只有用户还在底部时才跟随
-      _scrollToBottom();
+    } else if (widget.controller.isBusy &&
+        _stickBottom &&
+        !_scroll.position.isScrollingNotifier.value) {
+      // 流式增长：用户已在底部且没有拖动 → 跟到最新。
+      //
+      // 【照一代 :302-314 的精髓，不引入动画】
+      //   原版是「布局变化帧 → requestScrollToItem(lastIndex+10)」，
+      //   非动画、排下一帧测量执行、不叠加。_smoothFollow 的 120ms
+      //   animateTo 会被 16ms 一次的调用反复打断重启（抖动根源），
+      //   这里改成 jumpTo：每次调用都在下一帧把视口钳到绝对底部，
+      //   效果与 requestScrollToItem 一致且无动画叠加。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        if (_stickGuard || !_stickBottom) return;
+        if (_scroll.position.isScrollingNotifier.value) return;
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
     }
   }
 
-  /// 滚到底部。
+  /// 滚到底部（保留接口，内部已改为贴底钳位）。
   ///
-  /// 【为什么改成 animateTo 而不是 jumpTo】
-  ///   主人反馈「你这个滚动是生硬的，而原版滚动有动画」。
-  ///   jumpTo 是瞬移：每 16ms 直接把 offset 设成 max，肉眼看到的
-  ///   就是画面一格一格生硬地跳（反而更像卡顿）。
-  ///   原版 Compose 侧用的是 animateScrollTo，有缓动。
-  ///
-  /// 【为什么不用 animateTo（每次都新建动画）】
-  ///   流式时 16ms 触发一次，每次都 animateTo(300ms) 会导致：
-  ///   上一个动画还没跑完就被新目标打断 → 反复重启 → 抖动。
-  ///   正确做法见下面 _followBottom 的实现：维护一个"目标值"，
-  ///   用单次短动画（120ms、线性）追，追不上一帧就继续下一帧，
-  ///   视觉上就是平滑跟随而不是硬跳。
+  /// 【为什么不再 animateTo】
+  ///   一代跟随全程 requestScrollToItem（无动画）+ 仅回到底部按钮
+  ///   才用 animateScrollToItem。自创的 120ms 追赶动画会被流式高频
+  ///   调用反复打断 → 抖动。force=true 用于首次进入/发新消息。
   void _scrollToBottom({bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
+      if (_stickGuard) return;
       if (!force && !_stickBottom) return;
-      _smoothFollow();
+      final target = _scroll.position.maxScrollExtent;
+      if (force) {
+        // 首次进入 / 发新消息：绝对贴底（等价原版 scrollToItem(last, Int.MAX_VALUE)）
+        _stickGuard = true;
+        _scroll.jumpTo(target);
+        _stickGuard = false;
+        _stickBottom = true;
+      } else {
+        _scroll.jumpTo(target);
+      }
     });
   }
 
-  /// 平滑跟随到底部。
-  ///
-  /// 用 120ms + easeOut 的短动画。这个时长足够让眼睛看到"在滚"，
-  /// 又不会因为太长而在流式高频调用时来不及。
-  /// 连续调用时 Flutter 会让新动画平滑接管当前速度，不出现跳变。
-  void _smoothFollow() {
-    if (!_scroll.hasClients) return;
-    final target = _scroll.position.maxScrollExtent;
-    final current = _scroll.position.pixels;
-    final delta = target - current;
-    if (delta <= 0.5) return; // 已经在底部，不用动
-    // 距离越远动画越短（最多 160ms），避免内容突然变长时慢慢爬
-    final ms = delta < 40 ? 90 : (delta < 200 ? 120 : 160);
-    _scroll.animateTo(
-      target,
-      duration: Duration(milliseconds: ms),
-      curve: Curves.easeOut,
-    );
-  }
-
   /// 用户点「回到底部」：恢复吸附并滚到底。
+  ///
+  /// 【照一代 onReturnToLatest 的顺序】
+  ///   先让 controller 把分页窗口重锚到最新（不然最新消息还在
+  ///   窗口外，滚到最后也看不到），再贴底。
   void _jumpToBottom() {
     _stickBottom = true;
+    widget.controller.reanchorWindow();
     setState(() {});
     _scrollToBottom(force: true);
   }
@@ -291,6 +332,74 @@ class _LiveChatPageState extends State<LiveChatPage> {
     await widget.controller.sendWithImages(text, images);
   }
 
+  /// 打开加号工具面板（照一代 ChatToolsSheet）。
+  ///
+  /// 【为什么放在 LiveChatPage 而不是 composer 里】
+  ///   面板动作要碰 controller（清聊天记录/任务规划）和页面级能力
+  ///   （终端页跳转），composer 只是个输入组件，不该知道这些。
+  Future<void> _openToolsSheet(ChatController c) async {
+    await showChatToolsSheet(
+      context,
+      terminalAvailable: false, // TODO(P2): proot 环境就位后接 ProotTerminal.isAvailable
+      actions: ChatToolsActions(
+        onPickImages: _pickImage,
+        onPickFiles: _pickFile,
+        onOpenFloating: () {
+          // 【对话小窗】照一代 AgentFloatingService.open：
+          //   走原生悬浮窗（Kotlin 桥），权限处理在 Kotlin 侧
+          //   （未授权会跳系统设置并提示，再点一次）。
+          Navigator.of(context).pop();
+          const ch = MethodChannel('workspace2/floating');
+          ch.invokeMethod('openFloating', {
+            'sessionId': c.sessionId,
+          }).catchError((_) => null);
+        },
+        onClearChat: () {
+          Navigator.of(context).pop();
+          c.clear();
+        },
+      ),
+    );
+  }
+
+  /// 从系统文件选择器挑文件（file_selector 全平台）。
+  ///
+  /// 【现在能做什么】
+  ///   选中的文件读出来以文本形式附进消息（DocumentPart 走通后
+  ///   升级为独立 part）。50MB 上限照论坛附件规格。
+  Future<void> _pickFile() async {
+    try {
+      final f = await openFile();
+      if (f == null) return;
+      final p = f.path;
+      if (p.isEmpty || p.startsWith('blob:') || p.startsWith('http')) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前平台无法以文件方式发送')),
+        );
+        return;
+      }
+      final file = File(p);
+      if (!await file.exists()) return;
+      if (await file.length() > 50 * 1048576) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('文件超过 50MB 上限')),
+        );
+        return;
+      }
+      // 文本文件直接读进消息；二进制以文件名占位
+      final text = await file.readAsString();
+      final head = text.length > 2000 ? text.substring(0, 2000) : text;
+      await widget.controller.sendWithImages('[文件 ${f.name}]\n$head', const []);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('选择文件失败：$e')),
+      );
+    }
+  }
+
   /// 待发送的图片（data URL）。选完先显示缩略图，发送时一起带走。
   final List<String> _pendingImages = [];
 
@@ -356,8 +465,17 @@ class _LiveChatPageState extends State<LiveChatPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 【深色模式跟随的关键】
+    //   AColors 是静态全局引用，读它不会建立任何订阅 —— 切深色后
+    //   只有监听了 ThemeStore 的组件才会重建并拿到新色板。
+    //   本页只监听 ChatController，不 watch 这里的话 AI 正文/思考区
+    //   还拿着切主题前那次 build 的浅色 ink，深底深字直接不可见。
+    //   watch 一次：ThemeStore.notifyListeners → 本页重建 → 所有
+    //   AColors.getter 重新取值。
+    context.watch<ThemeStore>();
     final c = widget.controller;
-    final messages = c.messages;
+    // 分页窗口内的消息（长对话只渲染窗口子集，防卡顿）
+    final messages = c.visibleMessages;
 
     return Scaffold(
       backgroundColor: AColors.paper,
@@ -424,19 +542,67 @@ class _LiveChatPageState extends State<LiveChatPage> {
                             left: 12,
                             right: 12,
                           ),
-                          itemCount: messages.length,
-                          itemBuilder: (_, i) => Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: _MessageRow(
-                              msg: messages[i],
-                              legacyUi: widget.legacyUi,
-                              controller: c,
-                              onRetry: c.phase == ChatPhase.error
-                                  ? c.retry
-                                  : null,
-                              onEditMessage: (m) => _editMessage(m),
-                            ),
-                          ),
+                          // 分页：窗口之前还有历史时，列表顶部给「加载更早」行
+                          // （照一代 AgentChatMessages 的 __load_older__ item）
+                          itemCount:
+                              messages.length + (c.hasOlderMessages ? 1 : 0),
+                          itemBuilder: (_, i) {
+                            // index 0 = 加载更早行；消息从 1 开始错位
+                            final headerOffset =
+                                c.hasOlderMessages ? 1 : 0;
+                            if (c.hasOlderMessages && i == 0) {
+                              return _LoadOlderRow(
+                                loading: c.isLoadingOlder,
+                                onTap: () {
+                                  // 【与一代 loadOlderPage + 二代 _stickBottom 兼容】
+                                  //   补页是「头部插入」：offset 轴不变但内容变长，
+                                  //   视口内条目会下移。等价原版 scrollToItem(added)：
+                                  //   补页前记 pixels；补页后头部增长量 =
+                                  //   新 maxScrollExtent - 旧 maxScrollExtent，
+                                  //   jumpTo(旧 pixels + 头部增量) 视线不跳。
+                                  //   期间挂起 _stickBottom，防 _stickGuard 抢滚动轴。
+                                  final beforePixels = _scroll.hasClients
+                                      ? _scroll.position.pixels
+                                      : 0.0;
+                                  final beforeMax = _scroll.hasClients
+                                      ? _scroll.position.maxScrollExtent
+                                      : 0.0;
+                                  final oldStick = _stickBottom;
+                                  _stickGuard = true;
+                                  c.loadOlderMessages();
+                                  WidgetsBinding.instance
+                                      .addPostFrameCallback((_) {
+                                    if (!mounted || !_scroll.hasClients) {
+                                      _stickGuard = false;
+                                      return;
+                                    }
+                                    final grew = _scroll
+                                            .position.maxScrollExtent -
+                                        beforeMax;
+                                    if (grew > 0) {
+                                      _scroll
+                                          .jumpTo(beforePixels + grew);
+                                    }
+                                    _stickGuard = false;
+                                    _stickBottom = oldStick;
+                                  });
+                                },
+                              );
+                            }
+                            final msgIndex = i - headerOffset;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _MessageRow(
+                                msg: messages[msgIndex],
+                                legacyUi: widget.legacyUi,
+                                controller: c,
+                                onRetry: c.phase == ChatPhase.error
+                                    ? c.retry
+                                    : null,
+                                onEditMessage: (m) => _editMessage(m),
+                              ),
+                            );
+                          },
                         ),
                       ),
               ),
@@ -462,7 +628,9 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 },
                 onSend: _send,
                 onStop: c.stop,
-                onAttach: _pickImage,
+                // 【加号 = ChatToolsSheet】照一代 toggleSidebar：
+                //   图片 / 文件双按钮 + 功能列表（终端/任务规划/清记录）。
+                onAttach: () => _openToolsSheet(c),
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),
@@ -526,6 +694,42 @@ class _LiveChatPageState extends State<LiveChatPage> {
       child: const QEmpty(
         icon: Icons.chat_bubble_outline,
         text: '开始对话吧\n输入任意问题，AI 会流式回复',
+      ),
+    );
+  }
+}
+
+/// 「加载更早的消息」行（照一代 AgentChatMessages.LoadOlderRow）。
+///
+/// 加载中只显示提示不响应点击（防重入的第二道闸，
+/// 第一道在 controller.loadOlderMessages 的 _loadingOlder）。
+class _LoadOlderRow extends StatelessWidget {
+  const _LoadOlderRow({required this.loading, required this.onTap});
+
+  final bool loading;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: loading ? null : onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        alignment: Alignment.center,
+        child: loading
+            ? SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation(AColors.accent),
+                ),
+              )
+            : Text(
+                '加载更早的消息',
+                style: TextStyle(fontSize: 13, color: AColors.faint),
+              ),
       ),
     );
   }

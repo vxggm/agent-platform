@@ -9,10 +9,15 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'ai/ai_client.dart';
+import 'agent/native_deployer.dart';
+import 'agent/proot_terminal.dart';
+import 'agent/screen_control_tool.dart';
+import 'agent/tool_registry.dart';
 import 'data/app_log.dart';
 import 'data/config_store.dart';
 import 'data/session_store.dart';
@@ -20,8 +25,10 @@ import 'theme/palette.dart';
 import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
 import 'ui/chat/chat_controller.dart';
+import 'ui/chat/floating_channel.dart';
 import 'ui/chat/live_chat_page.dart';
 import 'ui/chat/reasoning_picker.dart';
+import 'ui/chat/responsive_shell.dart' show kForceDesktopPreview;
 import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
@@ -111,6 +118,13 @@ class AgentPlatformApp extends StatelessWidget {
     final store = context.watch<ThemeStore>();
     AColors.sync(store.palette);
 
+    // 【桌面预览 → 锁横屏】
+    //   手机竖屏宽度 <600，expanded 三栏布局竖屏下不可用。
+    //   开启预览时锁定 landscapeLeft/Right；关闭恢复自由旋转。
+    //   桌面/Web 平台系统 UI 无旋转锁定概念，此调用是 no-op，
+    //   所以不需要平台分支。
+    _syncOrientation();
+
     return MaterialApp(
       title: 'Workspace2',
       debugShowCheckedModeBanner: false,
@@ -144,6 +158,22 @@ class AgentPlatformApp extends StatelessWidget {
         return child ?? const SizedBox.shrink();
       },
     );
+  }
+
+  /// 【桌面预览 → 锁横屏】
+  ///
+  /// 预览开着 = 锁 landscape 双向；关着 = 恢复自由旋转。
+  /// 每次 build 都同步：彩蛋切换开关后下一帧即生效。
+  /// iOS 未做（主人决定），桌面/Web 无旋转概念自动 no-op。
+  void _syncOrientation() {
+    if (kForceDesktopPreview) {
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations(const []);
+    }
   }
 
   ThemeData _buildTheme(APalette p, Brightness brightness) {
@@ -340,8 +370,10 @@ class _RootHostState extends State<_RootHost> {
   ///   默认的 platformDefault 在 Android 上可能走 Custom Tab，
   ///   externalApplication 才是明确的「交给系统浏览器」，跨平台行为一致。
   Future<void> _openShop() async {
-    // 一代常量：ChatStore.HUB_SHOP_URL
-    const shopUrl = 'https://agentpad.ddns.ge/shop';
+    // 一代常量真值：ChatStore.HUB_SHOP_URL（WalletStore.SHOP_URL 引用它）。
+    // ⚠ 之前误写成 https://agentpad.ddns.ge/shop —— 该地址后端根本没有
+    //   路由，浏览器打开就是 404。以一代源码为准修正。
+    const shopUrl = 'https://ds.xiaoman.top/liebiao/1BC00D1ED0F813B1';
     final uri = Uri.parse(shopUrl);
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -604,20 +636,52 @@ class _RootHostState extends State<_RootHost> {
       _config = cfg;
       _skipped = skipped;
       _sessions = sessions;
+      _booting = false;
       if (effective != null) {
         _chat = ChatController(
           config: effective,
           sessionId: latest?.id,
           title: latest?.title,
         );
+        _attachAgent(_chat!);
       }
-      _booting = false;
     });
+
+    // 【对话小窗】channel 服务端绑定（悬浮窗数据源）
+    if (_chat != null) FloatingChannel.bind(_chat!);
 
     // 消息体在 setState 之后再读，避免首帧等 IO。
     if (_chat != null && latest != null) {
       await _chat!.restore();
       if (mounted) setState(() {});
+    }
+  }
+
+  /// 【Agent 接线】部署 native（proot + pty so）→ 建工具注册表 → 注入。
+  ///
+  /// 【失败静默】部署失败（非 Android / assets 缺产物）= 纯流式模式，
+  ///   controller.specs 为空自动走原路径 —— 不硬凑。
+  Future<void> _attachAgent(ChatController c) async {
+    try {
+      final d = await NativeDeployer.deploy();
+      if (d == null) return;
+      // rootfs 由「下载环境」装（EnvCatalog），未装时 terminal 不可用，
+      // ToolRegistry.specs() 自动降级为文件/plan 工具。
+      final workspace =
+          '${(await getApplicationSupportDirectory()).path}/workspace';
+      c.attachAgentRegistry(ToolRegistry(
+        workspaceDir: workspace,
+        terminal: ProotTerminal(
+          prootPath: d.prootPath,
+          rootfsPath: '$workspace/rootfs',
+          ptySoPath: d.ptySoPath,
+        ),
+      )..registerScreenControl(
+          ScreenControlTool.create(),
+        ));
+      appLog.i('agent', 'Agent 工具层已接入（proot=${d.prootPath}）');
+    } catch (e) {
+      appLog.w('agent', 'Agent 接线失败（纯流式模式）：$e');
     }
   }
 
@@ -637,6 +701,7 @@ class _RootHostState extends State<_RootHost> {
     await _chat?.flush();
     final cfg = _config ?? _emptyConfig;
     final next = ChatController(config: cfg, sessionId: id, title: title);
+    _attachAgent(next);
     setState(() => _chat = next);
     await next.restore();
     if (!mounted) return;
@@ -649,7 +714,9 @@ class _RootHostState extends State<_RootHost> {
   Future<void> _newSession() async {
     await _chat?.flush();
     final cfg = _config ?? _emptyConfig;
-    setState(() => _chat = ChatController(config: cfg));
+    final next = ChatController(config: cfg);
+    _attachAgent(next);
+    setState(() => _chat = next);
     _goChat();
     _reloadSessions();
   }
@@ -761,6 +828,7 @@ class _RootHostState extends State<_RootHost> {
       for (final m in keepMsgs) {
         next.adoptMessage(m);
       }
+      _attachAgent(next);
       _chat = next;
     });
   }
@@ -925,7 +993,9 @@ class _RootHostState extends State<_RootHost> {
                 setState(() {
                   _skipped = true;
                   if (_chat == null) {
-                    _chat = ChatController(config: _emptyConfig);
+                    final next = ChatController(config: _emptyConfig);
+                    _attachAgent(next);
+                    _chat = next;
                   }
                 });
                 _goChat();
@@ -1013,10 +1083,29 @@ class _RootHostState extends State<_RootHost> {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '6.0.0',
+              version: '6.1.0',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenProfile: () => _pushRoute(AppRoute.profile),
+              // 【钱包/关于接真实路由】
+              //   之前没传（null），设置页点这两行毫无反应。
+              //   钱包进独立 WalletPage（余额+兑换+购买），不再直接跳浏览器。
+              onOpenWallet: () => _pushRoute(AppRoute.wallet),
+              onOpenAbout: () => _pushRoute(AppRoute.about),
+            );
+
+          case AppRoute.wallet:
+            return WalletPage(
+              api: _walletApi,
+              loggedIn: _loggedIn,
+              onBack: () => _shellKey.currentState?.pop(),
+              onOpenShop: _openShop,
+            );
+
+          case AppRoute.about:
+            return AboutPage(
+              version: '6.1.0',
+              onBack: () => _shellKey.currentState?.pop(),
             );
 
           case AppRoute.profile:
@@ -1043,7 +1132,7 @@ class _RootHostState extends State<_RootHost> {
                 if (!mounted) return;
                 _shellKey.currentState?.pop();
               },
-              onOpenWallet: () => _openShop(),
+              onOpenWallet: () => _pushRoute(AppRoute.wallet),
               onOpenMarket: () => _pushRoute(AppRoute.market),
               onOpenForum: () => _pushRoute(AppRoute.forum),
               // 未登录时的入口：直接进登录页；注册页用 initialRegister 切过去
