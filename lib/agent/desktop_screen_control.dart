@@ -17,6 +17,7 @@
 import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart' as pffi;
 
@@ -129,7 +130,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
   int _gx(Object? v) => (((v as num?) ?? 0).toDouble() / 1000 * (_screenW ?? 1920)).round();
   int _gy(Object? v) => (((v as num?) ?? 0).toDouble() / 1000 * (_screenH ?? 1080)).round();
 
-  String _await(Future<bool> f) async => (await f)
+  Future<String> _await(Future<bool> f) async => (await f)
       ? '{"success":true}'
       : '{"success":false,"error":"操作失败"}';
 
@@ -152,7 +153,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
   static const _inputSize = 40;
 
   void _winMouse(int flags, int dx, int dy, int mouseData) {
-    final buf = ffi.malloc<ffi.Uint8>(_inputSize);
+    final buf = pffi.malloc<ffi.Uint8>(_inputSize);
     final p = buf.asTypedList(_inputSize);
     p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0; // type = INPUT_MOUSE(0)
     // dx/dy (LONG, offset 4/8), mouseData (12), flags (16), time (20)
@@ -162,7 +163,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
     bd.setInt32(12, mouseData, Endian.little);
     bd.setUint32(16, flags, Endian.little);
     _sendInput(buf, 1, _inputSize);
-    ffi.malloc.free(buf);
+    pffi.malloc.free(buf);
   }
 
   static const _mouseMove = 0x0001;
@@ -209,19 +210,19 @@ class DesktopScreenControl implements ScreenControlExecutor {
   }
 
   void _winKey(int vk, bool down) {
-    final buf = ffi.malloc<ffi.Uint8>(_inputSize);
+    final buf = pffi.malloc<ffi.Uint8>(_inputSize);
     final p = buf.asTypedList(_inputSize);
     final bd = pffi.ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
     p[0] = 1; // INPUT_KEYBOARD
     bd.setUint16(4, vk, Endian.little); // wVk
     bd.setUint32(8, down ? 0 : 2, Endian.little); // dwFlags: KEYEVENTF_KEYUP=2
     _sendInput(buf, 1, _inputSize);
-    ffi.malloc.free(buf);
+    pffi.malloc.free(buf);
   }
 
   Future<bool> _winType(String text) async {
     // ToUnicode：逐字符 shift 状态太复杂，用 SendInput 的 KEYEVENTF_UNICODE
-    final buf = ffi.malloc<ffi.Uint8>(_inputSize);
+    final buf = pffi.malloc<ffi.Uint8>(_inputSize);
     final p = buf.asTypedList(_inputSize);
     final bd = pffi.ByteData.view(p.buffer, p.offsetInBytes, _inputSize);
     for (final rune in text.runes) {
@@ -232,7 +233,7 @@ class DesktopScreenControl implements ScreenControlExecutor {
       bd.setUint32(8, 2 | 4, Endian.little); // KEYUP | UNICODE
       _sendInput(buf, 1, _inputSize);
     }
-    ffi.malloc.free(buf);
+    pffi.malloc.free(buf);
     return true;
   }
 
@@ -452,8 +453,8 @@ class DesktopScreenControl implements ScreenControlExecutor {
           final lines = (r.stdout as String).trim().split('\n').where((l) => l.isNotEmpty);
           var i = 0;
           for (final l in lines.take(30)) {
-            if (i > 0) sb.append(',');
-            sb.append('{"index":$i,"label":"${l.replaceAll('"', "'")}"}');
+            if (i > 0) sb.write(',');
+            sb.write('{"index":$i,"label":"${l.replaceAll('"', "'")}"}');
             i++;
           }
         }
@@ -464,14 +465,14 @@ class DesktopScreenControl implements ScreenControlExecutor {
         final lines = (r.stdout as String).trim().split(', ');
         var i = 0;
         for (final l in lines.take(30)) {
-          if (i > 0) sb.append(',');
-          sb.append('{"index":$i,"label":"$l"}');
+          if (i > 0) sb.write(',');
+          sb.write('{"index":$i,"label":"$l"}');
           i++;
         }
       }
       // Windows: EnumWindows 绑定较重，P2 接入
     } catch (_) {}
-    sb.append(']}');
+    sb.write(']}');
     return sb.toString();
   }
 
@@ -488,13 +489,13 @@ class DesktopScreenControl implements ScreenControlExecutor {
             .take(50);
         var i = 0;
         for (final n in names) {
-          if (i > 0) sb.append(',');
-          sb.append('{"name":"$n"}');
+          if (i > 0) sb.write(',');
+          sb.write('{"name":"$n"}');
           i++;
         }
       }
     } catch (_) {}
-    sb.append(']}');
+    sb.write(']}');
     return sb.toString();
   }
 }

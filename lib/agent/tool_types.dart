@@ -22,8 +22,27 @@ enum ToolPlatform {
 }
 
 /// 工具规格（发给模型的 function 定义）。
+///
+/// 【为什么同时提供位置参数构造】
+///   tool_registry.dart 里的 `_specXxx` 常量全部是照一代 Kotlin
+///   `ToolSpec(name, description, schema)` 的位置参数写法平移过来的。
+///   Dart 只有命名参数时那些调用一个都编不过
+///   （Too many positional arguments: 0 allowed, but 3 found）。
+///   与其把 20 多处调用逐条改成命名参数（改错一处就静默走偏），
+///   不如在这里提供一个位置参数构造，语义与一代完全一致：
+///     位置顺序 = name, description, parametersSchema
+///   platform 仍是命名可选，只有 Android 专属工具会传。
 class ToolSpec {
-  const ToolSpec({
+  /// 位置参数构造（照一代 ToolSpec(name, description, schema)）。
+  const ToolSpec(
+    this.name,
+    this.description,
+    this.parametersSchema, {
+    this.platform = ToolPlatform.all,
+  });
+
+  /// 命名参数构造（新代码推荐用这个，可读性更好）。
+  const ToolSpec.named({
     required this.name,
     required this.description,
     required this.parametersSchema,

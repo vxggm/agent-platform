@@ -150,8 +150,6 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
           ),
-            ),
-          ),
 
           // ---------------- 模型与渠道 ----------------
           const QSectionTitle('模型与渠道'),

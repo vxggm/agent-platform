@@ -100,7 +100,7 @@ class ProotTerminal implements TerminalExecutor {
     var killed = false;
     final timer = Timer(Duration(milliseconds: timeoutMs), () {
       killed = true;
-      p.kill(ProcessSignal.sigKILL);
+      p.kill(ProcessSignal.sigkill);
     });
 
     final code = await p.exitCode;

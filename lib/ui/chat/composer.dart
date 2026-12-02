@@ -331,7 +331,7 @@ class _AgentComposerState extends State<AgentComposer> {
               children: [
                 if (!widget.floatingMode)
                   _ActionIconButton(
-                    onTap: _showAttachMenu,
+                    onTap: widget.onAttach,
                     icon: Icons.add,
                     tooltip: '添加附件',
                   ),

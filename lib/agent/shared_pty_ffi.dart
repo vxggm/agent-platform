@@ -17,6 +17,8 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart' as pffi;
+
 import 'tool_registry.dart' show TerminalExecutor;
 
 // ---------------- C 签名 ----------------
@@ -44,19 +46,19 @@ typedef _PtyKillD = void Function(int);
 
 /// 一个活着的 pty 会话。
 class PtySession {
-  PtySession._(this._bind, this.master, this.pid, this.ffi);
+  PtySession._(this._bind, this.master, this.pid, this.lib);
 
   final _ShxBinds _bind;
   final int master;
   final int pid;
-  final ffi.DynamicLibrary ffi;
+  final ffi.DynamicLibrary lib;
 
   bool _closed = false;
 
   /// 非阻塞读一轮输出。返回字节数（0 = 暂无数据，-1 = 出错/已关）。
   int read(Uint8List buf) {
     if (_closed) return -1;
-    final p = ffi.malloc<ffi.Uint8>(buf.length);
+    final p = pffi.malloc<ffi.Uint8>(buf.length);
     try {
       final n = _bind.read(master, p, buf.length);
       if (n > 0) {
@@ -66,7 +68,7 @@ class PtySession {
       }
       return n;
     } finally {
-      ffi.malloc.free(p);
+      pffi.malloc.free(p);
     }
   }
 
@@ -81,14 +83,14 @@ class PtySession {
   void write(String text) {
     if (_closed) return;
     final bytes = utf8.encode(text);
-    final p = ffi.malloc<ffi.Uint8>(bytes.length);
+    final p = pffi.malloc<ffi.Uint8>(bytes.length);
     try {
       for (var i = 0; i < bytes.length; i++) {
         p[i] = bytes[i];
       }
       _bind.write(master, p, bytes.length);
     } finally {
-      ffi.malloc.free(p);
+      pffi.malloc.free(p);
     }
   }
 
@@ -240,11 +242,11 @@ class SharedTerminal implements TerminalExecutor {
       final wp = libc.lookupFunction<
           ffi.Int32 Function(ffi.Int32, ffi.Pointer<ffi.Int32>, ffi.Int32),
           int Function(int, ffi.Pointer<ffi.Int32>, int)>('waitpid');
-      final status = ffi.malloc<ffi.Int32>();
+      final status = pffi.malloc<ffi.Int32>();
       try {
         return wp(pid, status, 1 /* WNOHANG */);
       } finally {
-        ffi.malloc.free(status);
+        pffi.malloc.free(status);
       }
     } catch (_) {
       return 0;
@@ -255,7 +257,7 @@ class SharedTerminal implements TerminalExecutor {
 
   ffi.Pointer<ffi.Char> _cStr(String s) {
     final units = utf8.encode(s);
-    final p = ffi.malloc<ffi.Uint8>(units.length + 1);
+    final p = pffi.malloc<ffi.Uint8>(units.length + 1);
     for (var i = 0; i < units.length; i++) {
       p[i] = units[i];
     }
@@ -264,7 +266,7 @@ class SharedTerminal implements TerminalExecutor {
   }
 
   ffi.Pointer<ffi.Pointer<ffi.Char>> _cPtrArray(List<ffi.Pointer<ffi.Char>> l) {
-    final p = ffi.malloc<ffi.Pointer<ffi.Char>>(l.length);
+    final p = pffi.malloc<ffi.Pointer<ffi.Char>>(l.length);
     for (var i = 0; i < l.length; i++) {
       p[i] = l[i];
     }

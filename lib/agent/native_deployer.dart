@@ -6,6 +6,7 @@
 //     exec 都要求真实文件路径 + x 权限
 //   · 拷到 filesDir 后加 0700，版本比对后增量覆盖
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/services.dart' show rootBundle;

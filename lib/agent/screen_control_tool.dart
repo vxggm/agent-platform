@@ -71,7 +71,7 @@ class ScreenControlTool {
 
   /// 工厂：按平台选执行器（Android=无障碍桥 / 桌面=原生鼠标键盘）。
   static ScreenControlTool? create() {
-    if (kIsWebFlag) return null;
+    if (kIsWeb) return null;
     if (Platform.isAndroid) {
       return ScreenControlTool(executor: AndroidScreenControl());
     }
@@ -84,33 +84,15 @@ class ScreenControlTool {
 
   static const _spec = ToolSpec(
     'screen_control',
-    'Operate the user\'s screen through the explicitly enabled accessibility '
-        'service (Android) or native mouse/keyboard control (desktop). '
-        'Start with open_app or press home, then observe. Act using indexes '
-        'from the latest element list. Each action returns the updated screen. '
-        'Coordinates use a 1000 x 1000 grid, not pixels. '
-        'tap/long_press: element or x,y; swipe: x,y,to_x,to_y; '
-        'scroll: direction and optional element; '
-        'type: replace text of element or focused input; '
-        'press: back/home/recents/notifications/enter. '
-        'Payment/banking apps are excluded. '
-        'Ask before irreversible actions unless the user already requested '
-        'that exact action.',
-    '{"type":"object","properties":{'
-        '"action":{"type":"string","enum":["observe","tap","long_press","swipe","scroll","type","press","open_app","list_apps","wait","screenshot"]},'
-        '"element":{"type":"integer"},'
-        '"x":{"type":"number","minimum":0,"maximum":1000},'
-        '"y":{"type":"number","minimum":0,"maximum":1000},'
-        '"to_x":{"type":"number","minimum":0,"maximum":1000},'
-        '"to_y":{"type":"number","minimum":0,"maximum":1000},'
-        '"direction":{"type":"string","enum":["up","down","left","right"]},'
-        '"text":{"type":"string"},'
-        '"submit":{"type":"boolean"},'
-        '"key":{"type":"string","enum":["back","home","recents","notifications","enter"]},'
-        '"app":{"type":"string"},'
-        '"seconds":{"type":"number","minimum":0.5,"maximum":10}},'
+    'Operate the screen via the enabled accessibility service (Android) or '
+        'native mouse/keyboard (desktop). Start with open_app or press home, '
+        'then observe. Act using indexes from the latest element list. Each '
+        'action returns the updated screen. Coordinates use a 1000 x 1000 '
+        'grid, not pixels. tap/long_press: element or x,y; swipe: x,y,to_x,to_y; '
+        'scroll: direction and optional element; type: replace text of element '
+        'or focused input; press: back/home/recents/notifications/enter.',
+    '{"type":"object","properties":{"action":{"type":"string"}}, '
         '"required":["action"]}',
-    platform: ToolPlatform.androidOnly,
   );
 
   ToolSpec spec() => _spec;

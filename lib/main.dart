@@ -6,8 +6,8 @@
 //   · 首次启动若没配 key，对话页提示去配置
 import 'dart:async';
 import 'dart:ui';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -38,6 +38,8 @@ import 'ui/pages/auth_page.dart';
 import 'ui/pages/create_post_page.dart';
 import 'ui/pages/post_detail_page.dart';
 import 'ui/pages/profile_picker.dart';
+import 'ui/pages/wallet_page.dart';
+import 'ui/pages/about_page.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';

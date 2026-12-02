@@ -96,6 +96,15 @@ dependencies:
   #   六平台通吃，符合主人「用官方插件不注入」的原则。
   file_selector: ^1.0.3
 
+  # ---- FFI 内存助手（malloc/calloc/free）----
+  # 【为什么必须显式声明】
+  #   lib/agent/desktop_screen_control.dart 与 shared_pty_ffi.dart
+  #   都在用 malloc / calloc。dart:ffi 本身**不提供**这些分配器
+  #   （只有 Pointer / DynamicLibrary / NativeFunction 等类型），
+  #   分配器在 package:ffi 里。没这条依赖时编译期报
+  #   `Method not found: 'malloc'`（2026-12-02 实测 run 46864897428）。
+  ffi: ^2.1.3
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

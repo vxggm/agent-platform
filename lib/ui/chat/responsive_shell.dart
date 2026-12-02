@@ -242,7 +242,7 @@ class _ResponsiveChatShellState extends State<ResponsiveChatShell> {
     return SessionSidebar(
       sessions: widget.sessions,
       currentId: widget.currentId,
-      onOpen: withAutoClose(widget.onOpenSession) ?? widget.onOpenSession,
+      onOpen: widget.onOpenSession,
       onClose: isPersistent
           ? null
           : () => _scaffoldKey.currentState?.closeDrawer(),
