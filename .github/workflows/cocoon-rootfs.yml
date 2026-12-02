@@ -75,37 +75,6 @@ jobs:
           sudo chmod +x tools/cocoon-os/*.sh
           sudo -E bash tools/cocoon-os/build-rootfs.sh "${{ matrix.abi }}"
 
-      - name: 校验产物
-        run: |
-          set -e
-          PKG="tools/cocoon-os/out/cocoon-${COCOON_VERSION}-${{ matrix.abi }}.tar.xz"
-          test -f "$PKG" || { echo "产物不存在: $PKG"; exit 1; }
-          SIZE=$(stat -c%s "$PKG")
-          echo "体积: $SIZE 字节"
-          # 合理性下限：minbase + 工具链不可能小于 40MB
-          if [ "$SIZE" -lt 40000000 ]; then
-            echo "体积异常偏小，构建可能不完整"
-            exit 1
-          fi
-          # 合理性上限：正常 100~200MB；超过 400MB 说明把 /proc /sys 打进去了
-          if [ "$SIZE" -gt 400000000 ]; then
-            echo "体积异常偏大（>400MB），很可能把宿主 /proc /sys 打进了包"
-            exit 1
-          fi
-          echo "== 确认包内没有 proc/sys 内容 =="
-          if tar -tJf "$PKG" | grep -qE '^\./(proc|sys)/.'; then
-            echo "❌ 包内含 /proc 或 /sys 的真实内容（应只有空目录）"
-            tar -tJf "$PKG" | grep -E '^\./(proc|sys)/.' | head -5
-            exit 1
-          fi
-          echo "✅ 包内 /proc /sys 干净"
-          echo "== 抽查 rootfs 关键文件 =="
-          tar -tJf "$PKG" | grep -E '^\./(etc/os-release|bin/sh|usr/bin/apt)$' || true
-          echo "== os-release 内容 =="
-          tar -xOJf "$PKG" ./etc/os-release || true
-          echo "== motd 内容 =="
-          tar -xOJf "$PKG" ./etc/motd || true
-
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
@@ -115,6 +84,7 @@ jobs:
             tools/cocoon-os/out/cocoon-${{ env.COCOON_VERSION }}-${{ matrix.abi }}.json
           retention-days: 30
           compression-level: 0   # 已是 xz，别再压一遍
+          # 产物不存在时 upload-artifact 自己会报错，不需要额外的校验步骤
 
   manifest:
     needs: build

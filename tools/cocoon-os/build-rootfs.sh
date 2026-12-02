@@ -33,9 +33,13 @@ OS_NAME="Cocoon AI OS"
 OS_VERSION="1.0"
 MIRROR="${MIRROR:-https://deb.debian.org/debian}"
 SUITE="${SUITE:-trixie}"
-ROOTFS="rootfs-$ABI"
-OUT="out"
+ROOTFS=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# ⚠ OUT / ROOTFS 必须锚定到脚本所在目录，不能用相对路径
+#   （2026-12-02 CI 实测：CI 在 repo 根跑脚本，产物落 ./out/，
+#    而校验步骤去 tools/cocoon-os/out/ 找 → "产物不存在"）
+OUT="$SCRIPT_DIR/out"
+ROOTFS="$SCRIPT_DIR/rootfs-$ABI"
 
 echo "=========================================="
 echo " Cocoon AI OS ${OS_VERSION}"

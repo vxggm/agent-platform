@@ -19,10 +19,28 @@
 //   完整 Debian，用户表和主机名都是自己的，被 Android 覆盖会出问题。
 //   所以这里用 -r 自己逐个 -b，精确控制哪些该来自宿主。
 //
-// 【/proc 怎么处理（主人 2026-12-02 追问）】
+// 【/proc 怎么处理（主人 2026-12-02 追问 + 实测修正）】
 //   /proc 是内核虚拟文件系统，rootfs 里放空目录毫无意义。
 //   必须把宿主的 /proc bind 进来，服务才能拿到 /proc/self/*、
 //   /proc/cpuinfo、/proc/meminfo 这些。
+//
+//   【Android 上的真实权限边界（2026-12-02 本机实测，不是推测）】
+//     /proc/1/            → Permission denied（Android init，SELinux 拦）
+//     /proc/[0-9]*        → 只有 9 个目录（hidepid + 同 uid 隔离）
+//     这 9 个的 cmdline   → 全部可读
+//     /proc/self/         → 49 个条目全部可读
+//     /proc/loadavg       → 可读
+//     /proc/stat          → 可读（全局 CPU 时间）
+//     /proc/uptime        → 可读
+//     /proc/meminfo       → 可读（MemTotal 3.57GB）
+//     /proc/cpuinfo       → 可读（8 核）
+//
+//   【所以容器里的实际效果】
+//     nproc        → 8          ✅ 真实核数，编译能并行
+//     free -h      → 真实内存    ✅
+//     ps aux       → 只有容器自己的进程（干净，看不到整个 Android）
+//     cat /proc/1/ → Permission denied（正常，容器里也没有 PID 1）
+//
 //   做不到的：写 /proc/sys/*（无权限）、cgroup 隔离、PID namespace
 //   —— 这是 proot 的物理上限，不是配置问题。
 import 'dart:async';
