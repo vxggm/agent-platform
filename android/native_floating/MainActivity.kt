@@ -142,10 +142,14 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             "open_app" -> {
                 val app = args["app"] as? String ?: ""
                 val pm = packageManager
+                // 【getApplicationLabel 收 ApplicationInfo 不是 PackageInfo】
+                //   正确链路：PackageInfo.applicationInfo → label。
                 val pkg = runCatching {
                     pm.getInstalledPackages(0).firstOrNull {
                         it.packageName.contains(app, true) ||
-                            pm.getApplicationLabel(it).toString().contains(app, true)
+                            it.applicationInfo?.let { ai ->
+                                pm.getApplicationLabel(ai).toString()
+                            }?.contains(app, true) == true
                     }?.packageName ?: app
                 }.getOrDefault(app)
                 val ok = svc.openApp(pkg)
@@ -159,9 +163,12 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                 val json = StringBuilder("{\"success\":true,\"apps\":[")
                 apps.forEachIndexed { i, it ->
                     if (i > 0) json.append(",")
+                    val name = it.applicationInfo?.let { ai ->
+                        pm.getApplicationLabel(ai).toString()
+                    } ?: it.packageName
                     json.append("{\"pkg\":\"").append(it.packageName)
                         .append("\",\"name\":\"")
-                        .append(pm.getApplicationLabel(it).toString().replace("\"", "\\\""))
+                        .append(name.replace("\"", "\\\""))
                         .append("\"}")
                 }
                 json.append("]}")

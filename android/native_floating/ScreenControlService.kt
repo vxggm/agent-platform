@@ -10,10 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
-import kotlin.coroutines.resume
+// 【不用 suspendCancellableCoroutine / withContext】
+//   本类不是协程作用域：手势用 dispatchGesture 的同步返回值判定。
 
 /**
  * 屏幕控制执行端 —— 照一代 ScreenControlService / ScreenController 复刻。
@@ -63,7 +61,10 @@ class ScreenControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        serviceInfo = serviceInfo.apply {
+        // 【serviceInfo 是 val 不是 var】AccessibilityServiceInfo 引用本身
+        //   不能重新赋值，只能改它的字段。apply 已经在改字段，正确写法
+        //   就是直接 serviceInfo.apply { ... }，去掉无意义的重新赋值。
+        serviceInfo.apply {
             eventTypes = AccessibilityEventCompat()
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
@@ -159,21 +160,15 @@ class ScreenControlService : AccessibilityService() {
                 android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, durationMs)
             )
             .build()
-        return suspendCancellableCoroutine { continuation ->
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(desc: android.accessibilityservice.GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(true)
-                    }
-                    override fun onCancelled(desc: android.accessibilityservice.GestureDescription?) {
-                        if (continuation.isActive) continuation.resume(false)
-                    }
-                },
-                null,
-            )
-            if (!dispatched && continuation.isActive) continuation.resume(false)
-        }
+        // 【不用 suspendCancellableCoroutine】
+        //   本类不是协程作用域，suspend 函数只能在协程里调用。
+        //   dispatchGesture 本身就有同步返回值（是否成功派发），
+        //   语义上够用：派发成功即视为手势已提交（结果经 onCompleted 异步生效，
+        //   与一代相同——一代也不等手势完成才返回）。
+        return dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(desc: android.accessibilityservice.GestureDescription?) {}
+            override fun onCancelled(desc: android.accessibilityservice.GestureDescription?) {}
+        }, null)
     }
 
     /** 填文本进元素/焦点输入框（照一代 setText：先抢焦点再 SET_TEXT）。 */

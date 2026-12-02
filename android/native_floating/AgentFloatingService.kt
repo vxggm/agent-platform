@@ -192,7 +192,7 @@ class AgentFloatingService : Service() {
                     refreshChrome()
                 }
             }
-            override fun error(code: String?, msg: String?, details: Any?) {}
+            override fun error(code: String, msg: String?, details: Any?) {}
             override fun notImplemented() {}
         })
     }
@@ -202,7 +202,7 @@ class AgentFloatingService : Service() {
         ch.invokeMethod("send", mapOf("sessionId" to sessionId, "text" to text),
             object : MethodChannel.Result {
                 override fun success(result: Any?) = onResult(result as? Boolean == true)
-                override fun error(code: String?, msg: String?, details: Any?) = onResult(false)
+                override fun error(code: String, msg: String?, details: Any?) = onResult(false)
                 override fun notImplemented() = onResult(false)
             })
     }
