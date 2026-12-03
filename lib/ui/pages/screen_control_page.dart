@@ -153,7 +153,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
           const SizedBox(height: QSpace.lg),
           const QSectionTitle('开启后 AI 能做什么'),
           QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· 读取屏幕上的元素（按钮/输入框/文字）',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),
@@ -176,7 +176,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
           QCard(
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
+                children: [
                   Row(children: [
                     Icon(Icons.gpp_good_outlined, color: AColors.success, size: 18),
                     SizedBox(width: QSpace.sm),

@@ -148,7 +148,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           const QSectionTitle('本机适用'),
           if (card == null)
             QCard(
-              child: Column(children: const [
+              child: Column(children: [
                 Icon(Icons.desktop_windows_outlined, size: 40, color: AColors.muted),
                 SizedBox(height: QSpace.md),
                 Text('当前平台不需要下载 rootfs（桌面走系统 shell）',
