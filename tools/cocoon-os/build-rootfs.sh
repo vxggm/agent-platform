@@ -148,16 +148,28 @@ chroot "$ROOTFS" /bin/bash -c '
     libxml2-dev libxslt1-dev libyaml-dev
 
   # ---- 调试与监控 ----
-  apt-get install -y --no-install-recommends \
-    strace ltrace lsof htop tmux screen
+  # 【必须容忍个别包不存在】2026-12-04 run#10 实测：
+  #   Debian 13 trixie 已移除 ltrace，apt-get install 直接
+  #     E: Unable to locate package ltrace
+  #   退出码 100 → 整个 armhf 架构构建失败。
+  #   这类「可选工具」缺一个不该让 141MB 的 rootfs 构建全废，
+  #   所以逐个装 + 忽略失败；真装上了就有，装不上就算了。
+  for pkg in strace ltrace lsof htop tmux screen; do
+    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
+      echo "    ⚠ 跳过 $pkg（当前 suite 无此包）"
+  done
 
   # ---- 网络诊断 ----
-  apt-get install -y --no-install-recommends \
-    netcat-openbsd dnsutils iputils-ping traceroute jq bc
+  for pkg in netcat-openbsd dnsutils iputils-ping traceroute jq bc; do
+    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
+      echo "    ⚠ 跳过 $pkg"
+  done
 
   # ---- 更多解压格式（zip/unzip 已有）----
-  apt-get install -y --no-install-recommends \
-    p7zip-full unrar-free
+  for pkg in p7zip-full unrar-free; do
+    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
+      echo "    ⚠ 跳过 $pkg"
+  done
 
   # ---- 清理：只清 apt 缓存和纯文本文档 ----
   apt-get clean
