@@ -40,7 +40,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   double? _progress;
   int _received = 0;
   int _total = 0;
-  int _entries = 0;
   String _status = '';
   String? _error;
 
@@ -49,7 +48,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   bool get _busy =>
       _phase == InstallPhase.resolving ||
       _phase == InstallPhase.downloading ||
-      _phase == InstallPhase.verifying ||
       _phase == InstallPhase.extracting;
 
   @override
@@ -81,7 +79,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       _progress = null;
       _received = 0;
       _total = 0;
-      _entries = 0;
       _status = '准备中…';
       _error = null;
     });
@@ -109,7 +106,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
             _progress = p.phase == InstallPhase.downloading ? p.progress : null;
             _received = p.received;
             _total = p.total;
-            _entries = p.entries;
             if (p.message.isNotEmpty) _status = p.message;
           });
         },
@@ -245,13 +241,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                                   TextStyle(fontSize: 11, color: AColors.faint),
                             ),
                           ),
-                        if (_phase == InstallPhase.extracting && _entries > 0)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text('已解 ${_entries} 条',
-                                style: TextStyle(
-                                    fontSize: 11, color: AColors.faint)),
-                          ),
                         if (_error != null)
                           Container(
                             width: double.infinity,
@@ -342,8 +331,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         return '解析直链';
       case InstallPhase.downloading:
         return '下载中';
-      case InstallPhase.verifying:
-        return '校验中';
       case InstallPhase.extracting:
         return '解包中';
       case InstallPhase.done:
