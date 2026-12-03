@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class ScreenControlPage extends StatefulWidget {
@@ -152,8 +152,8 @@ class _ScreenControlPageState extends State<ScreenControlPage>
           ),
           const SizedBox(height: QSpace.lg),
           const QSectionTitle('开启后 AI 能做什么'),
-          const QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          QCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
               Text('· 读取屏幕上的元素（按钮/输入框/文字）',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),
