@@ -339,6 +339,45 @@ def patch_manifests(root: pathlib.Path) -> None:
                     )
                     print(f"  {p.name}: +{perm.split('.')[-1]}")
 
+            # ---- 完整储存权限（主人 2026-12-03 指令，照一代方案）----
+            #   Android 10 及以下：WRITE_EXTERNAL_STORAGE（maxSdkVersion=29，
+            #     11+ 系统自动忽略）+ application 上 requestLegacyExternalStorage
+            #     （targetSdk=30 时对 legacy 视图仍生效的兜底）。
+            #   Android 11+：MANAGE_EXTERNAL_STORAGE（所有文件访问），
+            #     需用户在设置页手动授予（MainActivity 通道 requestManageStorage）。
+            if "src/main" in str(p):
+                perms_2add = [
+                    '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"'
+                    ' android:maxSdkVersion="29"/>',
+                    '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"'
+                    ' tools:ignore="ScopedStorage"/>',
+                ]
+                for pd in perms_2add:
+                    head = pd.split('name="')[1].split('"')[0]
+                    if head not in s and "</manifest>" in s:
+                        s = s.replace(
+                            "</manifest>",
+                            f"    {pd}\n</manifest>",
+                        )
+                        print(f"  {p.name}: +{head.split('.')[-1]}")
+                # tools 命名空间（tools:ignore 需要）
+                if "xmlns:tools" not in s and "<manifest" in s:
+                    s = re.sub(
+                        r"<manifest(\s|\n)",
+                        '<manifest xmlns:tools="http://schemas.android.com/tools"\\1',
+                        s,
+                        count=1,
+                    )
+                # legacy 储存视图（Android 10 兼容）
+                if "requestLegacyExternalStorage" not in s and "<application" in s:
+                    s = re.sub(
+                        r"<application(\s|\n)",
+                        '<application android:requestLegacyExternalStorage="true"\\1',
+                        s,
+                        count=1,
+                    )
+                    print(f"  {p.name}: +requestLegacyExternalStorage")
+
         p.write_text(s, encoding="utf-8")
 
 

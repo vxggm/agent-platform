@@ -20,7 +20,7 @@ import 'dart:math';
 import 'package:encrypt/encrypt.dart' as enc_lib;
 
 class FeijipanParser {
-  FeijipanParser();
+  FeijipanParser._();
 
   static const String _aesKey = 'dingHao-disk-app';
   static const String _api = 'https://api.feijipan.com/ws';
@@ -176,18 +176,24 @@ class FeijipanParser {
         'fileId': fileId,
       });
     } finally {
-      client.close();
+      client.close(forceClose: true);
     }
   }
 
-  /// 一步到位：分享链接 → 第一个文件的直链 JSON。
-  Future<String> resolve(String shareUrl) async {
+  /// 一步到位：分享链接 → 匹配 [nameContains] 的第一个文件直链 JSON。
+  ///   主人 2026-12-03 把 4 个架构包整合进一个分享（WEftisVb），
+  ///   必须按文件名挑（如 'arm64-v8a'），不能 files.first（会拿到别人的包）。
+  Future<String> resolve(String shareUrl, {String nameContains = ''}) async {
     final shareKey = shareUrl.trim().replaceAll(RegExp(r'/+$'), '').split('/').last;
     final files = await listFiles(shareUrl);
-    if (files.isEmpty) {
-      throw FeijipanException('分享内没有可下载的文件（shareKey=$shareKey）');
+    final matched = nameContains.isEmpty
+        ? files
+        : files.where((f) => f.name.contains(nameContains)).toList();
+    if (matched.isEmpty) {
+      throw FeijipanException('分享内没有匹配 "$nameContains" 的文件'
+          '（共 ${files.length} 个：${files.take(5).map((f) => f.name).join(', ')}）');
     }
-    final f = files.first;
+    final f = matched.first;
     return resolveFile(shareKey, f.fileId,
         userId: f.userId, name: f.name);
   }
@@ -226,7 +232,7 @@ class FeijipanParser {
       final body = await resp.transform(utf8.decoder).join();
       return body;
     } finally {
-      client.close();
+      client.close(forceClose: true);
     }
   }
 }

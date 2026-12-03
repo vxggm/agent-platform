@@ -7,9 +7,8 @@
 //   同一条流。本桥是唯一入口，谁要终端都从这里拿。
 //
 // 【加载策略】
-//   Android: DynamicLibrary.open('libshxpty-arm64.so') —— CI 产物放
-//     /data/data/<pkg>/files/ 下按 ABI 选名 dlopen（不走 jniLibs，
-//     因为 so 是按需下发的资产，不随 APK 瘦身策略走）。
+//   Android: DynamicLibrary.open('libshxpty.so') —— so 已进 APK jniLibs/，
+//     Android 按 ABI 自动给对应那份（不再需要 -arm64 后缀挑名）。
 //   桌面: 尚未编译 so，open 失败时 terminal.isAvailable = false，
 //     工具面如实降级，不硬凑。
 import 'dart:convert';
@@ -274,12 +273,6 @@ class SharedTerminal implements TerminalExecutor {
   }
 }
 
-/// 当前 ABI 对应的 so 文件名（CI 产物命名：libshxpty-<abi>.so）。
-String shxPtySoName() {
-  if (Platform.isAndroid) {
-    final abi = Platform.operatingSystemVersion; // 无法直接拿 ABI，走 __ANDROID_API__ 不现实
-    // 简单可靠方案：先试 arm64，再试 arm32
-    return 'libshxpty-arm64.so';
-  }
-  return 'libshxpty-arm64.so'; // 桌面暂未编译
-}
+/// 当前 so 文件名（jniLibs 方案：Android 按运行时 ABI 自动选，
+///   固定叫 libshxpty.so，不再带 -arm64 后缀）。
+String shxPtySoName() => 'libshxpty.so';

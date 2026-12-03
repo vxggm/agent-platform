@@ -110,10 +110,6 @@ dependencies:
   # encrypt 包底层是 pointycastle，纯 Dart 六端通吃。
   encrypt: ^5.0.3
 
-  # ---- zip 解压（rootfs 包从小飞机下载后是 zip 壳）----
-  # 纯 Dart 实现，不依赖平台解压工具。
-  archive: ^3.6.1
-
 dev_dependencies:
   flutter_test:
     sdk: flutter

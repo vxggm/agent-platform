@@ -20,6 +20,72 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // 【nativeLibraryDir】jniLibs 迁移后 Dart 需要知道 so 的真实路径
+        //   （/data/app/.../lib/<abi>/，系统保证可 exec，无需 chmod）。
+        //   Dart 侧拿不到 applicationInfo，走这条通道拿。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/system")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
+                    "isManageStorageGranted" -> {
+                        // Android 11+（R+）：Environment.isExternalStorageManager()
+                        // Android 10-：WRITE_EXTERNAL_STORAGE runtime 权限由 Dart 侧处理
+                        result.success(
+                            android.os.Build.VERSION.SDK_INT < 30 ||
+                                android.os.Environment.isExternalStorageManager()
+                        )
+                    }
+                    "requestManageStorage" -> {
+                        // 【主人 2026-12-03 指令】不要跳设置页，直接弹窗申请。
+                        //   Android 11+ 的 MANAGE_EXTERNAL_STORAGE 没有
+                        //   「普通 runtime 弹窗」，系统唯一提供的两种方式：
+                        //     A. 跳设置页（主lazy，否决）
+                        //     B. ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION 直接弹
+                        //        「允许访问所有文件」的系统对话框（仍可能落设置页，
+                        //        取决于 ROM；OPPO/MIUI 会直接给确认弹窗）
+                        //   Android 10-：WRITE_EXTERNAL_STORAGE 走标准
+                        //     requestPermissions 弹窗（Dart 侧 Permission 通道）。
+                        if (android.os.Build.VERSION.SDK_INT >= 30 &&
+                            !android.os.Environment.isExternalStorageManager()
+                        ) {
+                            try {
+                                val i = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                i.data = android.net.Uri.parse("package:$packageName")
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(i)
+                                result.success(false) // 已弹授权，回来后 Dart 再查一次
+                            } catch (e: Exception) {
+                                result.error("intent", "${e.message}", null)
+                            }
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "requestLegacyStorage" -> {
+                        // Android 10-：WRITE_EXTERNAL_STORAGE runtime 弹窗
+                        if (android.os.Build.VERSION.SDK_INT < 30) {
+                            val perm = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                            if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                result.success(true)
+                            } else {
+                                requestPermissions(arrayOf(perm), 4201)
+                                result.success(false) // 弹窗中，回来后再查
+                            }
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "openAccessibilitySettings" -> {
+                        startActivity(
+                            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         // 【屏幕控制】无障碍服务通道（照一代 ScreenControlManager.allowed）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/screen_control")
             .setMethodCallHandler { call, result ->

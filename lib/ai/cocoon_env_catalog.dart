@@ -4,16 +4,15 @@
 //   卡片清单集中在这一处：UI（下载环境页）和 AI 工具（若将来暴露
 //   list_env_cards）都读它，保证两边永远一致。
 //
-// 【小飞机网盘链接（主人 2026-12-03 上传的 4 份 rootfs）】
-//   每个架构一份 zip，内含 cocoon-1.0-<abi>.tar.xz + .json。
-//   解析直链走 FeijipanParser（一代同款协议：AES-128-ECB + 3 步请求）。
+// 【小飞机网盘链接（主人 2026-12-03 整合版）】
+//   4 个架构的 tar.xz 裸包整合进一个分享（WEftisVb），
+//   按文件名匹配对应架构下载。四直链已实测 302 → xz 魔数（fd377a585a00）。
 //
 // 【为什么按 ABI 分包】
 //   proot 是纯用户态 ELF 执行，rootfs 里的 /bin/sh 必须是宿主 CPU
 //   的机器码。arm64 手机装 armhf rootfs → Exec format error。
 //   所以 App 按 Abi.current() 只展示/下载自己那一份。
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
-import 'dart:io' show File, Directory;
+import 'dart:io' show Abi, File, Directory;
 
 /// 一张下载卡片。
 class EnvCard {
@@ -22,6 +21,7 @@ class EnvCard {
     required this.title,
     required this.desc,
     required this.shareUrl,
+    required this.fileMatch,
     required this.sizeText,
     required this.installed,
   });
@@ -32,6 +32,10 @@ class EnvCard {
 
   /// 小飞机分享链接（FeijipanParser 解析成直链后下载）。
   final String shareUrl;
+
+  /// 分享内按文件名匹配的架构片段（如 'arm64-v8a'）。
+  ///   主人整合成单分享后必须按文件名挑包，x86 用 'x86.' 防 'x86_64' 误匹配。
+  final String fileMatch;
 
   /// 显示用体积文本（来自网盘实测）。
   final String sizeText;
@@ -45,12 +49,11 @@ class CocoonEnvCatalog {
 
   /// 当前设备 ABI → 分包 key（桌面/Web 返回 null = 不装 rootfs）。
   static String? get abiKey {
-    final p = defaultTargetPlatform;
-    if (p == TargetPlatform.android) {
-      // Android 上细分校别交给 proot native 层，这里默认 arm64
-      //（32位机极少，且 proven: Abi.current() 在 dart:ffi 无 androidX86）
-      return 'arm64-v8a';
-    }
+    final a = Abi.current();
+    if (a == Abi.androidArm64) return 'arm64-v8a';
+    if (a == Abi.androidArm) return 'armeabi-v7a';
+    if (a == Abi.androidX64) return 'x86_64';
+    if (a == Abi.androidX86) return 'x86';
     return null; // 桌面走系统 shell，不需要 rootfs
   }
 
@@ -64,14 +67,15 @@ class CocoonEnvCatalog {
     return _cards[key];
   }
 
-  /// 全部卡片（调试/列表页用；下载环境页默认只给本机那张）。
-  static Map<String, EnvCard> get _cards => const {
+  /// 全部卡片（键 = abiKey；下载环境页只给本机那张）。
+  static Map<String, EnvCard> get _cards => {
         'arm64-v8a': EnvCard(
           id: 'cocoon-arm64-v8a',
           title: 'Cocoon AI OS 1.0（arm64）',
           desc: 'Debian 13.8 二创系统 · 预装 Python3.13/pip/Node/npm/gcc/g++/make · '
               'apt 已放开沙箱限制 · proot 终端与 AI 共享。大多数手机选这个。',
-          shareUrl: 'https://share.feijipan.com/s/gDfq4bSN',
+          shareUrl: 'https://share.feijipan.com/s/WEftisVb',
+          fileMatch: 'arm64-v8a',
           sizeText: '141 MB',
           installed: _hasRootfs,
         ),
@@ -80,7 +84,8 @@ class CocoonEnvCatalog {
           title: 'Cocoon AI OS 1.0（arm32）',
           desc: 'Debian 13.8 二创系统 · 32 位老机专用 · 同 arm64 版预装内容。'
               '仅 32 位 CPU 的设备可见。',
-          shareUrl: 'https://share.feijipan.com/s/zIfq4fxw',
+          shareUrl: 'https://share.feijipan.com/s/WEftisVb',
+          fileMatch: 'armeabi-v7a',
           sizeText: '124 MB',
           installed: _hasRootfs,
         ),
@@ -88,7 +93,8 @@ class CocoonEnvCatalog {
           id: 'cocoon-x86_64',
           title: 'Cocoon AI OS 1.0（x86_64）',
           desc: 'Debian 13.8 二创系统 · 模拟器 / x86 平板专用 · 同 arm64 版预装内容。',
-          shareUrl: 'https://share.feijipan.com/s/JEfq435O',
+          shareUrl: 'https://share.feijipan.com/s/WEftisVb',
+          fileMatch: 'x86_64',
           sizeText: '152 MB',
           installed: _hasRootfs,
         ),
@@ -96,7 +102,8 @@ class CocoonEnvCatalog {
           id: 'cocoon-x86',
           title: 'Cocoon AI OS 1.0（x86 32 位）',
           desc: 'Debian 12 bookworm 二创系统 · 32 位模拟器专用（Debian 13 无完整 i386）。',
-          shareUrl: 'https://share.feijipan.com/s/2Zfq4zgO',
+          shareUrl: 'https://share.feijipan.com/s/WEftisVb',
+          fileMatch: 'x86.',
           sizeText: '141 MB',
           installed: _hasRootfs,
         ),

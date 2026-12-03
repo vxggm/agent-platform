@@ -5,7 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../../data/workspace_store.dart';
-import '../../theme/theme_store.dart';
+import '../../theme/palette.dart';
 import '../design/q_design.dart';
 
 class WorkspaceManagePage extends StatefulWidget {
@@ -89,7 +89,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AColors.surface,
-        title: Text(title, style: TextStyle(color: AColors.ink)),
+        title: Text(title, style: const TextStyle(color: AColors.ink)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -98,10 +98,10 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: Text('取消', style: TextStyle(color: AColors.muted))),
+              child: const Text('取消', style: TextStyle(color: AColors.muted))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, ctrl.text),
-              child: Text('确定')),
+              child: const Text('确定')),
         ],
       ),
     );
@@ -112,15 +112,15 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AColors.surface,
-        title: Text('确认', style: TextStyle(color: AColors.ink)),
-        content: Text(msg, style: TextStyle(color: AColors.muted)),
+        title: const Text('确认', style: TextStyle(color: AColors.ink)),
+        content: Text(msg, style: const TextStyle(color: AColors.muted)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: Text('取消', style: TextStyle(color: AColors.muted))),
+              child: const Text('取消', style: TextStyle(color: AColors.muted))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text('删除')),
+              child: const Text('删除')),
         ],
       ),
     );
@@ -160,19 +160,19 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
                     ],
                   ),
                 ),
-                SizedBox(height: QSpace.lg),
+                const SizedBox(height: QSpace.lg),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: AColors.accent,
                     foregroundColor: Colors.white,
                     minimumSize: const Size.fromHeight(52),
                   ),
-                  icon: Icon(Icons.add),
-                  label: Text('新建工作区'),
+                  icon: const Icon(Icons.add),
+                  label: const Text('新建工作区'),
                   onPressed: _create,
                 ),
-                SizedBox(height: QSpace.lg),
-                QCard(
+                const SizedBox(height: QSpace.lg),
+                const QCard(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -204,7 +204,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
               color: AColors.ink,
               fontWeight: isCur ? FontWeight.w600 : FontWeight.w400)),
       subtitle: Text(w.path,
-          style: TextStyle(fontSize: 11, color: AColors.muted)),
+          style: const TextStyle(fontSize: 11, color: AColors.muted)),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         if (isCur)
           Container(
@@ -213,16 +213,16 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
               color: AColors.accent.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(999),
             ),
-            child: Text('当前',
+            child: const Text('当前',
                 style: TextStyle(fontSize: 11, color: AColors.accent)),
           )
         else ...[
           IconButton(
-              icon: Icon(Icons.edit_outlined, size: 20),
+              icon: const Icon(Icons.edit_outlined, size: 20),
               color: AColors.muted,
               onPressed: () => _rename(w)),
           IconButton(
-              icon: Icon(Icons.delete_outline, size: 20),
+              icon: const Icon(Icons.delete_outline, size: 20),
               color: AColors.danger,
               onPressed: () => _delete(w)),
         ],

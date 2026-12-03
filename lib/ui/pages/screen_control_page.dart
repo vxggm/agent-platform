@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../theme/theme_store.dart';
+import '../../theme/palette.dart';
 import '../design/q_design.dart';
 
 class ScreenControlPage extends StatefulWidget {
@@ -104,7 +104,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                     color: connected ? AColors.success : AColors.amber,
                     size: 28,
                   ),
-                  SizedBox(width: QSpace.md),
+                  const SizedBox(width: QSpace.md),
                   Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -116,12 +116,12 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                                   color: connected
                                       ? AColors.success
                                       : AColors.ink)),
-                          SizedBox(height: QSpace.xs),
+                          const SizedBox(height: QSpace.xs),
                           Text(
                             connected
                                 ? 'AI 可以读取屏幕元素并代你操作'
                                 : '需要开启无障碍服务后 AI 才能操作屏幕',
-                            style: TextStyle(
+                            style: const TextStyle(
                                 fontSize: 12, color: AColors.muted),
                           ),
                         ]),
@@ -150,9 +150,9 @@ class _ScreenControlPageState extends State<ScreenControlPage>
               ),
             ]),
           ),
-          SizedBox(height: QSpace.lg),
+          const SizedBox(height: QSpace.lg),
           const QSectionTitle('开启后 AI 能做什么'),
-          QCard(
+          const QCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· 读取屏幕上的元素（按钮/输入框/文字）',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
@@ -171,12 +171,12 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                   style: TextStyle(fontSize: 12, color: AColors.muted, height: 1.5)),
             ]),
           ),
-          SizedBox(height: QSpace.lg),
+          const SizedBox(height: QSpace.lg),
           const QSectionTitle('隐私与安全'),
           QCard(
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+                children: const [
                   Row(children: [
                     Icon(Icons.gpp_good_outlined, color: AColors.success, size: 18),
                     SizedBox(width: QSpace.sm),

@@ -6,7 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -32,6 +32,8 @@ class DownloadEnvPage extends StatefulWidget {
 enum _Phase { idle, working, done, error }
 
 class _DownloadEnvPageState extends State<DownloadEnvPage> {
+  static const _system = MethodChannel('workspace2/system');
+
   _Phase _phase = _Phase.idle;
   String _status = '';
   double _progress = 0;
@@ -43,7 +45,28 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _check();
+      // 【主人 2026-12-03 指令】进页面就弹储存权限，不等点下载。
+      _ensureStoragePermission();
+    });
+  }
+
+  /// 储存权限（直接弹窗申请，不进文件管理器）。
+  ///   Android 11+：MANAGE_EXTERNAL_STORAGE → ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+  ///     系统直接弹「允许访问所有文件」确认框
+  ///   Android 10-：WRITE_EXTERNAL_STORAGE 标准 runtime 弹窗
+  Future<void> _ensureStoragePermission() async {
+    try {
+      var ok = await _system.invokeMethod<bool>('isManageStorageGranted') ?? false;
+      if (ok) return;
+      ok = await _system.invokeMethod<bool>('requestManageStorage') ?? false;
+      if (ok) return;
+      // Android 10- 走标准弹窗
+      await _system.invokeMethod<bool>('requestLegacyStorage');
+    } catch (_) {
+      // 通道异常不阻塞页面（安装时还有一道校验）
+    }
   }
 
   void _check() {
@@ -58,33 +81,44 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     final card = _card;
     if (card == null || _phase == _Phase.working) return;
     try {
-      setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…'; });
+      // ⓪ 储存权限（主人 2026-12-03 指令：直接弹窗，不进文件管理器）
+      //   Android 11+：MANAGE_EXTERNAL_STORAGE 系统授权对话框
+      //   Android 10-：WRITE_EXTERNAL_STORAGE runtime 弹窗
+      final granted = await _ensureStoragePermission();
+      if (!granted) {
+        throw Exception('储存权限未授予，无法下载安装（请在弹窗中允许）');
+      }
 
-      // ① 小飞机解析
+      setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…' });
+
+      // ① 小飞机解析（单分享多文件，按架构文件名挑包）
       final parser = FeijipanParser();
-      final resolved = await parser.resolve(card.shareUrl);
+      final resolved = await parser.resolve(card.shareUrl,
+          nameContains: card.fileMatch);
       final j = (jsonDecode(resolved) as Map).cast<String, dynamic>();
       final url = '${j['url'] ?? ''}';
       if (url.isEmpty) throw FeijipanException('直链为空');
 
-      // ② 下载 zip
+      // ② 下载 tar.xz（主人 2026-12-03 整合版：裸包，无 zip 壳）
       setState(() { _status = '下载 rootfs…'; });
       final base = CocoonEnvCatalog.rootfsDir(widget.workspaceDir);
       final parent = Directory(base).parent.path;
-      final tmpZip = File('$parent/cocoon-rootfs.zip');
-      await _download(url, tmpZip);
-
-      // ③ 解 zip 壳 → tar.xz
-      setState(() { _status = '解压 zip…'; _progress = 0.92; });
-      final zipBytes = await tmpZip.readAsBytes();
-      ArchiveFile? tarXz;
-      for (final f in ZipDecoder().decodeBytes(zipBytes)) {
-        if (f.name.endsWith('.tar.xz')) { tarXz = f; break; }
-      }
-      if (tarXz == null) throw Exception('zip 内无 .tar.xz');
       final tarFile = File('$parent/cocoon-rootfs.tar.xz');
-      await tarFile.writeAsBytes(tarXz.content, flush: true);
-      await tmpZip.delete();
+      await _download(url, tarFile);
+
+      // ③ xz 魔数校验（fd 37 7a 58 5a 00），直链实测就是 xz
+      final xzBytes = await tarFile.readAsBytes();
+      const xzMagic = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
+      final magicOk = xzBytes.length >= 6 &&
+          List.generate(6, (i) => xzBytes[i] == xzMagic[i]).every((e) => e);
+      if (!magicOk) {
+        final head = utf8.decode(
+            xzBytes.sublist(0, xzBytes.length > 120 ? 120 : xzBytes.length),
+            allowMalformed: true);
+        throw Exception('下载内容不是 tar.xz'
+            '（魔数 ${xzBytes.take(6).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}，'
+            '文件头：$head）—— 下载可能被截断或二次解压，请重试');
+      }
 
       // ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
       setState(() { _status = '解包 rootfs…'; _progress = 0.96; });
@@ -148,7 +182,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           const QSectionTitle('本机适用'),
           if (card == null)
             QCard(
-              child: Column(children: [
+              child: Column(children: const [
                 Icon(Icons.desktop_windows_outlined, size: 40, color: AColors.muted),
                 SizedBox(height: QSpace.md),
                 Text('当前平台不需要下载 rootfs（桌面走系统 shell）',
@@ -163,14 +197,14 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   padding: const EdgeInsets.all(QSpace.lg),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
-                      SizedBox(width: QSpace.sm),
+                      const Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
+                      const SizedBox(width: QSpace.sm),
                       Expanded(child: Text(card.title,
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
                     ]),
-                    SizedBox(height: QSpace.md),
-                    Text(card.desc, style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
-                    SizedBox(height: QSpace.md),
+                    const SizedBox(height: QSpace.md),
+                    Text(card.desc, style: const TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
+                    const SizedBox(height: QSpace.md),
                     Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
                       _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
                       _chip(card.sizeText),
@@ -189,18 +223,18 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                         color: AColors.accent,
                         minHeight: 6,
                       ),
-                      SizedBox(height: QSpace.sm),
+                      const SizedBox(height: QSpace.sm),
                       Text('$_status ${_progress > 0 && _progress < 0.9 ? '${(_progress * 100).toStringAsFixed(0)}%' : ''}',
-                          style: TextStyle(fontSize: 12, color: AColors.muted)),
+                          style: const TextStyle(fontSize: 12, color: AColors.muted)),
                     ]),
                   )
                 else if (_phase == _Phase.error)
                   Padding(
                     padding: const EdgeInsets.all(QSpace.lg),
-                    child: Text('错误：$_error', style: TextStyle(fontSize: 13, color: AColors.danger)),
+                    child: Text('错误：$_error', style: const TextStyle(fontSize: 13, color: AColors.danger)),
                   )
                 else if (_phase == _Phase.done)
-                  Padding(
+                  const Padding(
                     padding: EdgeInsets.all(QSpace.lg),
                     child: Row(children: [
                       Icon(Icons.check_circle, color: AColors.success, size: 20),
@@ -226,10 +260,10 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                 ),
               ]),
             ),
- SizedBox(height: QSpace.lg),
+ const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
               Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),

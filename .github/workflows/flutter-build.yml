@@ -386,16 +386,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 【native 产物 → APK assets】
-      #   proot_native job 的三架构 proot + 双架构 pty so 先取回来，
-      #   fetch_native.sh 拷进 assets。App 首次运行时
-      #   NativeDeployer.deploy() 解到 filesDir 并 chmod。
+      # 【native 产物 → APK jniLibs】
+      #   proot_native job 的三架构 proot + pty so 先取回来，
+      #   fetch_native.sh 改名 lib*.so 拷进 jniLibs。
+      #   --split-per-abi 自动按架构切分，每 APK 只带自己那份；
+      #   运行时 nativeLibraryDir 系统保证可 exec（照一代方案）。
       - uses: actions/download-artifact@v4
         with:
           name: proot-native
           path: /tmp/pn
 
-      - name: Stage native assets
+      - name: Stage native binaries into jniLibs
         run: bash tools/fetch_native.sh /tmp/pn
 
       - uses: actions/setup-java@v4
