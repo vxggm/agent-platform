@@ -161,15 +161,17 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   }
 
   Future<void> _download(String url, File target) async {
-    final client = HttpClient()..autoUncompress = true;
+    // 【核心语义（照主人 dio 示例）：块间隔超时】
+    //   CDN keep-alive 发完字节后既不关连接也不发数据，
+    //   await for 会永远挂着（真机实测 141.4/141.4 卡死）。
+    //   浏览器不卡是因为不等"服务器给结束信号"。
+    //   落地：15 秒没有任何新 chunk → onTimeout 关流 → 循环正常退出；
+    //   finally 强杀 client socket，不给 keep-alive 留活口。
+    final client = HttpClient()..autoUncompress = false;
     try {
       final req = await client.openUrl('GET', Uri.parse(url));
       req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android)');
       req.headers.set('Referer', 'https://www.feijipan.com/');
-      // 【强制关连接】CDN keep-alive 会让 await for 在收完全部字节后
-      //   仍挂着等下一 chunk（真机实测：进度 90% 卡死无流量）。
-      //   Connection: close 让服务器发完就断。
-      req.headers.set('Connection', 'close');
       final resp = await req.close();
       if (resp.statusCode != 200 && resp.statusCode != 206) {
         throw Exception('下载 HTTP ${resp.statusCode}');
@@ -178,11 +180,14 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       final sink = target.openWrite();
       var got = 0;
       try {
-        await for (final chunk in resp) {
+        final stream = resp.timeout(
+          const Duration(seconds: 15),
+          onTimeout: (EventSink<List<int>> s) => s.close(),
+        );
+        await for (final chunk in stream) {
           sink.add(chunk);
           got += chunk.length;
           if (mounted) {
-            // 有 total 用百分比；没有就显示已下 MB（不再是无限转圈）
             setState(() {
               _progress = total > 0 ? (got / total).clamp(0.0, 0.9) : 0.5;
               _status = total > 0
@@ -190,18 +195,20 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   : '下载 rootfs… 已下 ${(got / 1048576).toStringAsFixed(1)} MB';
             });
           }
-          // 【收满即断】不等服务器关连接
+          // 【收满即断】有 total 时到了立刻退出，不等服务器
           if (total > 0 && got >= total) break;
         }
       } finally {
         await sink.flush();
         await sink.close();
       }
+      // total 已知却没收满才是真失败；total 未知时由
+      // xz 魔数校验 + tar 解包兜底验真伪。
       if (total > 0 && got < total) {
-        throw Exception('下载不完整：$got / $total 字节（连接中断）');
+        throw Exception('下载不完整：$got / $total 字节');
       }
     } finally {
-      client.close();
+      client.close(force: true);
     }
   }
 

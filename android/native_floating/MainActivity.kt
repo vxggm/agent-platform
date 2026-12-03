@@ -36,26 +36,28 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         )
                     }
                     "requestManageStorage" -> {
-                        // 【主人 2026-12-03 指令】不要跳设置页，直接弹窗申请。
-                        //   Android 11+ 的 MANAGE_EXTERNAL_STORAGE 没有
-                        //   「普通 runtime 弹窗」，系统唯一提供的两种方式：
-                        //     A. 跳设置页（主lazy，否决）
-                        //     B. ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION 直接弹
-                        //        「允许访问所有文件」的系统对话框（仍可能落设置页，
-                        //        取决于 ROM；OPPO/MIUI 会直接给确认弹窗）
-                        //   Android 10-：WRITE_EXTERNAL_STORAGE 走标准
-                        //     requestPermissions 弹窗（Dart 侧 Permission 通道）。
+                        // 【主人 2026-12-03 指令】启动即申请。
+                        //   Android 11+ 没有「真弹窗」API，唯一路径是系统页：
+                        //   先试带包名的直达页（部分 ROM 直接给确认框），
+                        //   失败退通用列表页（用户在列表里找到本 App 点开）。
                         if (android.os.Build.VERSION.SDK_INT >= 30 &&
                             !android.os.Environment.isExternalStorageManager()
                         ) {
                             try {
-                                val i = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                val i = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                                 i.data = android.net.Uri.parse("package:$packageName")
                                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 startActivity(i)
-                                result.success(false) // 已弹授权，回来后 Dart 再查一次
+                                result.success(false)
                             } catch (e: Exception) {
-                                result.error("intent", "${e.message}", null)
+                                try {
+                                    val i2 = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                    i2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(i2)
+                                    result.success(false)
+                                } catch (e2: Exception) {
+                                    result.error("intent", "${e2.message}", null)
+                                }
                             }
                         } else {
                             result.success(true)

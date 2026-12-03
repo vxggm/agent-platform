@@ -622,6 +622,10 @@ class _RootHostState extends State<_RootHost> {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
 
+    // 【启动即申请储存权限】主人 2026-12-03 指令。
+    //   Android 11+：跳「所有文件访问」授权页（带包名直达，部分 ROM
+    //   直接给确认框）；Android 10-：标准 runtime 弹窗。
+    //   不阻塞启动：fire-and-forget，授权页盖在启动画面上。
     // 账号态：restore 本地 token → 有心跳则拉在线数 → 有钱包则拉余额。
     // 【为什么在 _boot 里而不是每个页面 initState】
     //   token 是全局的，早点恢复好，任何页面进来都已是正确登录态。
