@@ -13,7 +13,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class ScreenControlPage extends StatefulWidget {
