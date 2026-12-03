@@ -98,13 +98,25 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       // ② 下载 tar.xz（主人 2026-12-03 整合版：裸包，无 zip 壳）
       setState(() { _status = '下载 rootfs…'; });
       final base = CocoonEnvCatalog.rootfsDir(widget.workspaceDir);
-      final parent = Directory(base).parent.path;
-      final tarFile = File('$parent/cocoon-rootfs.tar.xz');
+      final parentDir = Directory(base).parent;
+      // 【闪退根因修复，run#108 latest.txt 堆栈实锤】flutter_downloader
+      //   的 savedDir 不存在时，原生任务拿不到目录，tar 包落不下来，
+      //   之后 tarFile.open() 抛 PathNotFoundException 直接闪退。
+      //   入口处先建目录，一步根治。
+      if (!parentDir.existsSync()) {
+        await parentDir.create(recursive: true);
+      }
+      final tarFile = File('${parentDir.path}/cocoon-rootfs.tar.xz');
       await _download(url, tarFile);
 
       // ③ xz 魔数校验 + ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
       //   ⚠ 大文件不要 readAsBytes：141MB 全量读进内存再校验纯属浪费，
       //     只读前 6 字节验魔数。
+      if (!tarFile.existsSync()) {
+        throw Exception(
+            '下载完成后 tar 包不存在：${tarFile.path}\n'
+            '（原生下载器可能写去了别的目录，请上报此提示文案）');
+      }
       final raf = await tarFile.open();
       try {
         final head = await raf.read(6);
