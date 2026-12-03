@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -99,37 +100,46 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       final tarFile = File('$parent/cocoon-rootfs.tar.xz');
       await _download(url, tarFile);
 
-      // ③ xz 魔数校验（fd 37 7a 58 5a 00），直链实测就是 xz
-      final xzBytes = await tarFile.readAsBytes();
-      const xzMagic = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
-      final magicOk = xzBytes.length >= 6 &&
-          List.generate(6, (i) => xzBytes[i] == xzMagic[i]).every((e) => e);
-      if (!magicOk) {
-        final head = utf8.decode(
-            xzBytes.sublist(0, xzBytes.length > 120 ? 120 : xzBytes.length),
-            allowMalformed: true);
-        throw Exception('下载内容不是 tar.xz'
-            '（魔数 ${xzBytes.take(6).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}，'
-            '文件头：$head）—— 下载可能被截断或二次解压，请重试');
+      // ③ xz 魔数校验 + ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
+      //   ⚠ 大文件不要 readAsBytes：141MB 全量读进内存再校验纯属浪费，
+      //     只读前 6 字节验魔数。
+      final raf = await tarFile.open();
+      try {
+        final head = await raf.read(6);
+        const xzMagic = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
+        final magicOk = head.length >= 6 &&
+            List.generate(6, (i) => head[i] == xzMagic[i]).every((e) => e);
+        if (!magicOk) {
+          throw Exception(
+              '下载内容不是 tar.xz（魔数 ${head.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}，'
+              '大小 ${(tarFile.lengthSync() / 1048576).toStringAsFixed(1)} MB）——'
+              '直链签名可能过期，请重试');
+        }
+      } finally {
+        await raf.close();
       }
 
-      // ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
-      setState(() { _status = '解包 rootfs…（${(tarFile.lengthSync() / 1048576).toStringAsFixed(1)} MB，请稍候）'; _progress = 0.96; });
-      await Directory(base).create(recursive: true);
-      // 【先清理旧 rootfs】避免上次失败的残留混进去
-      final oldDir = Directory(base);
-      if (oldDir.existsSync()) {
-        await oldDir.delete(recursive: true);
-        await Directory(base).create(recursive: true);
+      // 【解包放 isolate】tar -xJf 是 43091 个文件的 CPU+IO 大活，
+      //   主线程跑 Process.run 等待期间 UI 全冻结（真机实测假死）。
+      //   isolate 里跑，UI 继续响应，超时也有机会提示。
+      setState(() {
+        _status = '解包 rootfs…（141 MB · 4 万+ 文件，约 1-3 分钟）';
+        _progress = 0.96;
+      });
+      final tarPath = tarFile.path;
+      final extractResult = await compute(_runTarExtract, {
+        'tarPath': tarPath,
+        'base': base,
+      });
+      final exitCode = extractResult['exit'] as int;
+      final output = '${extractResult['out'] ?? ''}'.trim();
+      if (exitCode != 0) {
+        throw Exception('tar 解压失败：$output');
       }
-      final r = await Process.run('/system/bin/sh', ['-c',
-        'tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
-        'busybox tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
-        'toybox tar -xJf "${tarFile.path}" -C "$base" 2>&1']);
-      await tarFile.delete();
-      if (r.exitCode != 0) {
-        throw Exception('tar 解压失败：${(r.stdout as String).trim()}');
-      }
+      // 确认 tarFile 在 isolate 内已删（统一在 isolate 里删，避免双删竞态）
+      final tf = File(tarPath);
+      if (tf.existsSync()) await tf.delete();
+
       setState(() { _status = '校验安装…'; });
 
       // ⑤ 校验
@@ -317,4 +327,24 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         ),
         child: Text(text, style: TextStyle(fontSize: 11, color: color ?? AColors.muted)),
       );
+}
+
+/// tar 解包 worker（compute 必须是顶层函数）。
+///   在 isolate 里跑：/system/bin/sh toybox tar -xJf，完事删掉 tar 包。
+///   返回 {exit: int, out: String}。
+Map<String, dynamic> _runTarExtract(Map<String, dynamic> args) {
+  final tarPath = args['tarPath'] as String;
+  final base = args['base'] as String;
+  // 先清目标目录（上次失败残留）
+  final oldDir = Directory(base);
+  if (oldDir.existsSync()) {
+    oldDir.deleteSync(recursive: true);
+  }
+  Directory(base).createSync(recursive: true);
+  // 三连兜底：toybox（Android 自带，支持 -J）→ busybox → /system/bin/sh
+  final r = Process.runSync('/system/bin/sh', ['-c',
+    'toybox tar -xJf "$tarPath" -C "$base" 2>&1 || '
+    'busybox tar -xJf "$tarPath" -C "$base" 2>&1 || '
+    'tar -xJf "$tarPath" -C "$base" 2>&1']);
+  return {'exit': r.exitCode, 'out': '${r.stdout}'};
 }
