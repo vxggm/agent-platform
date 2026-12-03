@@ -1,5 +1,18 @@
 // FeijipanParser —— 小飞机网盘分享链接 → 真实下载直链 解析器（Dart 移植）。
 //
+// 【2026-12-04 关键修正：必须带 Accept-Encoding】
+//   实测（同一个 shareId wNfLrhhP）：
+//     不带 Accept-Encoding  → {"code":200,"total":0,"list":[]}   ← 空！
+//     带 gzip, deflate      → {"code":200,"total":1,"list":[{...4 files}]}
+//   服务端靠这个头判断「是不是真浏览器」，不带就静默返回空列表
+//   （不是报错，是 code=200 + 空数组，最难查的那种）。
+//   一代 Kotlin HEADER0 里本来就有这一行，Dart 移植时被删掉了 —— 这里补回。
+//
+//   【dart:io 的解压问题怎么解决】
+//   手动设 Accept-Encoding 后 dart:io 不再自动解压，所以响应可能是
+//   gzip(1f 8b) / zlib(0x78 xx) 二进制 —— _raw() 里已按魔数手动兜底。
+// ============================================================
+//
 // 【一代真源】com.agentpad.workspace.ai.FeijipanParser.kt
 //   严格对照 NFD (netdisk-fast-download) FjTool.java 的实现：
 //   - API 域名：api.feijipan.com（旧 feejii.com 会被风控静默返回空列表！）
@@ -26,10 +39,11 @@ class FeijipanParser {
   static const String _api = 'https://api.feijipan.com/ws';
 
   /// header0：JSON API 用（recommend/list 等）。
-  ///   ⚠ 不手动设 Accept-Encoding：dart:io 只对**自己加的** Accept-Encoding
-  ///   做自动解压；手动指定后服务器回 gzip，响应体就是二进制，
-  ///   utf8.decoder 第 0 字节直接 FormatException（真机实测）。
+  ///   【Accept-Encoding 是必须的，别删】实测不带它 → 服务端返回
+  ///   code:200 + total:0 + list:[]（假装分享里没文件），带上就正常。
+  ///   代价是 dart:io 不再自动解压，_raw() 里按 gzip/zlib 魔数手动解。
   static const Map<String, String> _header0 = {
+    'Accept-Encoding': 'gzip, deflate',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
