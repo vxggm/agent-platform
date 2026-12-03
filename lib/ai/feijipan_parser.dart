@@ -26,8 +26,10 @@ class FeijipanParser {
   static const String _api = 'https://api.feijipan.com/ws';
 
   /// header0：JSON API 用（recommend/list 等）。
+  ///   ⚠ 不手动设 Accept-Encoding：dart:io 只对**自己加的** Accept-Encoding
+  ///   做自动解压；手动指定后服务器回 gzip，响应体就是二进制，
+  ///   utf8.decoder 第 0 字节直接 FormatException（真机实测）。
   static const Map<String, String> _header0 = {
-    'Accept-Encoding': 'gzip, deflate',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
@@ -221,16 +223,20 @@ class FeijipanParser {
   }
 
   static Future<String> _raw(String url, Map<String, String>? headers) async {
-    final client = HttpClient();
-    client.autoUncompress = true;
+    final client = HttpClient()..autoUncompress = true;
     try {
       // 照一代：这些接口都是 POST + 空体 + Content-Length: 0
       final req = await client.openUrl('POST', Uri.parse(url));
       if (headers != null) headers.forEach(req.headers.set);
       req.headers.contentLength = 0;
       final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
-      return body;
+      final bytes = await resp.fold<List<int>>(
+          <int>[], (acc, chunk) => acc..addAll(chunk));
+      // 【gzip 兜底】服务器无视设置回了 gzip 时（魔数 1f 8b）手动解压
+      if (bytes.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) {
+        return utf8.decode(gzip.decode(bytes), allowMalformed: true);
+      }
+      return utf8.decode(bytes, allowMalformed: true);
     } finally {
       client.close();
     }
