@@ -5,7 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../../data/workspace_store.dart';
-import '../../theme/palette.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class WorkspaceManagePage extends StatefulWidget {
@@ -172,7 +172,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
                   onPressed: _create,
                 ),
                 const SizedBox(height: QSpace.lg),
-                const QCard(
+                QCard(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
