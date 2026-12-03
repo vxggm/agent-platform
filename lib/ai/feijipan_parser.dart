@@ -243,7 +243,7 @@ class FeijipanParser {
           return utf8.decode(zlib.decode(bytes), allowMalformed: true);
         } catch (_) {
           // 裸 deflate：ZLibDecoder.convert 才是实例 API（decode 是顶层函数）
-          return utf8.decode(const ZLibDecoder(raw: true).convert(bytes),
+          return utf8.decode(ZLibDecoder(raw: true).convert(bytes),
               allowMalformed: true);
         }
       }
