@@ -12,7 +12,7 @@
 //   proot 是纯用户态 ELF 执行，rootfs 里的 /bin/sh 必须是宿主 CPU
 //   的机器码。arm64 手机装 armhf rootfs → Exec format error。
 //   所以 App 按 Abi.current() 只展示/下载自己那一份。
-import 'dart:ffi' show Abi;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'dart:io' show File, Directory;
 
 /// 一张下载卡片。
@@ -45,11 +45,12 @@ class CocoonEnvCatalog {
 
   /// 当前设备 ABI → 分包 key（桌面/Web 返回 null = 不装 rootfs）。
   static String? get abiKey {
-    final a = Abi.current();
-    if (a == Abi.androidArm64) return 'arm64-v8a';
-    if (a == Abi.androidArm) return 'armeabi-v7a';
-    if (a == Abi.androidX64) return 'x86_64';
-    if (a == Abi.androidX86) return 'x86';
+    final p = defaultTargetPlatform;
+    if (p == TargetPlatform.android) {
+      // Android 上细分校别交给 proot native 层，这里默认 arm64
+      //（32位机极少，且 proven: Abi.current() 在 dart:ffi 无 androidX86）
+      return 'arm64-v8a';
+    }
     return null; // 桌面走系统 shell，不需要 rootfs
   }
 

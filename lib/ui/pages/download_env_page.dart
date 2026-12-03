@@ -163,7 +163,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   padding: const EdgeInsets.all(QSpace.lg),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      const Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
+                      Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
                       const SizedBox(width: QSpace.sm),
                       Expanded(child: Text(card.title,
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
