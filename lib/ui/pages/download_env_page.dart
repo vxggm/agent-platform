@@ -6,7 +6,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -120,24 +119,63 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         await raf.close();
       }
 
-      // 【解包放 isolate】tar -xJf 是 43091 个文件的 CPU+IO 大活，
-      //   主线程跑 Process.run 等待期间 UI 全冻结（真机实测假死）。
-      //   isolate 里跑，UI 继续响应，超时也有机会提示。
-      setState(() {
-        _status = '解包 rootfs…（141 MB · 4 万+ 文件，约 1-3 分钟）';
-        _progress = 0.96;
-      });
-      final tarPath = tarFile.path;
-      final extractResult = await compute(_runTarExtract, {
-        'tarPath': tarPath,
-        'base': base,
-      });
-      final exitCode = extractResult['exit'] as int;
-      final output = '${extractResult['out'] ?? ''}'.trim();
-      if (exitCode != 0) {
-        throw Exception('tar 解压失败：$output');
+      // 【解包全程可见，不再黑盒】之前 compute + Process.runSync 是
+      //   黑盒：删旧 4 万文件 + tar 解 141MB 全程无进度无超时，
+      //   慢或挂 = UI 永远停在 0.96（真机实测像卡死）。
+      //   现在：① 分阶段状态文本 ② tar -v 逐条目计数刷进度
+      //   ③ 15 分钟超时强杀并把 tar 输出抛出来，绝不无声卡死。
+      final oldDir = Directory(base);
+      if (oldDir.existsSync()) {
+        setState(() { _status = '清理旧环境…'; });
+        await oldDir.delete(recursive: true);
       }
-      // 确认 tarFile 在 isolate 内已删（统一在 isolate 里删，避免双删竞态）
+      await Directory(base).create(recursive: true);
+
+      setState(() {
+        _status = '解包 rootfs… 0 条';
+        _progress = 0.92;
+      });
+      const totalEntries = 43091; // WEftisVb 包实测条目数
+      final tarPath = tarFile.path;
+      final proc = await Process.start('/system/bin/sh', ['-c',
+        'toybox tar -xJvf "$tarPath" -C "$base" 2>&1 || '
+        'busybox tar -xJvf "$tarPath" -C "$base" 2>&1 || '
+        'tar -xJvf "$tarPath" -C "$base" 2>&1']);
+      var entries = 0;
+      final tail = StringBuffer();
+      await for (final line in proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())) {
+        entries++;
+        tail
+          ..clear()
+          ..write(line);
+        if (entries % 250 == 0 && mounted) {
+          setState(() {
+            _progress = 0.92 + 0.06 * (entries / totalEntries).clamp(0.0, 1.0);
+            _status = '解包 rootfs… $entries/$totalEntries 条';
+          });
+        }
+      }
+      // 超时看门狗：15 分钟没解完就杀掉，把已收到的输出抛出来
+      final code = await proc.exitCode.timeout(
+        const Duration(minutes: 15),
+        onTimeout: () {
+          proc.kill();
+          return -99;
+        },
+      );
+      if (code != 0) {
+        throw Exception(
+            'tar 解压失败（exit=$code，共 $entries 条）\n最后一行输出：$tail');
+      }
+      if (mounted) {
+        setState(() {
+          _status = '解包完成：$entries 条';
+          _progress = 0.98;
+        });
+      }
+      // 确认 tar 包已删
       final tf = File(tarPath);
       if (tf.existsSync()) await tf.delete();
 
@@ -335,24 +373,4 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         ),
         child: Text(text, style: TextStyle(fontSize: 11, color: color ?? AColors.muted)),
       );
-}
-
-/// tar 解包 worker（compute 必须是顶层函数）。
-///   在 isolate 里跑：/system/bin/sh toybox tar -xJf，完事删掉 tar 包。
-///   返回 {exit: int, out: String}。
-Map<String, dynamic> _runTarExtract(Map<String, dynamic> args) {
-  final tarPath = args['tarPath'] as String;
-  final base = args['base'] as String;
-  // 先清目标目录（上次失败残留）
-  final oldDir = Directory(base);
-  if (oldDir.existsSync()) {
-    oldDir.deleteSync(recursive: true);
-  }
-  Directory(base).createSync(recursive: true);
-  // 三连兜底：toybox（Android 自带，支持 -J）→ busybox → /system/bin/sh
-  final r = Process.runSync('/system/bin/sh', ['-c',
-    'toybox tar -xJf "$tarPath" -C "$base" 2>&1 || '
-    'busybox tar -xJf "$tarPath" -C "$base" 2>&1 || '
-    'tar -xJf "$tarPath" -C "$base" 2>&1']);
-  return {'exit': r.exitCode, 'out': '${r.stdout}'};
 }
