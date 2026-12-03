@@ -461,16 +461,18 @@ class AiClient {
   //   本方法收协议无关的 messages + wireTools（已是目标协议格式），
   //   返回 {content, toolCalls:[ToolCall]} 统一结构。
 
-  /// 单次非流式请求（带工具）。
+  /// 单次请求（带工具）。[onChunk] 流式回调：每收到一个 StreamChunk
+  /// 就吐给调用方（UI 实时渲染），与 rikkahub streamText 语义一致。
   Future<Map<String, dynamic>> completeWithTools(
     List<Map<String, dynamic>> messages,
     List<Map<String, dynamic>> wireTools,
-    ProviderConfig config,
-  ) async {
+    ProviderConfig config, {
+    void Function(dynamic chunk)? onChunk,
+  }) async {
     switch (config.kind) {
       case ProviderKind.openaiChat:
       case ProviderKind.grok:
-        return _completeOpenAi(messages, wireTools, config);
+        return _completeOpenAi(messages, wireTools, config, onChunk: onChunk);
       case ProviderKind.claude:
         return _completeClaude(messages, wireTools, config);
       case ProviderKind.gemini:
@@ -481,8 +483,9 @@ class AiClient {
   Future<Map<String, dynamic>> _completeOpenAi(
     List<Map<String, dynamic>> messages,
     List<Map<String, dynamic>> wireTools,
-    ProviderConfig config,
-  ) async {
+    ProviderConfig config, {
+    void Function(dynamic chunk)? onChunk,
+  }) async {
     final url = Uri.parse('${config.trimmedBase}/chat/completions');
     final body = <String, dynamic>{
       'model': config.model,
@@ -521,6 +524,7 @@ class AiClient {
       responseStream: sResp.stream,
       decoderFactory: ChatCompletionsStreamDecoder.new,
     )) {
+      onChunk?.call(chunk); // 【流式】边收边吐，UI 实时渲染
       if (chunk is TextDelta) {
         content += chunk.text;
       } else if (chunk is ToolCallStart) {

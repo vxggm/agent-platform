@@ -12,6 +12,7 @@ import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 import '../../ai/cocoon_env_catalog.dart';
 import '../../ai/feijipan_parser.dart';
+import '../../data/app_log.dart';
 
 class DownloadEnvPage extends StatefulWidget {
   const DownloadEnvPage({
@@ -130,8 +131,15 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       }
       setState(() { _phase = _Phase.done; _progress = 1; _status = 'Cocoon AI OS 就绪！'; _installed = true; });
       widget.onInstalled?.call();
-    } catch (e) {
-      setState(() { _phase = _Phase.error; _error = '$e'; _status = '失败'; });
+    } catch (e, st) {
+      // 【详细报错】标明死在哪一步 + 原始异常类型，不再只给一句 '$e'
+      final step = _phase == _Phase.working ? _status : '准备';
+      setState(() {
+        _phase = _Phase.error;
+        _error = '步骤「$step」失败\n${e.runtimeType}: $e';
+        _status = '失败';
+      });
+      appLog.e('download_env', '安装失败 @ $step', e, st);
     }
   }
 

@@ -727,10 +727,10 @@ class ChatController extends ChangeNotifier {
     final loop = AgentLoop(
       registry: registry,
       wire: _wireOf(config.kind),
-      requestFn: (msgs, wireTools) async {
-        final resp = await _client.completeWithTools(msgs, wireTools, config);
-        // 用量统计：非流式响应的 usage 在 completeWithTools 未回传，
-        // 估算兜底照 _subtitleWithUsage 的字符法（顶栏已有 ≈ 显示）。
+      requestFn: (msgs, wireTools, {onChunk}) async {
+        final resp = await _client.completeWithTools(msgs, wireTools, config,
+            onChunk: onChunk);
+        // 用量统计：usage 由流式 chunk 收集，估算兜底照 _subtitleWithUsage
         return resp;
       },
     );
@@ -783,8 +783,16 @@ class ChatController extends ChangeNotifier {
             notifyListeners();
             flush();
             if (!completer.isCompleted) completer.complete();
-          case AgentChunkEvent():
-            break; // Agent 循环无流式 chunk（非流式请求）
+          case AgentChunkEvent(:final chunk):
+            // 【流式透传】照 rikkahub streamText：工具轮的正文/思考
+            //   增量实时喂累加器，气泡逐字渲染（不再等 Done 一次性蹦）
+            acc.apply(chunk as dynamic);
+            placeholder.message = acc.snapshot();
+            if (chunk is Finish) {
+              _lastUsage = acc.usage;
+            }
+            _notifyThrottled();
+            _schedulePersist();
         }
       });
 

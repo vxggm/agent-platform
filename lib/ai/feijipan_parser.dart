@@ -157,10 +157,15 @@ class FeijipanParser {
     client.autoUncompress = true;
     try {
       final req = await client.openUrl('GET', Uri.parse(url));
+      // 【禁止自动跟随 302】照一代 FjTool：直链在 Location 头里。
+      //   ⚠ Dart 的 followRedirects 默认是 true（原注释写错了），
+      //   不关的话 302 被自动跟到文件服务器，Location 拿不到，
+      //   还会把 xz 二进制当错误文本 utf8 解码 → offset 0 炸（真机实测）。
+      req.followRedirects = false;
+      req.maxRedirects = 0;
       _headerDoc.forEach(req.headers.set);
       final resp = await req.close();
-      // ⚠ 不跟随重定向：HttpClient 默认 autoRedirect=false，
-      //   直接读 Location 头。
+      // Location 头即直链（302 已被 followRedirects=false 拦住）
       final location = resp.headers.value(HttpHeaders.locationHeader);
       if (location == null || location.isEmpty) {
         final err = await resp

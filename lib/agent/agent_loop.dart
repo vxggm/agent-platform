@@ -119,10 +119,15 @@ class AgentLoop {
   /// 返回结构（统一后）：
   ///   { 'content': String?, 'tool_calls': [ToolCall 已抽出] }
   /// 实现方应先调 toolCallsFrom(wire, raw) 抽出调用再组装。
+  ///
+  /// 【onChunk 可选流式回调】照 rikkahub 3.2.0 streamText：工具轮的
+  ///   请求也是流式的，边收边把 StreamChunk 吐给 UI 实时渲染
+  ///   （思考/正文增量）。null = 调用方不关心流式（测试用）。
   final Future<Map<String, dynamic>> Function(
     List<Map<String, dynamic>> messages,
-    List<Map<String, dynamic>> wireTools,
-  ) requestFn;
+    List<Map<String, dynamic>> wireTools, {
+    void Function(dynamic chunk)? onChunk,
+  }) requestFn;
 
   final int maxRounds;
 
@@ -146,7 +151,10 @@ class AgentLoop {
       final tools = registry.specs();
       // 【协议转换】工具规格按目标协议出格式（OpenAI/Claude/Gemini）
       final resp = await _requestWithRetry(
-        () => requestFn(messages, specsFor(wire, tools)),
+        () => requestFn(messages, specsFor(wire, tools),
+            onChunk: onEvent == null
+                ? null
+                : (chunk) => onEvent(AgentChunkEvent(chunk))),
         onEvent,
       );
 
