@@ -232,9 +232,20 @@ class FeijipanParser {
       final resp = await req.close();
       final bytes = await resp.fold<List<int>>(
           <int>[], (acc, chunk) => acc..addAll(chunk));
-      // 【gzip 兜底】服务器无视设置回了 gzip 时（魔数 1f 8b）手动解压
+      // 【压缩兜底】autoUncompress 只认它自己协商的编码；手动/异常场景下
+      //   服务器可能回 gzip(1f 8b) 或 zlib/deflate(0x78 xx)，直接 utf8 解必炸。
       if (bytes.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) {
         return utf8.decode(gzip.decode(bytes), allowMalformed: true);
+      }
+      if (bytes.length >= 2 && bytes[0] == 0x78) {
+        // zlib 包裹的 deflate（0x78 0x01/0x9C/0xDA 等常见级别）
+        try {
+          return utf8.decode(zlib.decode(bytes), allowMalformed: true);
+        } catch (_) {
+          // 裸 deflate：zlib 失败再试 raw
+          return utf8.decode(ZLibDecoder(raw: true).decode(bytes),
+              allowMalformed: true);
+        }
       }
       return utf8.decode(bytes, allowMalformed: true);
     } finally {

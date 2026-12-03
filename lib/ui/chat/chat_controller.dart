@@ -573,7 +573,9 @@ class ChatController extends ChangeNotifier {
       id: assistantId,
       isUser: false,
       streaming: true,
-      message: UIMessage(role: MessageRole.assistant, parts: const []),
+      // ⚠ parts 必须可变列表：Agent 轮会 parts.add(ToolPart)。
+      //   const [] 是 unmodifiable，一加就 UnsupportedError（真机实测）。
+      message: UIMessage(role: MessageRole.assistant, parts: []),
     );
     _messages.add(placeholder);
     _streamingMessage = placeholder;
@@ -697,7 +699,8 @@ class ChatController extends ChangeNotifier {
       id: assistantId,
       isUser: false,
       streaming: true,
-      message: UIMessage(role: MessageRole.assistant, parts: const []),
+      // ⚠ parts 必须可变列表：Agent 轮会 parts.add(ToolPart)。
+      message: UIMessage(role: MessageRole.assistant, parts: []),
     );
     _messages.add(placeholder);
     _streamingMessage = placeholder;
