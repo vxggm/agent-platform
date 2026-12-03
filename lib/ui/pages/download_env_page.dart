@@ -2,6 +2,7 @@
 //
 // 【流程】解析小飞机直链 → 下载 zip → 解 zip 壳 → 系统 tar 解包 rootfs
 // 【ABI 匹配】只显示本机架构的包（arm64 手机看不到 x86 包）
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
