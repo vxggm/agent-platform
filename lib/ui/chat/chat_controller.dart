@@ -704,7 +704,8 @@ class ChatController extends ChangeNotifier {
     );
     _messages.add(placeholder);
     _streamingMessage = placeholder;
-    _acc = StreamMessageAccumulator(model: config.model);
+    final acc = StreamMessageAccumulator(model: config.model);
+    _acc = acc;
     _phase = ChatPhase.streaming;
     _lastError = null;
     notifyListeners();
@@ -827,6 +828,7 @@ class ChatController extends ChangeNotifier {
         notifyListeners();
         flush();
       }
+      acc.dispose();
     }
   }
 
