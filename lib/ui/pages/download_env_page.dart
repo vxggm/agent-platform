@@ -38,7 +38,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
 
   _Phase _phase = _Phase.idle;
   String _status = '';
-  double _progress = 0;
+  double? _progress; // null = indeterminate 转圈；下载 0~1；解包恒 null
+  int? _extractEntries; // 解包条目计数，独立显示，不碰进度条
   String? _error;
   bool _installed = false;
 
@@ -132,8 +133,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       await Directory(base).create(recursive: true);
 
       setState(() {
-        _status = '解包 rootfs… 0 条';
-        _progress = 0.92;
+        _status = '解包 rootfs…';
+        _progress = null; // 解包无总进度，进度条转圈（indeterminate）
       });
       const totalEntries = 43091; // WEftisVb 包实测条目数
       final tarPath = tarFile.path;
@@ -152,7 +153,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           ..write(line);
         if (entries % 250 == 0 && mounted) {
           setState(() {
-            _progress = 0.92 + 0.06 * (entries / totalEntries).clamp(0.0, 1.0);
+            _extractEntries = entries;
             _status = '解包 rootfs… $entries/$totalEntries 条';
           });
         }
@@ -172,7 +173,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       if (mounted) {
         setState(() {
           _status = '解包完成：$entries 条';
-          _progress = 0.98;
         });
       }
       // 确认 tar 包已删
@@ -228,7 +228,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           got += chunk.length;
           if (mounted) {
             setState(() {
-              _progress = total > 0 ? (got / total).clamp(0.0, 0.9) : 0.5;
+              _progress = total > 0 ? (got / total).clamp(0.0, 1.0) : null;
               _status = total > 0
                   ? '下载 rootfs… ${(got / 1048576).toStringAsFixed(1)}/${(total / 1048576).toStringAsFixed(1)} MB'
                   : '下载 rootfs… 已下 ${(got / 1048576).toStringAsFixed(1)} MB';
@@ -301,13 +301,13 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                     padding: const EdgeInsets.all(QSpace.lg),
                     child: Column(children: [
                       LinearProgressIndicator(
-                        value: _progress > 0 ? _progress : null,
+                        value: _progress, // null = indeterminate 转圈
                         backgroundColor: AColors.lineSoft,
                         color: AColors.accent,
                         minHeight: 6,
                       ),
                       const SizedBox(height: QSpace.sm),
-                      Text('$_status ${_progress > 0 && _progress < 0.9 ? '${(_progress * 100).toStringAsFixed(0)}%' : ''}',
+                      Text(_status,
                           style: TextStyle(fontSize: 12, color: AColors.muted)),
                     ]),
                   )
