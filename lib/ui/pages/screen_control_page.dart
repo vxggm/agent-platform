@@ -104,7 +104,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                     color: connected ? AColors.success : AColors.amber,
                     size: 28,
                   ),
-                  const SizedBox(width: QSpace.md),
+                  SizedBox(width: QSpace.md),
                   Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -116,12 +116,12 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                                   color: connected
                                       ? AColors.success
                                       : AColors.ink)),
-                          const SizedBox(height: QSpace.xs),
+                          SizedBox(height: QSpace.xs),
                           Text(
                             connected
                                 ? 'AI 可以读取屏幕元素并代你操作'
                                 : '需要开启无障碍服务后 AI 才能操作屏幕',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 12, color: AColors.muted),
                           ),
                         ]),
@@ -150,7 +150,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
               ),
             ]),
           ),
-          const SizedBox(height: QSpace.lg),
+          SizedBox(height: QSpace.lg),
           const QSectionTitle('开启后 AI 能做什么'),
           QCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -171,7 +171,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                   style: TextStyle(fontSize: 12, color: AColors.muted, height: 1.5)),
             ]),
           ),
-          const SizedBox(height: QSpace.lg),
+          SizedBox(height: QSpace.lg),
           const QSectionTitle('隐私与安全'),
           QCard(
             child: Column(

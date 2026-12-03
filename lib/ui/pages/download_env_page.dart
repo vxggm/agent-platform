@@ -164,13 +164,13 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
                       Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
-                      const SizedBox(width: QSpace.sm),
+                      SizedBox(width: QSpace.sm),
                       Expanded(child: Text(card.title,
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
                     ]),
-                    const SizedBox(height: QSpace.md),
-                    Text(card.desc, style: const TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
-                    const SizedBox(height: QSpace.md),
+                    SizedBox(height: QSpace.md),
+                    Text(card.desc, style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
+                    SizedBox(height: QSpace.md),
                     Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
                       _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
                       _chip(card.sizeText),
@@ -189,18 +189,18 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                         color: AColors.accent,
                         minHeight: 6,
                       ),
-                      const SizedBox(height: QSpace.sm),
+                      SizedBox(height: QSpace.sm),
                       Text('$_status ${_progress > 0 && _progress < 0.9 ? '${(_progress * 100).toStringAsFixed(0)}%' : ''}',
-                          style: const TextStyle(fontSize: 12, color: AColors.muted)),
+                          style: TextStyle(fontSize: 12, color: AColors.muted)),
                     ]),
                   )
                 else if (_phase == _Phase.error)
                   Padding(
                     padding: const EdgeInsets.all(QSpace.lg),
-                    child: Text('错误：$_error', style: const TextStyle(fontSize: 13, color: AColors.danger)),
+                    child: Text('错误：$_error', style: TextStyle(fontSize: 13, color: AColors.danger)),
                   )
                 else if (_phase == _Phase.done)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.all(QSpace.lg),
                     child: Row(children: [
                       Icon(Icons.check_circle, color: AColors.success, size: 20),
@@ -226,7 +226,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                 ),
               ]),
             ),
- const SizedBox(height: QSpace.lg),
+ SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
