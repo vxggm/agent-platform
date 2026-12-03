@@ -229,7 +229,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
  const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),
