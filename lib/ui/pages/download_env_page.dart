@@ -9,6 +9,7 @@
 // 【四条红线】绝不闪退 / 绝不永久挂起 / 下载必须能结束 / 解包必须能结束。
 //   全在 RootfsInstaller 里实现，本页只负责「把状态画出来 + 不让异常漏出去」。
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../ai/cocoon_env_catalog.dart';
 import '../../ai/rootfs_installer.dart';
@@ -53,17 +54,29 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // 先拿 App 私有支持目录（rootfs 的全局落点）
+      try {
+        final d = await getApplicationSupportDirectory();
+        _supportDir = d.path;
+      } catch (_) {}
+      _check();
+    });
   }
 
   void _check() {
     final card = _card;
     if (card == null) return;
     setState(() {
-      _installed =
-          card.installed(CocoonEnvCatalog.rootfsDir(widget.workspaceDir));
+      _installed = card.installed(_rootfsDir);
     });
   }
+
+  /// rootfs 是**全局共享**的（App 私有 ext4），与当前工作区无关。
+  String? _supportDir;
+  String get _rootfsDir => _supportDir == null
+      ? ''
+      : CocoonEnvCatalog.globalRootfsDir(_supportDir!);
 
   /// 【主流程】下载 → 校验 → 解包 → 安装校验。
   ///
@@ -91,12 +104,21 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       xzPath = d?.xzPath;
     } catch (_) {}
 
+    // 下载包暂存目录：App 私有缓存，绝不放进 workspace
+    String? cacheDir;
+    try {
+      final tmp = await getTemporaryDirectory();
+      cacheDir = tmp.path;
+    } catch (_) {}
+
     try {
       await RootfsInstaller.install(
         shareUrl: card.shareUrl,
         fileMatch: card.fileMatch,
         workspaceDir: widget.workspaceDir,
+        appSupportDir: _supportDir,
         xzToolPath: xzPath,
+        cacheDir: cacheDir,
         isCancelled: () => _cancelRequested,
         onProgress: (p) {
           if (!mounted) return;

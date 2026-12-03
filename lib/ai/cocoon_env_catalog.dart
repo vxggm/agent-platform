@@ -59,18 +59,23 @@ class CocoonEnvCatalog {
     return null; // 桌面走系统 shell，不需要 rootfs
   }
 
-  /// 本设备对应的 rootfs 安装目录。
+  /// 全局共享的 rootfs 目录（**唯一位置，与任何工作区无关**）。
   ///
-  /// 【2026-12-04 强制私有目录，绝不跟随 workspaceDir】
-  ///   软链接保命红线：/sdcard 是 FUSE/sdcardfs，**建不了 symlink**，
-  ///   Debian rootfs 里 lib→usr/lib、bin→usr/bin 全是软链，
-  ///   解到 /sdcard 就变成空文件或直接失败 → proot 起不来。
-  ///   所以 rootfs 一律落在 App 私有 ext4 目录，
-  ///   只有 workspaceDir 恰好就是私有目录时才算「两边同一个」。
+  /// 【2026-12-04 定案：rootfs 全局共享，工作区各自独立】
+  ///   · rootfs 是系统底座（177MB 包 / 400MB+ 解包后），全 App 只装一份，
+  ///     所有对话共用 —— 每对话一套会白占 GB 级空间。
+  ///   · 工作区是项目文件目录，每个对话一个，彼此隔离。
+  ///   · proot 启动时 -r <rootfs>，再 -b <工作区>:/root 把项目目录挂进去。
   ///
-  ///   判断方式：workspaceDir 若以 /storage 或 /sdcard 开头（外部存储），
-  ///   rootfs 仍然放到它下面也没用 —— 直接报错让上层提示用户。
-  static String rootfsDir(String workspaceDir) => '$workspaceDir/rootfs';
+  /// 【必须放内部 ext4，绝不放 /sdcard】
+  ///   sdcardfs 建不了 symlink（2026-12-04 实测 Operation not permitted），
+  ///   而 Debian rootfs 的 lib→usr/lib、bin→usr/bin 全是软链，
+  ///   解到那儿会变成空文件 → proot 起不来。
+  ///
+  /// [appSupportDir] = getApplicationSupportDirectory() 的路径，
+  ///   即 /data/user/0/<pkg>/files（内部 ext4）。
+  static String globalRootfsDir(String appSupportDir) =>
+      '$appSupportDir/rootfs';
 
   /// workspaceDir 是否在会丢软链的外部存储上。
   static bool isExternalStorage(String dir) {

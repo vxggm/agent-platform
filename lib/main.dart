@@ -17,6 +17,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'ai/ai_client.dart';
+import 'ai/cocoon_env_catalog.dart';
 import 'agent/native_deployer.dart';
 import 'agent/proot_terminal.dart';
 import 'agent/storage_permission.dart';
@@ -681,23 +682,31 @@ class _RootHostState extends State<_RootHost> {
   ///   controller.specs 为空自动走原路径 —— 不硬凑。
   Future<void> _attachAgent(ChatController c) async {
     try {
-      final workspaceRoot = await _workspaceRoot();
+      final support = await getApplicationSupportDirectory();
+
+      // ---- 两件不同的事，别混 ----
+      //   ① rootfs：全局共享一份（系统底座，177MB 只装一次）
+      //   ② workspace：每个对话一个（项目文件，彼此隔离）
+      final rootfs = CocoonEnvCatalog.globalRootfsDir(support.path);
+      final workspaceRoot = await _workspaceRoot(c.sessionId);
+
       final wsDir = Directory(workspaceRoot);
       if (!wsDir.existsSync()) await wsDir.create(recursive: true);
 
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        // ---- Android：proot + rootfs ----
+        // ---- Android：proot + 全局 rootfs + 会话工作区 ----
         final d = await NativeDeployer.deploy();
         if (d == null) return;
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
           terminal: ProotTerminal(
             prootPath: d.prootPath,
-            rootfsPath: '$workspaceRoot/rootfs',
+            rootfsPath: rootfs,       // ← 全局共享
             ptySoPath: d.ptySoPath,
           ),
         )..registerScreenControl(ScreenControlTool.create()));
-        appLog.i('agent', 'Agent 已接入（Android proot, ws=$workspaceRoot）');
+        appLog.i('agent',
+            'Agent 已接入（Android proot, rootfs=$rootfs, ws=$workspaceRoot）');
       } else if (!kIsWeb) {
         // ---- 桌面：本机 shell（Linux/macOS/Windows）----
         c.attachAgentRegistry(ToolRegistry(
@@ -714,8 +723,32 @@ class _RootHostState extends State<_RootHost> {
     }
   }
 
-  /// 当前工作区根（多工作区：WorkspaceStore.current；兜底旧单目录）。
-  Future<String> _workspaceRoot() async {
+  /// 取该会话的工作区根。注意 ChatController.sessionId 是**非空** String
+  ///   （构造时已兜底生成），所以这里形参也用非空 String。
+  Future<String> _workspaceRoot(String sessionId) async {
+    final support = await getApplicationSupportDirectory();
+    try {
+      await WorkspaceStore.instance.initBase(support.path);
+      await WorkspaceStore.instance.ensureLoaded();
+      final ws = await WorkspaceStore.instance
+          .forSession(sessionId.isEmpty ? 'draft' : sessionId);
+      return ws.path;
+    } catch (_) {
+      // 兜底：旧的全局单目录，绝不因此让 Agent 起不来
+      final d = Directory('${support.path}/workspace');
+      if (!d.existsSync()) d.createSync(recursive: true);
+      return d.path;
+    }
+  }
+
+  /// 【已废弃】原「全局当前工作区」取法。
+  ///   2026-12-04 主人定案：每个对话一个独立工作区，
+  ///   改用 _workspaceRoot(sessionId)。此函数已无人调用，保留说明防回退。
+  ///
+  ///   [_workspaceRootLegacy] 保留仅为参照：旧版所有对话共享一个 workspace，
+  ///   导致「对话 A 的项目文件出现在对话 B 里」（主人明确反对）。
+  // ignore: unused_element
+  Future<String> _workspaceRootLegacy() async {
     try {
       final support = await getApplicationSupportDirectory();
       await WorkspaceStore.instance.initBase(support.path);
@@ -1141,13 +1174,14 @@ class _RootHostState extends State<_RootHost> {
 
           // ---------------- 下载环境 ----------------
           case AppRoute.downloadEnv:
-            // 【必须与 _attachAgent 用同一个根】2026-12-04
-            //   之前这里硬写 getApplicationSupportDirectory()/workspace，
-            //   而 proot 读的是 WorkspaceStore.current（多工作区）。
-            //   两边不一致 → rootfs 装到 A 目录、终端去 B 目录找 → 白装。
-            //   统一走 _workspaceRoot()。
+            // 【这里传的是「当前对话的工作区」】
+            //   2026-12-04 定案：rootfs 全局共享（<support>/rootfs），
+            //   工作区每对话独立。下载环境页自己会取 support 目录定位
+            //   全局 rootfs；这个 workspaceDir 只用于兜底显示。
+            //   用 _chat.sessionId 保证与当前对话一致；
+            //   _chat 为 null（未建 controller）时给 'draft'。
             return FutureBuilder<String>(
-              future: _workspaceRoot(),
+              future: _workspaceRoot(_chat?.sessionId ?? 'draft'),
               builder: (context, snap) {
                 if (!snap.hasData) {
                   return const Center(child: CircularProgressIndicator());

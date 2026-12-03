@@ -22,6 +22,7 @@ class Workspace {
     required this.name,
     required this.path,
     required this.createdAt,
+    this.sessionId,
   });
 
   final String id;
@@ -29,11 +30,17 @@ class Workspace {
   final String path;
   final int createdAt;
 
+  /// 绑定的会话 id（2026-12-04 新增）。
+  ///   null = 用户手动建的通用工作区（多对话可共享）；
+  ///   非 null = 该会话专属（每个对话一个）。
+  final String? sessionId;
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'path': path,
         'createdAt': createdAt,
+        if (sessionId != null) 'sessionId': sessionId,
       };
 
   static Workspace fromJson(Map<String, dynamic> j) => Workspace(
@@ -41,6 +48,7 @@ class Workspace {
         name: '${j['name'] ?? j['id']}',
         path: '${j['path']}',
         createdAt: (j['createdAt'] is int) ? j['createdAt'] as int : 0,
+        sessionId: j['sessionId']?.toString(),
       );
 }
 
@@ -135,6 +143,57 @@ class WorkspaceStore {
       );
       await _persist(sp);
     }
+  }
+
+  /// 取**某会话专属**的工作区（不存在就新建，幂等）。
+  ///
+  /// 【2026-12-04 主人定案】
+  ///   每个对话一个独立工作区：对话 A 的项目文件不该出现在对话 B 里。
+  ///   目录固定在 App 私有 ext4（<support>/workspaces/<wsId>/），
+  ///   与全局共享的 rootfs 分开 —— rootfs 只装一份，工作区各自独立。
+  ///
+  /// [sessionId] 为空时用 'draft'（全新草稿会话尚未落盘的情形）。
+  Future<Workspace> forSession(String sessionId) async {
+    await ensureLoaded();
+    final sid = sessionId.isEmpty ? 'draft' : sessionId;
+
+    // 已有就直接用
+    final hit = _list.where((w) => w.sessionId == sid).firstOrNull;
+    if (hit != null) {
+      if (!Directory(hit.path).existsSync()) {
+        await Directory(hit.path).create(recursive: true);
+      }
+      return hit;
+    }
+
+    // 没有就建一个
+    final id = 'ws${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+    final w = Workspace(
+      id: id,
+      name: '对话工作区',
+      path: '$_baseDir/$id',
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      sessionId: sid,
+    );
+    await Directory(w.path).create(recursive: true);
+    _list.add(w);
+    await _persist(await SharedPreferences.getInstance());
+    return w;
+  }
+
+  /// 删除某会话的工作区（删对话时顺手调，[deleteFiles] 决定是否删盘）。
+  Future<void> removeForSession(String sessionId, {bool deleteFiles = false}) async {
+    await ensureLoaded();
+    final sid = sessionId.isEmpty ? 'draft' : sessionId;
+    final hit = _list.where((w) => w.sessionId == sid).firstOrNull;
+    if (hit == null) return;
+    if (deleteFiles) {
+      try {
+        await Directory(hit.path).delete(recursive: true);
+      } catch (_) {}
+    }
+    _list.removeWhere((w) => w.sessionId == sid);
+    await _persist(await SharedPreferences.getInstance());
   }
 
   Future<Workspace> create(String name) async {

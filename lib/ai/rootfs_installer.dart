@@ -23,7 +23,8 @@
 //
 // 【路径约定】
 //   rootfs 目录 = <workspace>/rootfs
-//   tar 包落点   = <workspace>/cocoon-rootfs.<ext>（解完即删）
+//   tar 包落点   = <App 私有缓存>/rootfs-dl/cocoon-rootfs.<ext>（成功解包后删除）
+//                 绝不放 workspace：那是用户工作目录，177MB 大包会污染它
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -75,15 +76,29 @@ class RootfsInstaller {
   ///
   /// [xzToolPath] 是 jniLibs 里 libxz.so 的绝对路径；null 表示没有，
   /// 这时只能解 tar.gz / tar。
+  ///
+  /// [cacheDir] 是下载包的暂存目录（App 私有缓存，如 getTemporaryDirectory）。
+  ///   必须与 workspace 分开：workspace 是用户工作目录，177MB 大包
+  ///   扔进去会污染它，用户切工作区还会丢。传 null 时退化到系统临时目录。
+  ///
+  /// [appSupportDir] 决定 rootfs 装到哪：**全局共享** `<appSupportDir>/rootfs`。
+  ///   传 null 时退化到 workspaceDir 同级（仅桌面/测试用）。
   static Future<void> install({
     required String shareUrl,
     required String fileMatch,
     required String workspaceDir,
     required void Function(InstallProgress) onProgress,
     String? xzToolPath,
+    String? cacheDir,
+    String? appSupportDir,
     bool Function()? isCancelled,
   }) async {
-    final base = CocoonEnvCatalog.rootfsDir(workspaceDir);
+    // 【rootfs 是全局共享的，与 workspace 无关】
+    //   每个对话有独立工作区（项目文件），但系统底座只装一份。
+    //   放在 <AppSupport>/rootfs —— 内部 ext4，软链接安全。
+    final base = appSupportDir != null
+        ? CocoonEnvCatalog.globalRootfsDir(appSupportDir)
+        : '$workspaceDir/rootfs';
 
     // 【红线：rootfs 绝不能落在外部存储】
     //   /sdcard 是 FUSE/sdcardfs，建不了 symlink。Debian rootfs 的
@@ -129,23 +144,62 @@ class RootfsInstaller {
     final ext = remoteName.toLowerCase().endsWith('.gz')
         ? '.tar.gz'
         : (remoteName.toLowerCase().endsWith('.xz') ? '.tar.xz' : '.tar');
-    final tarFile = File('$workspaceDir/cocoon-rootfs$ext');
-    if (await tarFile.exists()) {
-      try {
-        await tarFile.delete();
-      } catch (_) {}
-    }
 
-    onProgress(InstallProgress(InstallPhase.downloading,
-        message: '正在下载 ${remoteName.isEmpty ? 'rootfs' : remoteName}…'));
-    await _download(url, tarFile, onProgress, isCancelled);
+    // 【下载包放 App 私有缓存，绝不放 workspace】
+    //   workspace 是用户的工作目录（会显示在「工作区管理」里），
+    //   177MB 大包扔进去会污染它，用户切工作区还丢。
+    //   放私有缓存：系统会自动回收（cache 目录），也不出现在用户视野。
+    final cdir = cacheDir ?? Directory.systemTemp.path;
+    final cacheRoot = Directory('$cdir/rootfs-dl');
+    if (!cacheRoot.existsSync()) {
+      await cacheRoot.create(recursive: true);
+    }
+    // 【固定文件名】缓存复用 + 清理都要靠这个名字稳定
+    final tarFile = File('${cacheRoot.path}/cocoon-rootfs$ext');
+
+    // 【断点复用：包已在且体积够大就直接用，不重下】
+    //   177MB 重下一遍几分钟，而解包失败（如 chown 报错）时包是好的。
+    //   判据只看「存在且 > 1MB」—— 不做完整性校验（主人明确要求不校验），
+    //   真坏了顶多解包失败一次，比每次白等 177MB 划算。
+    bool reuse = false;
+    try {
+      if (await tarFile.exists()) {
+        final len = await tarFile.length();
+        if (len > 1048576) {
+          reuse = true;
+          onProgress(InstallProgress(InstallPhase.extracting,
+              message: '复用已下载的包（${_mb(len)} MB），跳过下载直接解包…'));
+        } else {
+          await tarFile.delete();
+        }
+      }
+    } catch (_) {}
+
+    if (!reuse) {
+      // 顺手清掉其它后缀的旧残留（换过包格式时可能留着 .tar.xz）
+      try {
+        for (final f in cacheRoot.listSync()) {
+          if (f is File &&
+              f.path.contains('cocoon-rootfs') &&
+              f.path != tarFile.path) {
+            await f.delete();
+          }
+        }
+      } catch (_) {}
+
+      onProgress(InstallProgress(InstallPhase.downloading,
+          message: '正在下载 ${remoteName.isEmpty ? 'rootfs' : remoteName}…'));
+      await _download(url, tarFile, onProgress, isCancelled);
+    }
 
     // ---- 3) 解包（isolate，主线程不冻结）----
     onProgress(const InstallProgress(InstallPhase.extracting,
         message: '解包 rootfs…（4 万+ 文件，约 1-3 分钟）'));
     await _extract(tarFile.path, base, xzToolPath, onProgress);
 
-    // ---- 4) 收工（不校验，删包即完成）----
+    // ---- 4) 收工（成功才删包）----
+    // 【为什么成功才删】解包失败时保留包，下次点按钮直接复用，
+    //   不用再等 177MB 下载（run#115 这次 chown 报错就是这样白等的）。
     try {
       await tarFile.delete();
     } catch (_) {}
@@ -298,6 +352,23 @@ class RootfsInstaller {
     final isXz = lower.endsWith('.tar.xz') || lower.endsWith('.txz');
 
     // 组装候选命令
+    //
+    // 【必须带 --no-same-owner（2026-12-04 真机实测）】
+    //   CI 用 root 跑 debootstrap，包里文件属主是 root/root。
+    //   手机 App 身份是 u0_a424（普通用户），tar 解包时会尝试
+    //     chown 0:0 -> 每个文件一条 "Operation not permitted"
+    //   4 万个文件 → 4 万条错误，最后 exit=1，界面显示「解包失败」。
+    //   但文件其实**全部写成功了**，只是属主改不了。
+    //   proot 用 -0 跑是 fake root，属主由 proot 自己映射，
+    //   包里属主对运行毫无影响 → --no-same-owner 是语义正确的做法。
+    //
+    // 【必须排除 ./dev/*】
+    //   包里有 mknod 出来的字符设备（/dev/null、/dev/zero…），
+    //   普通 App 无权限创建设备节点，同样会刷一屏错误。
+    //   proot 运行时 -b /dev 绑宿主 /dev，容器里本来就用不到包里的。
+    const own = '--no-same-owner';
+    const skipDev = "--exclude='./dev/*'";
+
     final attempts = <List<String>>[];
 
     if (isXz) {
@@ -306,26 +377,42 @@ class RootfsInstaller {
         attempts.add(<String>[
           sh,
           '-c',
-          '"$xzTool" -dc "$tarPath" | toybox tar -xf - -C "$base"',
+          '"$xzTool" -dc "$tarPath" | toybox tar $own -xf - -C "$base" $skipDev',
         ]);
       }
       // 少数 ROM 自带 xz
       attempts.add(<String>[
         sh,
         '-c',
-        'xz -dc "$tarPath" | toybox tar -xf - -C "$base"',
+        'xz -dc "$tarPath" | toybox tar $own -xf - -C "$base" $skipDev',
       ]);
     } else if (isGz) {
-      attempts.add(<String>[sh, '-c', 'toybox tar -xzf "$tarPath" -C "$base"']);
+      attempts.add(<String>[
+        sh,
+        '-c',
+        'toybox tar $own -xzf "$tarPath" -C "$base" $skipDev'
+      ]);
     } else {
-      attempts.add(<String>[sh, '-c', 'toybox tar -xf "$tarPath" -C "$base"']);
+      attempts.add(<String>[
+        sh,
+        '-c',
+        'toybox tar $own -xf "$tarPath" -C "$base" $skipDev'
+      ]);
     }
 
     // 兜底：极老设备没有 toybox 命令（有 tar 直连）
     if (isGz) {
-      attempts.add(<String>[sh, '-c', 'tar -xzf "$tarPath" -C "$base"']);
+      attempts.add(<String>[
+        sh,
+        '-c',
+        'tar $own -xzf "$tarPath" -C "$base" $skipDev'
+      ]);
     } else if (!isXz) {
-      attempts.add(<String>[sh, '-c', 'tar -xf "$tarPath" -C "$base"']);
+      attempts.add(<String>[
+        sh,
+        '-c',
+        'tar $own -xf "$tarPath" -C "$base" $skipDev'
+      ]);
     }
 
     final failures = <String>[];
