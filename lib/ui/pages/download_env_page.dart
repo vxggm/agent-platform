@@ -81,7 +81,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     final card = _card;
     if (card == null || _phase == _Phase.working) return;
     try {
-      setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…' });
+      setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…'; });
 
       // ① 小飞机解析（单分享多文件，按架构文件名挑包）
       final parser = FeijipanParser();

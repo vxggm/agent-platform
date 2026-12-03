@@ -54,7 +54,8 @@ class CocoonEnvCatalog {
     if (a == Abi.androidArm64) return 'arm64-v8a';
     if (a == Abi.androidArm) return 'armeabi-v7a';
     if (a == Abi.androidX64) return 'x86_64';
-    if (a == Abi.androidX86) return 'x86';
+    // dart:ffi 的 Abi 枚举没有 32 位 x86 项（12-03 坑清单），x86 32 位模拟器
+    // 在此返回 null → 下载页显示「当前平台不需要下载 rootfs」，如实降级。
     return null; // 桌面走系统 shell，不需要 rootfs
   }
 
