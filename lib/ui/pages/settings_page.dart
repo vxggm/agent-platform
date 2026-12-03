@@ -10,7 +10,6 @@
 //
 // 【7 主色选择器】照搬 Android 侧 AccentTheme 的 7 个 id 与颜色，
 //   横排小圆点，选中的加一圈描边 + 轻微放大（Q 弹）。
-import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -185,62 +184,34 @@ class SettingsPage extends StatelessWidget {
           ),
 
           // ---------------- 终端与沙箱 ----------------
-          // 【桌面端不显示「下载环境」】rootfs 是 proot 专用，桌面走系统
-          //   shell（cocoon_env_catalog.abiKey 桌面返回 null），入口无意义。
-          ...(!kIsWeb &&
-                  (defaultTargetPlatform == TargetPlatform.android ||
-                      defaultTargetPlatform == TargetPlatform.iOS))
-              ? <Widget>[
-                  const QSectionTitle('终端与沙箱'),
-                  QStaggeredIn(
-                    index: 3,
-                    child: QCard(
-                      padding: EdgeInsets.zero,
-                      child: Column(
-                        children: [
-                          QSettingRow(
-                            title: '下载环境',
-                            subtitle: 'Cocoon AI OS rootfs（AI 终端底层系统）',
-                            icon: Icons.download_outlined,
-                            iconColor: AColors.success,
-                            showArrow: true,
-                            onTap: onOpenDownloadEnv,
-                          ),
-                          _divider(),
-                          QSettingRow(
-                            title: '终端设置',
-                            subtitle: '字号、配色与快捷键',
-                            icon: Icons.terminal,
-                            iconColor: AColors.teal,
-                            showArrow: true,
-                            onTap: onOpenTerminal,
-                          ),
-                        ],
-                      ),
-                    ),
+          const QSectionTitle('终端与沙箱'),
+          QStaggeredIn(
+            index: 3,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: Column(
+                children: [
+                  QSettingRow(
+                    title: '下载环境',
+                    subtitle: 'Cocoon AI OS rootfs（AI 终端底层系统）',
+                    icon: Icons.download_outlined,
+                    iconColor: AColors.success,
+                    showArrow: true,
+                    onTap: onOpenDownloadEnv,
                   ),
-                ]
-              : <Widget>[
-                  const QSectionTitle('终端与沙箱'),
-                  QStaggeredIn(
-                    index: 3,
-                    child: QCard(
-                      padding: EdgeInsets.zero,
-                      child: Column(
-                        children: [
-                          QSettingRow(
-                            title: '终端设置',
-                            subtitle: '字号、配色与快捷键',
-                            icon: Icons.terminal,
-                            iconColor: AColors.teal,
-                            showArrow: true,
-                            onTap: onOpenTerminal,
-                          ),
-                        ],
-                      ),
-                    ),
+                  _divider(),
+                  QSettingRow(
+                    title: '终端设置',
+                    subtitle: '字号、配色与快捷键',
+                    icon: Icons.terminal,
+                    iconColor: AColors.teal,
+                    showArrow: true,
+                    onTap: onOpenTerminal,
                   ),
                 ],
+              ),
+            ),
+          ),
 
           // ---------------- 存储 ----------------
           const QSectionTitle('存储'),
