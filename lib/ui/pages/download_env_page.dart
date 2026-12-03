@@ -191,7 +191,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         throw Exception('下载不完整：$got / $total 字节（连接中断）');
       }
     } finally {
-      client.close(forceClose: true);
+      client.close();
     }
   }
 
