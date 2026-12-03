@@ -252,17 +252,17 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         throw Exception('下载任务丢失（taskId=$taskId）');
       }
       status = t.status.toString();
+      final localBytes = target.existsSync() ? target.lengthSync() : 0;
       if (mounted) {
         setState(() {
-          // progress 是 0..100 整数
+          // progress 是 0..100 整数；字节数读本地文件实际大小
           _progress = t.progress / 100.0;
           _status = '下载 rootfs… ${t.progress}%'
-              '${t.savedDir.isNotEmpty && t.fileSize > 0 ? ' · ${(t.fileSize / 1048576).toStringAsFixed(1)} MB' : ''}';
+              '${localBytes > 0 ? ' · ${(localBytes / 1048576).toStringAsFixed(1)} MB' : ''}';
         });
       }
       if (status == 'DownloadTaskStatus.complete') {
         lastProgress = t.progress;
-        lastBytes = t.fileSize;
         break;
       }
       if (status == 'DownloadTaskStatus.failed' ||
@@ -270,7 +270,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           status == 'DownloadTaskStatus.aborted') {
         throw Exception('下载失败（flutter_downloader status=$status）');
       }
-      lastBytes = t.fileSize;
+      lastBytes = localBytes;
       lastProgress = t.progress;
       await Future.delayed(pollInterval);
     }
