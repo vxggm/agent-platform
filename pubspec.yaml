@@ -110,6 +110,16 @@ dependencies:
   # encrypt 包底层是 pointycastle，纯 Dart 六端通吃。
   encrypt: ^5.0.3
 
+  # ---- 大文件下载（rootfs 等）----
+  # 【为什么换掉手写 HttpClient 下载器】Dart HttpClient 是应用层实现，
+  #   CDN keep-alive 挂死 / 收满后 close() 等活跃请求等问题连环踩坑
+  #   （run#102~106 实锤）。flutter_downloader 用 Android 原生
+  #   WorkManager 下载（断点续传/重连/连接管理全是原生逻辑，等价于
+  #   浏览器下载器），iOS 走 NSURLSessionDownloadTask。
+  #   注意：仅 Android/iOS 两平台；桌面/Web 不走这条链路（rootfs
+  #   下载页本来就只对 Android 显示）。
+  flutter_downloader: ^1.12.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

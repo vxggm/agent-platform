@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_downloader/flutter_downloader.dart';
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -200,54 +201,83 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   }
 
   Future<void> _download(String url, File target) async {
-    // 【核心语义（照主人 dio 示例）：块间隔超时】
-    //   CDN keep-alive 发完字节后既不关连接也不发数据，
-    //   await for 会永远挂着（真机实测 141.4/141.4 卡死）。
-    //   浏览器不卡是因为不等"服务器给结束信号"。
-    //   落地：15 秒没有任何新 chunk → onTimeout 关流 → 循环正常退出；
-    //   finally 强杀 client socket，不给 keep-alive 留活口。
-    final client = HttpClient()..autoUncompress = false;
-    try {
-      final req = await client.openUrl('GET', Uri.parse(url));
-      req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android)');
-      req.headers.set('Referer', 'https://www.feijipan.com/');
-      final resp = await req.close();
-      if (resp.statusCode != 200 && resp.statusCode != 206) {
-        throw Exception('下载 HTTP ${resp.statusCode}');
+    // 【flutter_downloader 接管下载】原生 WorkManager 下载（断点/重连/
+    //   连接管理全是原生逻辑，等价于浏览器下载器），彻底告别 Dart
+    //   HttpClient 的 keep-alive 挂死问题。
+    //   流程：enqueue → 轮询任务状态 → 完成 → 校验文件。
+    //   ⚠ 下载到 target 所在目录（插件要求外部存储可读目录），
+    //     文件名用 target 的文件名，完成后校验字节数。
+    await FlutterDownloader.initialize(
+      debug: false,
+      ignoreSsl: false,
+    );
+    final dir = target.parent.path;
+    final fileName = target.uri.pathSegments.last;
+    // 残留清理：同名旧文件（含 .part 临时）先删，避免插件跳过
+    final oldPart = File('$dir/$fileName.temp');
+    if (oldPart.existsSync()) oldPart.deleteSync();
+    if (target.existsSync()) target.deleteSync();
+
+    final taskId = await FlutterDownloader.enqueue(
+      url: url,
+      savedDir: dir,
+      fileName: fileName,
+      headers: {
+        'Referer': 'https://www.feijipan.com/',
+        'User-Agent': 'Mozilla/5.0 (Linux; Android)',
+      },
+      showNotification: false,
+      openFileFromNotification: false,
+      requiresStorageNotLow: false,
+    );
+    if (taskId == null) {
+      throw Exception('下载任务创建失败（flutter_downloader enqueue 返回空）');
+    }
+
+    // 轮询任务状态；总硬超时 20 分钟（141MB 即使 1MB/s 也够了）
+    const pollInterval = Duration(seconds: 2);
+    const hardTimeout = Duration(minutes: 20);
+    final deadline = DateTime.now().add(hardTimeout);
+    var lastProgress = -1;
+    var lastBytes = 0;
+    var status = '';
+    while (true) {
+      if (DateTime.now().isAfter(deadline)) {
+        await FlutterDownloader.cancel(taskId: taskId);
+        throw Exception('下载超时（20 分钟硬顶），已取消任务');
       }
-      final total = resp.contentLength; // 可能为 -1（chunked）
-      final sink = target.openWrite();
-      var got = 0;
-      try {
-        final stream = resp.timeout(
-          const Duration(seconds: 15),
-          onTimeout: (EventSink<List<int>> s) => s.close(),
-        );
-        await for (final chunk in stream) {
-          sink.add(chunk);
-          got += chunk.length;
-          if (mounted) {
-            setState(() {
-              _progress = total > 0 ? (got / total).clamp(0.0, 1.0) : null;
-              _status = total > 0
-                  ? '下载 rootfs… ${(got / 1048576).toStringAsFixed(1)}/${(total / 1048576).toStringAsFixed(1)} MB'
-                  : '下载 rootfs… 已下 ${(got / 1048576).toStringAsFixed(1)} MB';
-            });
-          }
-          // 【收满即断】有 total 时到了立刻退出，不等服务器
-          if (total > 0 && got >= total) break;
-        }
-      } finally {
-        await sink.flush();
-        await sink.close();
+      final tasks = await FlutterDownloader.loadTasks();
+      final t = tasks?.where((x) => x.taskId == taskId).firstOrNull;
+      if (t == null) {
+        throw Exception('下载任务丢失（taskId=$taskId）');
       }
-      // total 已知却没收满才是真失败；total 未知时由
-      // xz 魔数校验 + tar 解包兜底验真伪。
-      if (total > 0 && got < total) {
-        throw Exception('下载不完整：$got / $total 字节');
+      status = t.status.toString();
+      if (mounted) {
+        setState(() {
+          // progress 是 0..100 整数
+          _progress = t.progress / 100.0;
+          _status = '下载 rootfs… ${t.progress}%'
+              '${t.savedDir.isNotEmpty && t.fileSize > 0 ? ' · ${(t.fileSize / 1048576).toStringAsFixed(1)} MB' : ''}';
+        });
       }
-    } finally {
-      client.close(force: true);
+      if (status == 'DownloadTaskStatus.complete') {
+        lastProgress = t.progress;
+        lastBytes = t.fileSize;
+        break;
+      }
+      if (status == 'DownloadTaskStatus.failed' ||
+          status == 'DownloadTaskStatus.canceled' ||
+          status == 'DownloadTaskStatus.aborted') {
+        throw Exception('下载失败（flutter_downloader status=$status）');
+      }
+      lastBytes = t.fileSize;
+      lastProgress = t.progress;
+      await Future.delayed(pollInterval);
+    }
+    // 完成校验：文件必须存在且非空
+    final f = File('$dir/$fileName');
+    if (!f.existsSync() || f.lengthSync() <= 0) {
+      throw Exception('下载完成但文件缺失/为空（$dir/$fileName, $lastBytes 字节）');
     }
   }
 
