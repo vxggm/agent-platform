@@ -197,13 +197,27 @@ case "$DEB_ARCH" in
   i386)  STRIP_BIN=i686-linux-gnu-strip ;;
 esac
 if command -v "$STRIP_BIN" >/dev/null 2>&1; then
-  BEFORE=$(du -sm "$ROOTFS" | cut -f1)
+  # 【du 必须容错，否则 set -e 直接杀脚本】
+  #   2026-12-04 run#9 实测：此刻 $ROOTFS/proc 还挂着宿主 /proc，
+  #   du 遍历到 proc/<pid>/fd/N 这类瞬时软链会报
+  #     du: cannot access '.../proc/24092/task/24092/fd/4': No such file or directory
+  #   退出码 1 → set -euo pipefail 当场终止，第 7 步打包根本没跑到。
+  #   体积统计只是「看看瘦了多少」，失败不该影响构建。
+  #   || echo 0 兜底：拿不到数字就当 0，绝不中断。
+  BEFORE=$(du -sm "$ROOTFS" 2>/dev/null | cut -f1 || echo 0)
+  BEFORE=${BEFORE:-0}
   # 只 strip ELF 可执行文件和共享库；.a 静态库必须跳过（链接需要符号表）
+  # -maxdepth 跳过 proc/sys/dev 这些虚拟目录，从根上少踩瞬时文件
   find "$ROOTFS" -type f \
        \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) \
-       ! -name '*.a' -print0 2>/dev/null \
+       ! -name '*.a' \
+       ! -path "$ROOTFS/proc/*" \
+       ! -path "$ROOTFS/sys/*" \
+       ! -path "$ROOTFS/dev/*" \
+       -print0 2>/dev/null \
     | xargs -0 -P 4 -n 30 "$STRIP_BIN" --strip-unneeded 2>/dev/null || true
-  AFTER=$(du -sm "$ROOTFS" | cut -f1)
+  AFTER=$(du -sm "$ROOTFS" 2>/dev/null | cut -f1 || echo 0)
+  AFTER=${AFTER:-0}
   echo "    strip: ${BEFORE}MB -> ${AFTER}MB"
 else
   echo "    ⚠ 跳过 strip：找不到 $STRIP_BIN"
