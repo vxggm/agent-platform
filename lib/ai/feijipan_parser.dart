@@ -20,7 +20,7 @@ import 'dart:math';
 import 'package:encrypt/encrypt.dart' as enc_lib;
 
 class FeijipanParser {
-  FeijipanParser._();
+  FeijipanParser();
 
   static const String _aesKey = 'dingHao-disk-app';
   static const String _api = 'https://api.feijipan.com/ws';
