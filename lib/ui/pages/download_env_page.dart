@@ -114,8 +114,14 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       }
 
       // ④ 系统 toybox tar 解包（Android 8+ 自带，支持 -J）
-      setState(() { _status = '解包 rootfs…'; _progress = 0.96; });
+      setState(() { _status = '解包 rootfs…（${(tarFile.lengthSync() / 1048576).toStringAsFixed(1)} MB，请稍候）'; _progress = 0.96; });
       await Directory(base).create(recursive: true);
+      // 【先清理旧 rootfs】避免上次失败的残留混进去
+      final oldDir = Directory(base);
+      if (oldDir.existsSync()) {
+        await oldDir.delete(recursive: true);
+        await Directory(base).create(recursive: true);
+      }
       final r = await Process.run('/system/bin/sh', ['-c',
         'tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
         'busybox tar -xJf "${tarFile.path}" -C "$base" 2>&1 || '
@@ -124,6 +130,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       if (r.exitCode != 0) {
         throw Exception('tar 解压失败：${(r.stdout as String).trim()}');
       }
+      setState(() { _status = '校验安装…'; });
 
       // ⑤ 校验
       if (!card.installed(base)) {
@@ -149,22 +156,42 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       final req = await client.openUrl('GET', Uri.parse(url));
       req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android)');
       req.headers.set('Referer', 'https://www.feijipan.com/');
+      // 【强制关连接】CDN keep-alive 会让 await for 在收完全部字节后
+      //   仍挂着等下一 chunk（真机实测：进度 90% 卡死无流量）。
+      //   Connection: close 让服务器发完就断。
+      req.headers.set('Connection', 'close');
       final resp = await req.close();
-      if (resp.statusCode != 200) throw Exception('下载 HTTP ${resp.statusCode}');
-      final total = resp.contentLength;
+      if (resp.statusCode != 200 && resp.statusCode != 206) {
+        throw Exception('下载 HTTP ${resp.statusCode}');
+      }
+      final total = resp.contentLength; // 可能为 -1（chunked）
       final sink = target.openWrite();
       var got = 0;
-      await for (final chunk in resp) {
-        sink.add(chunk);
-        got += chunk.length;
-        if (total > 0 && mounted) {
-          setState(() => _progress = (got / total).clamp(0.0, 0.9));
+      try {
+        await for (final chunk in resp) {
+          sink.add(chunk);
+          got += chunk.length;
+          if (mounted) {
+            // 有 total 用百分比；没有就显示已下 MB（不再是无限转圈）
+            setState(() {
+              _progress = total > 0 ? (got / total).clamp(0.0, 0.9) : 0.5;
+              _status = total > 0
+                  ? '下载 rootfs… ${(got / 1048576).toStringAsFixed(1)}/${(total / 1048576).toStringAsFixed(1)} MB'
+                  : '下载 rootfs… 已下 ${(got / 1048576).toStringAsFixed(1)} MB';
+            });
+          }
+          // 【收满即断】不等服务器关连接
+          if (total > 0 && got >= total) break;
         }
+      } finally {
+        await sink.flush();
+        await sink.close();
       }
-      await sink.flush();
-      await sink.close();
+      if (total > 0 && got < total) {
+        throw Exception('下载不完整：$got / $total 字节（连接中断）');
+      }
     } finally {
-      client.close();
+      client.close(forceClose: true);
     }
   }
 
