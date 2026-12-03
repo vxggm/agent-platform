@@ -497,18 +497,53 @@ class AiClient {
       if (config.reasoningEffort != null)
         'reasoning_effort': config.reasoningEffort,
     };
-    final r = await _post(url, body, {
+
+    // 【照抄 rikkahub-3.2.0 ChatCompletionsAPI.streamText】
+    //   一代 Agent 循环从不走非流式接口：部分中转无视 stream:false
+    //   恒回 SSE（含 `: heartbeat` 注释行），jsonDecode 整包必炸。
+    //   这里发 stream:true，用解码器收 chunk 再拼回完整消息。
+    final streamBody = <String, dynamic>{...body, 'stream': true};
+    if (wireTools.isNotEmpty) {
+      streamBody['stream_options'] = {'include_usage': true};
+    }
+    final sResp = await _post(url, streamBody, {
       'Authorization': 'Bearer ${config.apiKey}',
       'Content-Type': 'application/json',
+      'Accept': 'text/event-stream',
       ...config.extraHeaders,
     });
-    final decoded = jsonDecode(await r.stream.bytesToString());
-    final msg = (decoded is Map && decoded['choices'] is List)
-        ? decoded['choices'][0]['message'] as Map<String, dynamic>? ?? {}
-        : <String, dynamic>{};
+
+    var content = '';
+    final toolAcc = <String, _ToolAcc>{};
+    final toolOrder = <String>[];
+
+    await for (final chunk in runSseStream(
+      responseStream: sResp.stream,
+      decoderFactory: ChatCompletionsStreamDecoder.new,
+    )) {
+      if (chunk is TextDelta) {
+        content += chunk.text;
+      } else if (chunk is ToolCallStart) {
+        toolAcc[chunk.id] = _ToolAcc(chunk.toolName);
+        toolOrder.add(chunk.id);
+      } else if (chunk is ToolCallDelta) {
+        final acc = toolAcc[chunk.id];
+        if (acc != null) {
+          acc.args.write(chunk.inputDelta);
+        }
+      }
+    }
+
     return {
-      'content': msg['content'] as String?,
-      'tool_calls': toolCallsFromOpenAi(msg),
+      'content': content.isEmpty ? null : content,
+      'tool_calls': [
+        for (final id in toolOrder)
+          ToolCall(
+            id: id,
+            name: toolAcc[id]!.name,
+            argumentsJson: toolAcc[id]!.args.toString(),
+          ),
+      ],
     };
   }
 
@@ -641,4 +676,12 @@ class AiClient {
     }
     return response;
   }
+}
+
+/// 流式收工具调用的累积器（rikkahub streamText 收集语义的 Dart 版）。
+///   只被 _completeOpenAi 用：ToolCallStart 给整名，ToolCallDelta 增量拼参数。
+class _ToolAcc {
+  _ToolAcc(this.name);
+  final String name;
+  final StringBuffer args = StringBuffer();
 }
