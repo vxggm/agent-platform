@@ -107,71 +107,30 @@ chroot "$ROOTFS" /bin/bash -c '
   bash /root/rebrand.sh
 '
 
-# ---------- 5. 补装工具链 ----------
-# 【设计原则（主人 2026-12-02）】
-#   不删任何东西，压缩后才 100 多 MB，用户只下一次换来开箱即用。
-#   但**只装真正缺的** —— debootstrap minbase + 上一轮已装的东西不重复列。
+# ---------- 5. 预装工具链 ----------
+# 【2026-12-04 主人指令：换回编译成功的做法】
+#   参照提交 0a1223f（run#5/#6 四架构全 success）的包清单，
+#   不在里面的一律不加。
 #
-# 【上一轮已经装好的（不要再列，否则是噪音）】
-#   python3 / python3.13 / python3-pip / pip3   ← usr/lib/python3.13 35MB 就是它
-#   nodejs / npm                                ← usr/share/nodejs 71MB 就是它
-#   build-essential / gcc / g++ / cc1 / cc1plus ← usr/libexec/gcc 90MB 就是它
-#   curl wget git vim-tiny less unzip zip
-#   file tree procps psmisc net-tools
-#   openssh-client rsync nano sudo
-#   tar xz-utils ca-certificates bash（debootstrap 自带）
-#
-# 【真正缺的（本节新增）】
-echo "==> [5/7] 补装缺失工具链"
+#   为什么 d5f0b04 加的那批必须撤：
+#     · ltrace 在 Debian 13 trixie 的 armhf 上已移除，
+#       一次性 apt-get install 多包时，缺一个就 exit 100，
+#       整个 rootfs 构建全废（run#10 实测）。
+#     · 那批调试/网络/解压工具属于「锦上添花」，
+#       核心工具链（python3/node/build-essential/git）才是 AI 终端要用的。
+#   原则：宁可少装，也不能装不上。真需要哪个，之后单独判定再加。
+echo "==> [5/7] 预装常用工具链"
 chroot "$ROOTFS" /bin/bash -c '
   set -e
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-
-  # ---- Python 只补两个真正缺的 ----
-  #   python3-dev   : 没有它 pip install 编 C 扩展报 Python.h not found
-  #   python3-venv  : 没有它 python3 -m venv 报 ensurepip is not available
-  #   （python3 解释器本体和 pip 上一轮已经有了，不重复）
   apt-get install -y --no-install-recommends \
-    python3-dev python3-venv
-
-  # ---- C/C++ 补齐构建系统（gcc/g++/make 已有）----
-  apt-get install -y --no-install-recommends \
-    cmake autoconf automake libtool gdb
-
-  # ---- 开发库头文件（编 Python C 扩展 / 常见项目必备）----
-  apt-get install -y --no-install-recommends \
-    libssl-dev libffi-dev zlib1g-dev libbz2-dev \
-    libreadline-dev libsqlite3-dev liblzma-dev \
-    libncurses-dev libgdbm-dev libnss3-dev \
-    libjpeg-dev libpng-dev libfreetype6-dev \
-    libxml2-dev libxslt1-dev libyaml-dev
-
-  # ---- 调试与监控 ----
-  # 【必须容忍个别包不存在】2026-12-04 run#10 实测：
-  #   Debian 13 trixie 已移除 ltrace，apt-get install 直接
-  #     E: Unable to locate package ltrace
-  #   退出码 100 → 整个 armhf 架构构建失败。
-  #   这类「可选工具」缺一个不该让 141MB 的 rootfs 构建全废，
-  #   所以逐个装 + 忽略失败；真装上了就有，装不上就算了。
-  for pkg in strace ltrace lsof htop tmux screen; do
-    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
-      echo "    ⚠ 跳过 $pkg（当前 suite 无此包）"
-  done
-
-  # ---- 网络诊断 ----
-  for pkg in netcat-openbsd dnsutils iputils-ping traceroute jq bc; do
-    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
-      echo "    ⚠ 跳过 $pkg"
-  done
-
-  # ---- 更多解压格式（zip/unzip 已有）----
-  for pkg in p7zip-full unrar-free; do
-    apt-get install -y --no-install-recommends "$pkg" 2>/dev/null || \
-      echo "    ⚠ 跳过 $pkg"
-  done
-
-  # ---- 清理：只清 apt 缓存和纯文本文档 ----
+    curl wget git vim-tiny less unzip zip \
+    python3 python3-pip python3-venv \
+    nodejs npm \
+    build-essential pkg-config \
+    file tree procps psmisc net-tools \
+    openssh-client rsync nano sudo
   apt-get clean
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
   rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* 2>/dev/null || true
@@ -189,51 +148,15 @@ chmod 4755 "$ROOTFS/usr/bin/sudo"   2>/dev/null || true
 chmod 4755 "$ROOTFS/usr/bin/passwd" 2>/dev/null || true
 chmod 1777 "$ROOTFS/tmp" "$ROOTFS/var/tmp" "$ROOTFS/dev/shm" 2>/dev/null || true
 
-# ---- strip 瘦身（主人 2026-12-02：全部保留，只做无损 strip）----
-# 【为什么 strip 是无损的】
-#   ELF 里有两类东西：
-#     ① 程序真正执行需要的：.text(代码) .data .rodata .dynamic
-#     ② 只给调试器/链接器看的：.symtab(符号表) .debug_* 节
-#   strip --strip-unneeded 只删 ②，程序运行完全不受影响。
-#   但 .a 静态库的符号表是链接必需的 —— 所以 strip 要跳过 .a。
-#
-# 【为什么必须用交叉版】
-#   aarch64-linux-gnu-strip 而不是宿主 strip：
-#   宿主 strip 是 x86_64 版，对 aarch64 ELF 会「不认识 → 跳过」或误伤。
-echo "==> [6.2/7] strip 瘦身（跳过 .a 静态库）"
-STRIP_BIN=""
-case "$DEB_ARCH" in
-  arm64) STRIP_BIN=aarch64-linux-gnu-strip ;;
-  armhf) STRIP_BIN=arm-linux-gnueabihf-strip ;;
-  amd64) STRIP_BIN=strip ;;
-  i386)  STRIP_BIN=i686-linux-gnu-strip ;;
-esac
-if command -v "$STRIP_BIN" >/dev/null 2>&1; then
-  # 【du 必须容错，否则 set -e 直接杀脚本】
-  #   2026-12-04 run#9 实测：此刻 $ROOTFS/proc 还挂着宿主 /proc，
-  #   du 遍历到 proc/<pid>/fd/N 这类瞬时软链会报
-  #     du: cannot access '.../proc/24092/task/24092/fd/4': No such file or directory
-  #   退出码 1 → set -euo pipefail 当场终止，第 7 步打包根本没跑到。
-  #   体积统计只是「看看瘦了多少」，失败不该影响构建。
-  #   || echo 0 兜底：拿不到数字就当 0，绝不中断。
-  BEFORE=$(du -sm "$ROOTFS" 2>/dev/null | cut -f1 || echo 0)
-  BEFORE=${BEFORE:-0}
-  # 只 strip ELF 可执行文件和共享库；.a 静态库必须跳过（链接需要符号表）
-  # -maxdepth 跳过 proc/sys/dev 这些虚拟目录，从根上少踩瞬时文件
-  find "$ROOTFS" -type f \
-       \( -name '*.so' -o -name '*.so.*' -o -perm -u+x \) \
-       ! -name '*.a' \
-       ! -path "$ROOTFS/proc/*" \
-       ! -path "$ROOTFS/sys/*" \
-       ! -path "$ROOTFS/dev/*" \
-       -print0 2>/dev/null \
-    | xargs -0 -P 4 -n 30 "$STRIP_BIN" --strip-unneeded 2>/dev/null || true
-  AFTER=$(du -sm "$ROOTFS" 2>/dev/null | cut -f1 || echo 0)
-  AFTER=${AFTER:-0}
-  echo "    strip: ${BEFORE}MB -> ${AFTER}MB"
-else
-  echo "    ⚠ 跳过 strip：找不到 $STRIP_BIN"
-fi
+# ---- strip 步骤已移除（2026-12-04 主人指令：换回编译成功的做法）----
+#   提交 0a1223f（run#5/#6 四架构全 success）里没有 strip，
+#   这里保持一致，不再做任何体积优化。
+#   原因：strip 阶段要 find/du 遍历整个 rootfs，而此刻
+#   $ROOTFS/proc 仍挂着宿主 /proc，du 会报
+#     du: cannot access '.../proc/<pid>/fd/4': No such file
+#   退出码 1 触发 set -e，整个构建当场终止（run#9 实测）。
+#   既然成功版本没这步，就不要它 —— 需要减体积时再单独做，别混在主链里。
+echo "==> [6.2/7] 跳过 strip（与成功版本 0a1223f 一致）"
 
 # ⚠⚠⚠ 必须在打包前 umount（2026-12-02 CI 实测血泪坑）
 #
