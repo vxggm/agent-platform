@@ -90,44 +90,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install cross toolchains (bootlin 直连，不走 apt)
-        # 【为什么不用 apt】
-        #   2026-12-02 20:40 实测（run 46882253663）：GitHub runner 的
-        #   Ubuntu apt 镜像拥堵，`apt-get install gcc-aarch64-linux-gnu`
-        #   卡了 14 分钟没有任何输出。apt 的镜像质量不受我们控制。
-        #
-        #   改用 bootlin 的预编译工具链 tarball 直连下载：
-        #     · 一条 curl + tar，几十秒，无 apt 依赖
-        #     · 标准 glibc 交叉链，与 apt 装的 gcc-*-linux-gnu 完全等价
-        #     · 版本固定（URL 里带日期），构建可复现
-        #   解压到 /opt/cross/，前缀见各 ARCH 变量。
-        #
-        #   x86_64 不需要下载：runner 原生 gcc 就是它。
-        env:
-          CC64_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2024.05-1.tar.xz
-          CC32_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--glibc--stable-2024.05-1.tar.xz
-        run: |
-          set -euo pipefail
-          mkdir -p /opt/cross/aarch64 /opt/cross/armv7
-
-          echo '=== 下载 bootlin aarch64 glibc 工具链 ==='
-          curl -sfL --retry 3 --max-time 300 "$CC64_URL" | \
-            tar xJ -C /opt/cross/aarch64 --strip-components=1
-          echo '=== 下载 bootlin armv7 glibc 工具链 ==='
-          curl -sfL --retry 3 --max-time 300 "$CC32_URL" | \
-            tar xJ -C /opt/cross/armv7 --strip-components=1
-
-          echo '=== 验证 ==='
-          /opt/cross/aarch64/bin/aarch64-buildroot-linux-gnu-gcc --version | head -1
-          /opt/cross/armv7/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1
-
-          # 供后续步骤使用
-          echo "/opt/cross/aarch64/bin" >> "$GITHUB_PATH"
-          echo "/opt/cross/armv7/bin" >> "$GITHUB_PATH"
-
       - name: Restore native binaries from repo (fast path)
         # 【主人 2026-12-02 指令】so 编一次就够，产物进仓库 native/prebuilt/，
         #   之后每轮 workflow 直接用，不再下 NDK 重编（省 3-5 分钟/轮）。
+        #
+        #   【为什么这一步必须在 Install toolchains 之前】
+        #     快通道命中时连交叉工具链都不用下（省 3-5 分钟）；
+        #     更关键：bootlin CDN 偶发断流（2026-12-03 run#99/#100 实测
+        #     `xz: Compressed data is corrupt`），工具链失败会连累整个 job
+        #     —— Restore 在前，prebuilt 命中时根本走不到工具链下载。
         #
         #   【完整性校验】二进制进 git 有被 LFS/损坏的风险，
         #   用预生成 sha256 清单逐个比对，不符立即失败。
@@ -161,6 +132,45 @@ jobs:
             echo "✅ 6 个 native 二进制已从仓库恢复（跳过编译）"
             echo "PREBUILT_OK=true" >> "$GITHUB_ENV"
           fi
+
+      - name: Install cross toolchains (bootlin 直连，不走 apt)
+        # 【为什么不用 apt】
+        #   2026-12-02 20:40 实测（run 46882253663）：GitHub runner 的
+        #   Ubuntu apt 镜像拥堵，`apt-get install gcc-aarch64-linux-gnu`
+        #   卡了 14 分钟没有任何输出。apt 的镜像质量不受我们控制。
+        #
+        #   改用 bootlin 的预编译工具链 tarball 直连下载：
+        #     · 一条 curl + tar，几十秒，无 apt 依赖
+        #     · 标准 glibc 交叉链，与 apt 装的 gcc-*-linux-gnu 完全等价
+        #     · 版本固定（URL 里带日期），构建可复现
+        #   解压到 /opt/cross/，前缀见各 ARCH 变量。
+        #
+        #   x86_64 不需要下载：runner 原生 gcc 就是它。
+        #
+        #   【快通道跳过】prebuilt 命中时整个编译链都不需要，直接跳过
+        #     （bootlin CDN 断流不再影响正常构建）。
+        if: env.PREBUILT_OK != 'true'
+        env:
+          CC64_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2024.05-1.tar.xz
+          CC32_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--glibc--stable-2024.05-1.tar.xz
+        run: |
+          set -euo pipefail
+          mkdir -p /opt/cross/aarch64 /opt/cross/armv7
+
+          echo '=== 下载 bootlin aarch64 glibc 工具链 ==='
+          curl -sfL --retry 5 --retry-all-errors --max-time 300 "$CC64_URL" | \
+            tar xJ -C /opt/cross/aarch64 --strip-components=1
+          echo '=== 下载 bootlin armv7 glibc 工具链 ==='
+          curl -sfL --retry 5 --retry-all-errors --max-time 300 "$CC32_URL" | \
+            tar xJ -C /opt/cross/armv7 --strip-components=1
+
+          echo '=== 验证 ==='
+          /opt/cross/aarch64/bin/aarch64-buildroot-linux-gnu-gcc --version | head -1
+          /opt/cross/armv7/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1
+
+          # 供后续步骤使用
+          echo "/opt/cross/aarch64/bin" >> "$GITHUB_PATH"
+          echo "/opt/cross/armv7/bin" >> "$GITHUB_PATH"
 
       - name: Build talloc (static, 3 arch)
         if: env.PREBUILT_OK != 'true'
