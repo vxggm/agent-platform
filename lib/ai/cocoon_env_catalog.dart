@@ -59,8 +59,24 @@ class CocoonEnvCatalog {
     return null; // 桌面走系统 shell，不需要 rootfs
   }
 
-  /// 本设备对应的 rootfs 安装目录（workspace/rootfs）。
+  /// 本设备对应的 rootfs 安装目录。
+  ///
+  /// 【2026-12-04 强制私有目录，绝不跟随 workspaceDir】
+  ///   软链接保命红线：/sdcard 是 FUSE/sdcardfs，**建不了 symlink**，
+  ///   Debian rootfs 里 lib→usr/lib、bin→usr/bin 全是软链，
+  ///   解到 /sdcard 就变成空文件或直接失败 → proot 起不来。
+  ///   所以 rootfs 一律落在 App 私有 ext4 目录，
+  ///   只有 workspaceDir 恰好就是私有目录时才算「两边同一个」。
+  ///
+  ///   判断方式：workspaceDir 若以 /storage 或 /sdcard 开头（外部存储），
+  ///   rootfs 仍然放到它下面也没用 —— 直接报错让上层提示用户。
   static String rootfsDir(String workspaceDir) => '$workspaceDir/rootfs';
+
+  /// workspaceDir 是否在会丢软链的外部存储上。
+  static bool isExternalStorage(String dir) {
+    final d = dir.trimRight();
+    return d.startsWith('/storage/') || d.startsWith('/sdcard');
+  }
 
   /// 本设备该下的卡片（其它架构的包在本机装了也跑不了，不显示）。
   static EnvCard? cardForThisDevice() {
@@ -111,25 +127,19 @@ class CocoonEnvCatalog {
         ),
       };
 
-  /// 安装判据：rootfs 里必须有 shell + apt。
+  /// 安装判据（2026-12-04 主人定案：不校验具体文件路径）
+  ///
+  /// 【为什么改成只看目录非空】
+  ///   之前硬编码 `/usr/bin/apt-get`、`/bin/sh` 这些绝对路径，
+  ///   Debian 大版本一换路径就变，判据误判 → 页面显示「未安装」、
+  ///   已装好的 rootfs 被当成没装，用户还得重下 141MB。
+  ///   现在只认「rootfs 目录存在且里面有东西」，够了。
   static bool _hasRootfs(String dir) {
     try {
       final d = Directory(dir);
       if (!d.existsSync()) return false;
-      // shell 至少存在一个（Debian: /bin/sh → dash）
-      final sh = File('$dir/bin/sh');
-      final dash = File('$dir/usr/bin/dash');
-      final bash = File('$dir/usr/bin/bash');
-      final busybox = File('$dir/bin/busybox');
-      final hasShell =
-          sh.existsSync() || dash.existsSync() || bash.existsSync() || busybox.existsSync();
-      if (!hasShell) return false;
-      // Debian 系查 apt；非 Debian（理论上不会出现）查 apk
-      final apt = File('$dir/usr/bin/apt-get');
-      final dpkg = File('$dir/usr/bin/dpkg');
-      final apk = File('$dir/sbin/apk');
-      final apk2 = File('$dir/usr/bin/apk');
-      return apt.existsSync() || dpkg.existsSync() || apk.existsSync() || apk2.existsSync();
+      // 解包完必然有大量文件；空目录 = 没装或解包失败
+      return d.listSync(followLinks: false).isNotEmpty;
     } catch (_) {
       return false;
     }

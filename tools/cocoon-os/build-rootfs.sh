@@ -241,16 +241,43 @@ if [ ! -e "$ROOTFS/dev/null" ]; then
 fi
 
 # ---------- 7. 打包 ----------
-echo "==> [7/7] 打包 tar.xz"
-PKG="$OUT/cocoon-${OS_VERSION}-${ABI}.tar.xz"
+# 【2026-12-04 主人定案：改 tar.gz，不再用 tar.xz】
+#   原因（真机实测，不是推测）：
+#     Android 自带的 toybox tar 只编了 c x t j z h m v O ——
+#     z(gzip) 有，J(xz) 没有；系统里也没有 xz / busybox 命令，
+#     /system/lib*/liblzma.so 符号被 strip 掉用不了。
+#     → 手机端拿到 .tar.xz 根本解不开，只能干等。
+#   gzip 是 toybox 内置的，解压端一行 `toybox tar -xzf` 搞定，零依赖。
+#
+# 【软链接必须保留】
+#   tar 默认就把 symlink 存成 symlink（这是默认行为，不需要任何参数）。
+#   ⚠ 绝不允许加 -h / --dereference：那会把 lib→usr/lib 这类软链
+#     全部展开成实体文件副本，体积暴涨 3 倍且可能形成路径环。
+#   ⚠ 也绝不能在第一层用 --hard-dereference。
+echo "==> [7/7] 打包 tar.gz"
+PKG="$OUT/cocoon-${OS_VERSION}-${ABI}.tar.gz"
+# --numeric-owner：保证包内 uid/gid 以数字形式存储，不写用户名
+#   ⚠ 不能同时用 --owner/--group（tar 会报 "cannot both use" 冲突），
+#     所以 root:root 统一靠 --numeric-owner + 构建时本来就是以 root 跑的，
+#     debootstrap 出来的文件属主本身就是 0:0。
 # --exclude 是双保险：万一 umount 失败，也不会把内核虚拟文件打进包
-tar -C "$ROOTFS" --numeric-owner \
+tar -C "$ROOTFS" \
+    --numeric-owner \
     --exclude='./proc/*' \
     --exclude='./sys/*' \
-    -cJf "$PKG" .
+    -czf "$PKG" .
 
 SIZE=$(stat -c%s "$PKG")
 SHA=$(sha256sum "$PKG" | cut -d' ' -f1)
+
+# 【软链接自检】打包后回读包内 symlink 数量，为 0 就说明打包方式错了
+LINKCOUNT=$(tar -tvzf "$PKG" | grep -c '^l' || true)
+echo "    包内软链接数量: ${LINKCOUNT}"
+if [ "${LINKCOUNT}" -lt 10 ]; then
+  echo "::error::包内软链接只有 ${LINKCOUNT} 个（Debian rootfs 应上千个），打包方式有误" >&2
+  exit 1
+fi
+
 cat > "$OUT/cocoon-${OS_VERSION}-${ABI}.json" <<EOF
 {
   "name": "${OS_NAME}",
@@ -258,9 +285,11 @@ cat > "$OUT/cocoon-${OS_VERSION}-${ABI}.json" <<EOF
   "abi": "${ABI}",
   "deb_arch": "${DEB_ARCH}",
   "base": "Debian ${SUITE}",
-  "file": "cocoon-${OS_VERSION}-${ABI}.tar.xz",
+  "file": "cocoon-${OS_VERSION}-${ABI}.tar.gz",
+  "compression": "gzip",
   "size": ${SIZE},
   "sha256": "${SHA}",
+  "symlinks": ${LINKCOUNT},
   "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF

@@ -1,11 +1,18 @@
 // 下载环境页 —— Cocoon AI OS rootfs 下载/安装入口。
 //
-// 【状态 2026-12-04】下载/解包链路已整体拆除，等待重做。
-//   现状：页面壳 + 状态卡片保留，「下载并安装」按钮暂不可用。
-//   重做说明见 docs/交接文档-2026-12-04-下载器重做.md（唯一交接入口）。
+// 【状态 2026-12-04】下载/解包链路已重做并接线完成。
+//   · 数据通道：lib/ai/rootfs_installer.dart（唯一实现，别在页面里再写一遍）
+//   · 直链解析：lib/ai/feijipan_parser.dart（小飞机网盘，一代同构 Dart 移植）
+//   · 卡片/URL：lib/ai/cocoon_env_catalog.dart
+//   · 工单：docs/交接文档-2026-12-04-下载器重做.md
+//
+// 【四条红线】绝不闪退 / 绝不永久挂起 / 下载必须能结束 / 解包必须能结束。
+//   全在 RootfsInstaller 里实现，本页只负责「把状态画出来 + 不让异常漏出去」。
 import 'package:flutter/material.dart';
 
 import '../../ai/cocoon_env_catalog.dart';
+import '../../ai/rootfs_installer.dart';
+import '../../agent/native_deployer.dart';
 import '../design/q_design.dart';
 import '../../theme/theme_store.dart';
 
@@ -27,8 +34,23 @@ class DownloadEnvPage extends StatefulWidget {
 
 class _DownloadEnvPageState extends State<DownloadEnvPage> {
   bool _installed = false;
+  bool _cancelRequested = false;
+
+  InstallPhase _phase = InstallPhase.idle;
+  double? _progress;
+  int _received = 0;
+  int _total = 0;
+  int _entries = 0;
+  String _status = '';
+  String? _error;
 
   EnvCard? get _card => CocoonEnvCatalog.cardForThisDevice();
+
+  bool get _busy =>
+      _phase == InstallPhase.resolving ||
+      _phase == InstallPhase.downloading ||
+      _phase == InstallPhase.verifying ||
+      _phase == InstallPhase.extracting;
 
   @override
   void initState() {
@@ -40,7 +62,90 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     final card = _card;
     if (card == null) return;
     setState(() {
-      _installed = card.installed(CocoonEnvCatalog.rootfsDir(widget.workspaceDir));
+      _installed =
+          card.installed(CocoonEnvCatalog.rootfsDir(widget.workspaceDir));
+    });
+  }
+
+  /// 【主流程】下载 → 校验 → 解包 → 安装校验。
+  ///
+  /// 整体 try/catch：RootfsInstaller 只会抛 RootfsInstallException（人话），
+  /// 其它异常一并兜成红字 —— 绝不让异常冒到 Flutter 层导致闪退。
+  Future<void> _start() async {
+    final card = _card;
+    if (card == null || _busy) return;
+
+    setState(() {
+      _cancelRequested = false;
+      _phase = InstallPhase.resolving;
+      _progress = null;
+      _received = 0;
+      _total = 0;
+      _entries = 0;
+      _status = '准备中…';
+      _error = null;
+    });
+
+    // xz 解码器（可选）：jniLibs 里有 libxz.so 才能解 tar.xz。
+    // 没有它就只能解 tar.gz / tar（rootfs 包已改 tar.gz，正常用不到）。
+    String? xzPath;
+    try {
+      final d = await NativeDeployer.deploy();
+      xzPath = d?.xzPath;
+    } catch (_) {}
+
+    try {
+      await RootfsInstaller.install(
+        shareUrl: card.shareUrl,
+        fileMatch: card.fileMatch,
+        workspaceDir: widget.workspaceDir,
+        xzToolPath: xzPath,
+        isCancelled: () => _cancelRequested,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() {
+            _phase = p.phase;
+            // 进度条语义：下载给真实 0~1，其它阶段转圈（null）。
+            _progress = p.phase == InstallPhase.downloading ? p.progress : null;
+            _received = p.received;
+            _total = p.total;
+            _entries = p.entries;
+            if (p.message.isNotEmpty) _status = p.message;
+          });
+        },
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _phase = InstallPhase.done;
+        _progress = 1;
+        _status = 'Cocoon AI OS 就绪！';
+        _installed = true;
+      });
+      widget.onInstalled?.call();
+    } on RootfsInstallException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = InstallPhase.idle;
+        _progress = null;
+        _error = e.message;
+        _status = '';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _phase = InstallPhase.idle;
+        _progress = null;
+        _error = '安装失败：$e';
+        _status = '';
+      });
+    }
+  }
+
+  void _cancel() {
+    setState(() {
+      _cancelRequested = true;
+      _status = '正在取消…';
     });
   }
 
@@ -52,14 +157,16 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       subtitle: 'Cocoon AI OS · rootfs',
       onBack: widget.onBack,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(QSpace.page, 0, QSpace.page, QSpace.xxl),
+        padding:
+            const EdgeInsets.fromLTRB(QSpace.page, 0, QSpace.page, QSpace.xxl),
         children: [
           const QSectionTitle('本机适用'),
           if (card == null)
             QCard(
               child: Column(children: [
-                Icon(Icons.desktop_windows_outlined, size: 40, color: AColors.muted),
-                SizedBox(height: QSpace.md),
+                Icon(Icons.desktop_windows_outlined,
+                    size: 40, color: AColors.muted),
+                const SizedBox(height: QSpace.md),
                 Text('当前平台不需要下载 rootfs（桌面走系统 shell）',
                     style: TextStyle(color: AColors.ink)),
               ]),
@@ -67,52 +174,160 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           else
             QCard(
               padding: EdgeInsets.zero,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              child:
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Padding(
                   padding: const EdgeInsets.all(QSpace.lg),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
-                      const SizedBox(width: QSpace.sm),
-                      Expanded(child: Text(card.title,
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
-                    ]),
-                    const SizedBox(height: QSpace.md),
-                    Text(card.desc, style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
-                    const SizedBox(height: QSpace.md),
-                    Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
-                      _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
-                      _chip(card.sizeText),
-                      _chip(_installed ? '已安装' : '未安装',
-                          color: _installed ? AColors.success : AColors.amber),
-                    ]),
-                  ]),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [
+                          Icon(Icons.memory_outlined,
+                              color: AColors.teal, size: 22),
+                          const SizedBox(width: QSpace.sm),
+                          Expanded(
+                            child: Text(card.title,
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: AColors.ink)),
+                          ),
+                        ]),
+                        const SizedBox(height: QSpace.md),
+                        Text(card.desc,
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: AColors.muted,
+                                height: 1.5)),
+                        const SizedBox(height: QSpace.md),
+                        Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
+                          _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
+                          _chip(card.sizeText),
+                          _chip(_installed ? '已安装' : '未安装',
+                              color: _installed ? AColors.success : AColors.amber),
+                          if (_busy) _chip(_phaseLabel(), color: AColors.accent),
+                        ]),
+                      ]),
                 ),
-                Padding(
-                  padding: const EdgeInsets.all(QSpace.md),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AColors.muted,
-                        foregroundColor: Colors.white,
-                      ),
-                      icon: const Icon(Icons.download),
-                      label: const Text('下载链路重做中，暂不可用'),
-                      onPressed: null,
+
+                // ---------------- 进度 / 错误区 ----------------
+                if (_busy || _status.isNotEmpty || _error != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                        QSpace.lg, 0, QSpace.lg, QSpace.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_busy)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: _progress,
+                              minHeight: 6,
+                              backgroundColor: AColors.line,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                  AColors.accent),
+                            ),
+                          ),
+                        if (_busy) const SizedBox(height: QSpace.sm),
+                        if (_status.isNotEmpty)
+                          Text(_status,
+                              style:
+                                  TextStyle(fontSize: 12, color: AColors.muted)),
+                        if (_phase == InstallPhase.downloading && _received > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              _total > 0
+                                  ? '${_fmt(_received)} / ${_fmt(_total)}'
+                                  : _fmt(_received),
+                              style:
+                                  TextStyle(fontSize: 11, color: AColors.faint),
+                            ),
+                          ),
+                        if (_phase == InstallPhase.extracting && _entries > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('已解 ${_entries} 条',
+                                style: TextStyle(
+                                    fontSize: 11, color: AColors.faint)),
+                          ),
+                        if (_error != null)
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(top: QSpace.sm),
+                            padding: const EdgeInsets.all(QSpace.md),
+                            decoration: BoxDecoration(
+                              color: AColors.dangerSoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(Icons.error_outline,
+                                    size: 16, color: AColors.danger),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: SelectableText(
+                                    _error!,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        height: 1.4,
+                                        color: AColors.danger),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                   ),
+
+                // ---------------- 按钮 ----------------
+                Padding(
+                  padding: const EdgeInsets.all(QSpace.md),
+                  child: Row(children: [
+                    Expanded(
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                _busy ? AColors.muted : AColors.accent,
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: Icon(_busy
+                              ? Icons.hourglass_top
+                              : (_installed ? Icons.refresh : Icons.download)),
+                          label: Text(_buttonLabel(),
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          onPressed: _busy ? null : _start,
+                        ),
+                      ),
+                    ),
+                    if (_busy) ...[
+                      const SizedBox(width: QSpace.sm),
+                      OutlinedButton(
+                        onPressed: _cancelRequested ? null : _cancel,
+                        child: const Text('取消'),
+                      ),
+                    ],
+                  ]),
                 ),
               ]),
             ),
           const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
-              SizedBox(height: QSpace.sm),
-              Text('· 下载链路重做中：见 docs/交接文档-2026-12-04-下载器重做.md',
+              const SizedBox(height: QSpace.sm),
+              Text('· 下载约 141 MB，解包 4 万+ 文件，全程 1~5 分钟',
+                  style: TextStyle(fontSize: 13, color: AColors.muted)),
+              const SizedBox(height: QSpace.sm),
+              Text('· 下载与解包均可中断，失败只在页内提示，不会闪退',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
             ]),
           ),
@@ -121,12 +336,42 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     );
   }
 
+  String _phaseLabel() {
+    switch (_phase) {
+      case InstallPhase.resolving:
+        return '解析直链';
+      case InstallPhase.downloading:
+        return '下载中';
+      case InstallPhase.verifying:
+        return '校验中';
+      case InstallPhase.extracting:
+        return '解包中';
+      case InstallPhase.done:
+        return '已完成';
+      case InstallPhase.idle:
+        return '空闲';
+    }
+  }
+
+  String _buttonLabel() {
+    if (_busy) return _status.isEmpty ? '处理中…' : _status;
+    if (_installed) return '重新下载并覆盖安装';
+    return '下载并安装';
+  }
+
+  String _fmt(int bytes) {
+    if (bytes >= 1048576) return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '$bytes B';
+  }
+
   Widget _chip(String text, {Color? color}) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: (color ?? AColors.muted).withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(999),
         ),
-        child: Text(text, style: TextStyle(fontSize: 11, color: color ?? AColors.muted)),
+        child: Text(text,
+            style: TextStyle(fontSize: 11, color: color ?? AColors.muted)),
       );
 }

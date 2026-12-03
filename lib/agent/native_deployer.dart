@@ -7,14 +7,20 @@
 //
 // 【trick】proot 可执行文件改名 lib*.so 就能进 jniLibs
 //   （ELF 可执行与共享库格式兼容，Termux 同款做法）。
+import 'dart:io' show File;
+
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 
 /// 解析结果（字段名保持与旧版一致，调用方无需改动）。
 class NativeDeployResult {
-  NativeDeployResult({required this.prootPath, this.ptySoPath});
+  NativeDeployResult({required this.prootPath, this.ptySoPath, this.xzPath});
   final String prootPath;
   final String? ptySoPath;
+
+  /// jniLibs 里的 libxz.so（xz 解码器）。编进 jniLibs 才有值。
+  /// 解包 tar.xz 靠它：libxz.so -dc <tar.xz> | toybox tar -xf -
+  final String? xzPath;
 }
 
 class NativeDeployer {
@@ -28,9 +34,12 @@ class NativeDeployer {
     try {
       final dir = await _nativeLibraryDir();
       if (dir == null || dir.isEmpty) return null;
+      // libxz.so 是可选的：编进 jniLibs 才有值（解 tar.xz 靠它）
+      final xz = File('$dir/libxz.so');
       return NativeDeployResult(
         prootPath: '$dir/libproot.so',
         ptySoPath: '$dir/libshxpty.so',
+        xzPath: xz.existsSync() ? xz.path : null,
       );
     } catch (_) {
       return null;

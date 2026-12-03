@@ -1,0 +1,59 @@
+// StoragePermission —— 「所有文件访问」授权通道（Dart 侧封装）。
+//
+// 【为什么要它】
+//   rootfs 装在 App 私有目录（getApplicationSupportDirectory）其实不需要
+//   任何储存权限；但只要用户在「工作区」里选了 /sdcard 下的目录当 workspace
+//   （WorkspaceStore.current 可以是外部路径），proot 就写不进去。
+//   照一代方案：Android 11+ 申请 MANAGE_EXTERNAL_STORAGE，10- 走 runtime。
+//
+// 【Kotlin 对端】android/native_floating/MainActivity.kt → channel
+//   "workspace2/system" 的 isManageStorageGranted / requestManageStorage /
+//   requestLegacyStorage 三个方法。prepare_android.py 会把它装进 src/main。
+//
+// 【为什么不阻塞启动】
+//   授权页会盖在 App 上，await 它会导致启动白屏。所以 fire-and-forget，
+//   用户回来时下次 _start() 自然复查。
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+class StoragePermission {
+  StoragePermission._();
+
+  static const MethodChannel _system = MethodChannel('workspace2/system');
+
+  /// 是否已拿到完整储存访问权（桌面/Web 恒 true）。
+  static Future<bool> isGranted() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      final v = await _system.invokeMethod<bool>('isManageStorageGranted');
+      return v ?? true;
+    } catch (_) {
+      return true; // 通道异常不挡路（真写不进时会在解包阶段报错）
+    }
+  }
+
+  /// 申请：11+ 跳系统「所有文件访问」页，10- 弹 runtime 对话框。
+  /// 返回 true = 已经拥有；false = 已把用户送去授权页/弹窗。
+  static Future<bool> request() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      if (await isGranted()) return true;
+      final v = await _system.invokeMethod<bool>('requestManageStorage');
+      if (v == true) return true;
+      // 10- 的 runtime 弹窗
+      try {
+        await _system.invokeMethod<bool>('requestLegacyStorage');
+      } catch (_) {}
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 启动即申请（fire-and-forget，绝不 await 阻塞 _boot）。
+  static void requestOnBoot() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    // 故意不 await：授权页盖上来时启动流程已经跑完
+    request().catchError((_) => false);
+  }
+}

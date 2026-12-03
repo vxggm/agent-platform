@@ -19,6 +19,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'ai/ai_client.dart';
 import 'agent/native_deployer.dart';
 import 'agent/proot_terminal.dart';
+import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/tool_registry.dart';
@@ -622,10 +623,13 @@ class _RootHostState extends State<_RootHost> {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
 
-    // 【启动即申请储存权限】主人 2026-12-03 指令。
-    //   Android 11+：跳「所有文件访问」授权页（带包名直达，部分 ROM
-    //   直接给确认框）；Android 10-：标准 runtime 弹窗。
-    //   不阻塞启动：fire-and-forget，授权页盖在启动画面上。
+    // 【启动即申请储存权限】主人 2026-12-03 指令，2026-12-04 落地补完。
+    //   Android 11+：跳「所有文件访问」授权页（带包名直达）；
+    //   Android 10-：标准 runtime 弹窗。
+    //   fire-and-forget，绝不 await —— 授权页盖上来时启动流程已完成，
+    //   不会白屏。真源：lib/agent/storage_permission.dart
+    StoragePermission.requestOnBoot();
+
     // 账号态：restore 本地 token → 有心跳则拉在线数 → 有钱包则拉余额。
     // 【为什么在 _boot 里而不是每个页面 initState】
     //   token 是全局的，早点恢复好，任何页面进来都已是正确登录态。
@@ -1137,12 +1141,13 @@ class _RootHostState extends State<_RootHost> {
 
           // ---------------- 下载环境 ----------------
           case AppRoute.downloadEnv:
-            // workspace 路径是异步取的，这里用 FutureBuilder 包一层
+            // 【必须与 _attachAgent 用同一个根】2026-12-04
+            //   之前这里硬写 getApplicationSupportDirectory()/workspace，
+            //   而 proot 读的是 WorkspaceStore.current（多工作区）。
+            //   两边不一致 → rootfs 装到 A 目录、终端去 B 目录找 → 白装。
+            //   统一走 _workspaceRoot()。
             return FutureBuilder<String>(
-              future: () async {
-                final d = await getApplicationSupportDirectory();
-                return '${d.path}/workspace';
-              }(),
+              future: _workspaceRoot(),
               builder: (context, snap) {
                 if (!snap.hasData) {
                   return const Center(child: CircularProgressIndicator());
