@@ -89,7 +89,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AColors.surface,
-        title: Text(title, style: const TextStyle(color: AColors.ink)),
+        title: Text(title, style: TextStyle(color: AColors.ink)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -98,7 +98,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消', style: TextStyle(color: AColors.muted))),
+              child: Text('取消', style: TextStyle(color: AColors.muted))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, ctrl.text),
               child: const Text('确定')),
@@ -112,12 +112,12 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AColors.surface,
-        title: const Text('确认', style: TextStyle(color: AColors.ink)),
-        content: Text(msg, style: const TextStyle(color: AColors.muted)),
+        title: Text('确认', style: TextStyle(color: AColors.ink)),
+        content: Text(msg, style: TextStyle(color: AColors.muted)),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消', style: TextStyle(color: AColors.muted))),
+              child: Text('取消', style: TextStyle(color: AColors.muted))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('删除')),
@@ -204,7 +204,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
               color: AColors.ink,
               fontWeight: isCur ? FontWeight.w600 : FontWeight.w400)),
       subtitle: Text(w.path,
-          style: const TextStyle(fontSize: 11, color: AColors.muted)),
+          style: TextStyle(fontSize: 11, color: AColors.muted)),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         if (isCur)
           Container(
@@ -213,7 +213,7 @@ class _WorkspaceManagePageState extends State<WorkspaceManagePage> {
               color: AColors.accent.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(999),
             ),
-            child: const Text('当前',
+            child: Text('当前',
                 style: TextStyle(fontSize: 11, color: AColors.accent)),
           )
         else ...[

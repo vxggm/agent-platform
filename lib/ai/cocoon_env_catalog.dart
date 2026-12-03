@@ -12,7 +12,8 @@
 //   proot 是纯用户态 ELF 执行，rootfs 里的 /bin/sh 必须是宿主 CPU
 //   的机器码。arm64 手机装 armhf rootfs → Exec format error。
 //   所以 App 按 Abi.current() 只展示/下载自己那一份。
-import 'dart:io' show Abi, File, Directory;
+import 'dart:io' show File, Directory;
+import 'dart:ffi' show Abi;
 
 /// 一张下载卡片。
 class EnvCard {

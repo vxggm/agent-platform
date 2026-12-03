@@ -176,7 +176,7 @@ class FeijipanParser {
         'fileId': fileId,
       });
     } finally {
-      client.close(forceClose: true);
+      client.close();
     }
   }
 
@@ -232,7 +232,7 @@ class FeijipanParser {
       final body = await resp.transform(utf8.decoder).join();
       return body;
     } finally {
-      client.close(forceClose: true);
+      client.close();
     }
   }
 }

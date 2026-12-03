@@ -8,6 +8,7 @@
 //
 // 【平台判定】非 Android 且非 Web → 桌面（Linux/macOS/Windows）。
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 

@@ -121,7 +121,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
                             connected
                                 ? 'AI 可以读取屏幕元素并代你操作'
                                 : '需要开启无障碍服务后 AI 才能操作屏幕',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 12, color: AColors.muted),
                           ),
                         ]),
@@ -152,7 +152,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
           ),
           const SizedBox(height: QSpace.lg),
           const QSectionTitle('开启后 AI 能做什么'),
-          const QCard(
+          QCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· 读取屏幕上的元素（按钮/输入框/文字）',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
@@ -176,7 +176,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
           QCard(
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
+                children: [
                   Row(children: [
                     Icon(Icons.gpp_good_outlined, color: AColors.success, size: 18),
                     SizedBox(width: QSpace.sm),

@@ -81,14 +81,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     final card = _card;
     if (card == null || _phase == _Phase.working) return;
     try {
-      // ⓪ 储存权限（主人 2026-12-03 指令：直接弹窗，不进文件管理器）
-      //   Android 11+：MANAGE_EXTERNAL_STORAGE 系统授权对话框
-      //   Android 10-：WRITE_EXTERNAL_STORAGE runtime 弹窗
-      final granted = await _ensureStoragePermission();
-      if (!granted) {
-        throw Exception('储存权限未授予，无法下载安装（请在弹窗中允许）');
-      }
-
       setState(() { _phase = _Phase.working; _error = null; _progress = 0; _status = '解析直链…' });
 
       // ① 小飞机解析（单分享多文件，按架构文件名挑包）
@@ -182,7 +174,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
           const QSectionTitle('本机适用'),
           if (card == null)
             QCard(
-              child: Column(children: const [
+              child: Column(children: [
                 Icon(Icons.desktop_windows_outlined, size: 40, color: AColors.muted),
                 SizedBox(height: QSpace.md),
                 Text('当前平台不需要下载 rootfs（桌面走系统 shell）',
@@ -197,13 +189,13 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   padding: const EdgeInsets.all(QSpace.lg),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      const Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
+                      Icon(Icons.memory_outlined, color: AColors.teal, size: 22),
                       const SizedBox(width: QSpace.sm),
                       Expanded(child: Text(card.title,
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AColors.ink))),
                     ]),
                     const SizedBox(height: QSpace.md),
-                    Text(card.desc, style: const TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
+                    Text(card.desc, style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
                     const SizedBox(height: QSpace.md),
                     Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
                       _chip('ABI: ${CocoonEnvCatalog.abiKey}'),
@@ -225,17 +217,17 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                       ),
                       const SizedBox(height: QSpace.sm),
                       Text('$_status ${_progress > 0 && _progress < 0.9 ? '${(_progress * 100).toStringAsFixed(0)}%' : ''}',
-                          style: const TextStyle(fontSize: 12, color: AColors.muted)),
+                          style: TextStyle(fontSize: 12, color: AColors.muted)),
                     ]),
                   )
                 else if (_phase == _Phase.error)
                   Padding(
                     padding: const EdgeInsets.all(QSpace.lg),
-                    child: Text('错误：$_error', style: const TextStyle(fontSize: 13, color: AColors.danger)),
+                    child: Text('错误：$_error', style: TextStyle(fontSize: 13, color: AColors.danger)),
                   )
                 else if (_phase == _Phase.done)
-                  const Padding(
-                    padding: EdgeInsets.all(QSpace.lg),
+                  Padding(
+                    padding: const EdgeInsets.all(QSpace.lg),
                     child: Row(children: [
                       Icon(Icons.check_circle, color: AColors.success, size: 20),
                       SizedBox(width: QSpace.sm),
@@ -263,7 +255,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
  const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
                   style: TextStyle(fontSize: 13, color: AColors.muted)),
               SizedBox(height: QSpace.sm),
