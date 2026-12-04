@@ -324,11 +324,16 @@ class StoredMessage {
     //   一代有个历史形态：kind=="tool" 的消息单独成条（role=="tool"），
     //   带 toolName / toolArguments / toolResult 三个顶层字段。
     //   这种消息没有 parts。转成 ToolPart 才能被 AgentLoop 正确回放。
+    //
+    //   ⚠ fromJson 是 static，不能引用实例字段 this.id。
+    //     旧写法 `?? id` 会报 Undefined name 'id'（本轮 CI 实证）。
+    //     必须从 map 里取。
     if (parts.isEmpty) {
       final k = (m['kind'] as String?) ?? '';
+      final msgId = (m['id'] as String?) ?? '';
       if (k == 'tool' && ((m['toolName'] as String?) ?? '').isNotEmpty) {
         parts.add(ToolPart(
-          toolCallId: (m['toolCallId'] as String?) ?? id,
+          toolCallId: (m['toolCallId'] as String?) ?? msgId,
           toolName: (m['toolName'] as String?) ?? '',
           input: (m['toolArguments'] as String?) ?? '',
           output: [
