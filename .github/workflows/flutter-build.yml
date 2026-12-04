@@ -133,55 +133,53 @@ jobs:
             echo "PREBUILT_OK=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Install cross toolchains (bootlin 直连，不走 apt)
-        # 【为什么不用 apt】
-        #   2026-12-02 20:40 实测（run 46882253663）：GitHub runner 的
-        #   Ubuntu apt 镜像拥堵，`apt-get install gcc-aarch64-linux-gnu`
-        #   卡了 14 分钟没有任何输出。apt 的镜像质量不受我们控制。
+      - name: Setup Android NDK (bionic 工具链)
+        # 【为什么换成 NDK clang —— 2026-12-04 真机实测定位】
+        #   旧的 bootlin glibc 交叉链 + LDFLAGS=-static 产出的 proot，
+        #   在手机上执行 `--version` 直接返回：
+        #       Bad system call      exit=159 (128+31 = SIGSYS)
+        #   连 proot 的 ASCII logo 都没打出来 → 死在 C 运行时初始化，
+        #   main() 一行没跑。glibc 静态版会触碰 Android seccomp 白名单
+        #   之外的 syscall（rseq / clone3 / set_robust_list 之类），
+        #   内核直接 SIGSYS 打死进程。
         #
-        #   改用 bootlin 的预编译工具链 tarball 直连下载：
-        #     · 一条 curl + tar，几十秒，无 apt 依赖
-        #     · 标准 glibc 交叉链，与 apt 装的 gcc-*-linux-gnu 完全等价
-        #     · 版本固定（URL 里带日期），构建可复现
-        #   解压到 /opt/cross/，前缀见各 ARCH 变量。
-        #
-        #   x86_64 不需要下载：runner 原生 gcc 就是它。
-        #
-        #   【快通道跳过】prebuilt 命中时整个编译链都不需要，直接跳过
-        #     （bootlin CDN 断流不再影响正常构建）。
+        #   同机实测对照（OPPO / ColorOS）：
+        #     glibc 静态 proot          → Bad system call, exit=159   失败
+        #     一代 liboperit_proot.so   → 5.1.0, exit=0               可用
+        #   加 PROOT_NO_SECCOMP=1 仍 159 —— 那个开关是 proot main()
+        #   之后才读的，进程早死了，根本轮不到。
+        #   一代那份是 bionic NDK 编的，所以必须换 NDK clang。
         if: env.PREBUILT_OK != 'true'
-        env:
-          CC64_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2024.05-1.tar.xz
-          CC32_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--glibc--stable-2024.05-1.tar.xz
+        run: |
+          # NDK r27c：ubuntu-latest(x86_64) 上可直接运行
+          curl -sL -o /tmp/ndk.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d /tmp/ndk
+          NKBIN=$(echo /tmp/ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin)
+          test -x "$NKBIN/clang" || { echo "::error::NDK clang 不可执行"; exit 1; }
+          echo "NKBIN=$NKBIN" >> "$GITHUB_ENV"
+          "$NKBIN/clang" --version | head -1
+
+      - name: Build talloc (static, bionic, 3 arch)
+        # 【为什么 talloc 也要换 NDK】
+        #   proot 的 GNUmakefile 里 `LDFLAGS += -ltalloc`，它要链接 libtalloc。
+        #   proot 是 bionic 而 talloc 是 glibc → 链接期就报 ABI 不兼容；
+        #   就算蒙混链上了，运行期也会把 glibc 的 malloc 语义带进 bionic 进程。
+        #   两者必须同一套工具链、同一个 sysroot。
+        #
+        # 【不跑 talloc 的 waf】
+        #   waf 在交叉环境下会卡死（本地实测过），
+        #   直接手写 replace.h 绕过，只编 talloc.c —— 只需要它的分配器。
+        if: env.PREBUILT_OK != 'true'
         run: |
           set -euo pipefail
-          mkdir -p /opt/cross/aarch64 /opt/cross/armv7
-
-          echo '=== 下载 bootlin aarch64 glibc 工具链 ==='
-          curl -sfL --retry 5 --retry-all-errors --max-time 300 "$CC64_URL" | \
-            tar xJ -C /opt/cross/aarch64 --strip-components=1
-          echo '=== 下载 bootlin armv7 glibc 工具链 ==='
-          curl -sfL --retry 5 --retry-all-errors --max-time 300 "$CC32_URL" | \
-            tar xJ -C /opt/cross/armv7 --strip-components=1
-
-          echo '=== 验证 ==='
-          /opt/cross/aarch64/bin/aarch64-buildroot-linux-gnu-gcc --version | head -1
-          /opt/cross/armv7/bin/arm-buildroot-linux-gnueabihf-gcc --version | head -1
-
-          # 供后续步骤使用
-          echo "/opt/cross/aarch64/bin" >> "$GITHUB_PATH"
-          echo "/opt/cross/armv7/bin" >> "$GITHUB_PATH"
-
-      - name: Build talloc (static, 3 arch)
-        if: env.PREBUILT_OK != 'true'
-        run: |
           curl -sL -o /tmp/talloc.tar.gz \
             https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz
           tar xzf /tmp/talloc.tar.gz -C /tmp
           cd /tmp/talloc-2.4.2
 
           # 手写 replace.h：绕过 waf（waf 交叉环境卡死，本地实测）
-          cat > replace.h <<'EOF'
+          cat > replace.h <<'RPLC'
           #ifndef _TALLOC_REPLACE_H
           #define _TALLOC_REPLACE_H
           #define _GNU_SOURCE 1
@@ -209,135 +207,127 @@ jobs:
           #define HAVE___VA_COPY 1
           #define HAVE_FUNC_ATTRIBUTE_PRINTF_FORMAT 1
           #endif
-          EOF
+          RPLC
 
-          mkdir -p /opt/talloc-arm64 /opt/talloc-arm32 /opt/talloc-x64
-          aarch64-linux-gnu-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm64/talloc.o
-          arm-linux-gnueabi-gcc    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-arm32/talloc.o
-          # x64 用宿主原生 gcc（不装交叉链，见上一步说明）
-          gcc                      -c talloc.c -I. -O2 -fPIC -o /opt/talloc-x64/talloc.o
+          NKBIN="${NKBIN:?NDK 步骤没跑？}"
+          mkdir -p /opt/talloc-android/arm64 /opt/talloc-android/arm32 /opt/talloc-android/x64
+
+          # 【目标 API 30】与 minSdk 一致，低于 30 的设备装不上 APK。
+          #   bionic 的 malloc 家族全部可用，无 __INTRODUCED_IN 门槛问题。
+          "$NKBIN/aarch64-linux-android30-clang"    -c talloc.c -I. -O2 -fPIC -o /opt/talloc-android/arm64/talloc.o
+          "$NKBIN/armv7a-linux-androideabi30-clang" -c talloc.c -I. -O2 -fPIC -o /opt/talloc-android/arm32/talloc.o
+          "$NKBIN/x86_64-linux-android30-clang"     -c talloc.c -I. -O2 -fPIC -o /opt/talloc-android/x64/talloc.o
+
+          LLVM_AR="$NKBIN/llvm-ar"
           for a in arm64 arm32 x64; do
-            p=/opt/talloc-$a
-            case $a in
-              arm64) ar=aarch64-linux-gnu-ar;;
-              arm32) ar=arm-linux-gnueabi-ar;;
-              x64)   ar=ar;;
-            esac
-            $ar rcs $p/libtalloc.a $p/talloc.o
-            cp talloc.h $p/
-
+            p=/opt/talloc-android/$a
+            "$LLVM_AR" rcs "$p/libtalloc.a" "$p/talloc.o"
+            cp talloc.h "$p/"
             # 【必须生成 talloc.pc】
-            #   proot 5.5.0 的 src/GNUmakefile 第 51 行有硬检查：
-            #     ifeq ($(shell ${PKG_CONFIG} --exists talloc && echo yes),)
-            #     $(error talloc development files not found by pkg-config ...)
-            #   找不到 talloc.pc 就直接 error 退出，proot 二进制根本不生成
-            #   （2026-12-02 run 46862378719 实测：
-            #     talloc development files not found by pkg-config）
-            #   我们是手写的 replace.h 路线，系统里没有 libtalloc-dev，
-            #   所以自己写一份 .pc 指向刚才编出来的静态库。
-            mkdir -p $p/pkgconfig
-            cat > $p/pkgconfig/talloc.pc <<EOF
+            #   proot 的 GNUmakefile 里有 pkg-config --exists talloc 硬检查，
+            #   找不到 .pc 直接报错退出，proot 根本不生成。
+            mkdir -p "$p/pkgconfig"
+            cat > "$p/pkgconfig/talloc.pc" <<PC
           prefix=$p
-          includedir=\${prefix}
-          libdir=\${prefix}
-
+          includedir=${prefix}
+          libdir=${prefix}
           Name: talloc
           Description: talloc (hand-built static, waf bypassed)
           Version: 2.4.2
-          Libs: -L\${libdir} -ltalloc
+          Libs: -L${libdir} -ltalloc
           Libs.private: -lpthread
-          Cflags: -I\${includedir}
-          EOF
-            echo "--- $p/pkgconfig/talloc.pc ---"
-            cat $p/pkgconfig/talloc.pc
+          Cflags: -I${includedir}
+          PC
           done
-          echo "=== talloc 3 架构 ==="
-          ls -la /opt/talloc-arm64/libtalloc.a /opt/talloc-arm32/libtalloc.a /opt/talloc-x64/libtalloc.a
+          echo "=== talloc bionic 三架构 ==="
+          ls -l /opt/talloc-android/*/libtalloc.a
 
-      - name: Build proot (static, 3 arch)
+      - name: Build proot (bionic static, 3 arch, Termux patched source)
+        # 【源码换成 Termux fork】
+        #   上游 proot-me 是纯 Linux 桌面项目，全仓库只有 1 处 __ANDROID__。
+        #   termux/proot v5.1.107.104 是同一份 proot 的 Android 移植：
+        #   19 处 __ANDROID__ / __BIONIC__ 补丁，含
+        #     - ashmem/memfd 模拟（Android 没有 SysV shm）
+        #     - ioctl / memfd_create 加进 FILTER_SYSEXIT 白名单
+        #     - TCGETS2 → TCGETS、TCSETS+TCSAFLUSH 改写（Android 无这两个）
+        #     - /system/lib(64) 加进 ldso 搜索路径
+        #     - renameat2 在 Android 上跳过（seccomp 常拦）
+        #   源码已入仓：native/vendor/termux-proot-5.1.107.104.tar.gz
+        #
+        # 【CC 怎么覆盖】
+        #   GNUmakefile 是 `CC ?= $(CROSS_COMPILE)gcc`。
+        #   `?=` 只认「未定义」，而 makefile 内部赋值优先于环境变量，
+        #   所以必须用 make 命令行变量（命令行 > makefile > 环境）。
+        #   CROSS_COMPILE 必须留空，否则会拼成 aarch64-linux-gnu-clang。
         if: env.PREBUILT_OK != 'true'
         run: |
-          mkdir -p /tmp/proot-build /tmp/proot-out
-          tar xzf native/vendor/proot-5.5.0.tar.gz -C /tmp/proot-build --strip-components=1
+          set -euo pipefail
+          NKBIN="${NKBIN:?NDK 步骤没跑？}"
+          mkdir -p /tmp/proot-out
+          rm -rf /tmp/tp-src && mkdir -p /tmp/tp-src
+          tar xzf native/vendor/termux-proot-5.1.107.104.tar.gz -C /tmp/tp-src --strip-components=1
+          test -f /tmp/tp-src/src/GNUmakefile || { echo "::error::termux-proot 源码缺失"; exit 1; }
 
           build_one() {
-            local arch=$1 cc=$2 strip=$3 tallocdir=$4
-            cd /tmp/proot-build
-
-            # 【必须 -B 强制重编 + 先删掉上一架构的产物】
-            #   2026-12-02 run 46866155574 实测踩到：
-            #     arm64 编完后，轮到 arm32 时 make 说
-            #       make: 'proot' is up to date.
-            #     然后 arm-linux-gnueabi-strip 去 strip 一个 aarch64 文件：
-            #       arm-linux-gnueabi-strip: src/proot: file format not recognized
-            #
-            #   原因：make clean 只在 makefile 认得的目录清，而且
-            #   目标文件时间戳没变（换 CROSS_COMPILE 不改时间戳），
-            #   make 认为目标是最新的，直接跳过编译。
-            #   三个架构共用同一个 build 目录，所以必须：
-            #     1) rm -f src/proot 与所有 .o，确保真的重编
-            #     2) 给 make 加 -B（--always-make），无视时间戳
-            rm -f src/proot src/*.o src/*.elf
+            arch=$1; cc=$2; strip=$3; tallocdir=$4
+            cd /tmp/tp-src
+            # 三架构共用一个 build 目录，必须彻底清干净：
+            #   make clean 只清 makefile 认得的目录，且换 CC 不改文件时间戳，
+            #   make 会认为 proot 是最新的直接跳过 —— 上一轮踩过这个坑。
+            rm -f src/proot src/*.o src/*/*.o src/*/*/*.o
             make -C src clean >/dev/null 2>&1 || true
             make -C src build.h >/dev/null 2>&1 || true
 
-            # 【PKG_CONFIG 必须指到我们自己写的 talloc.pc】
-            #   proot 5.5.0 的 GNUmakefile 第 17 行：
-            #     PKG_CONFIG = $(CROSS_COMPILE)pkg-config
-            #   第 51 行硬检查 pkg-config --exists talloc，找不到就 $(error)。
+            # 【不设 PROOT_UNBUNDLE_LOADER】
+            #   让 loader 内嵌进 proot 本体，产物仍是单文件，
+            #   jniLibs 布局和 init-sandbox.sh 都不用动。
             #
-            #   ⚠ 踩过的坑（2026-12-02 run 46864479991 实测）：
-            #     以为导出环境变量 PKG_CONFIG=pkg-config 就能盖掉，
-            #     结果 make 里 PKG_CONFIG 是用 `=` 直接赋值的，
-            #     **makefile 赋值优先于环境变量**，所以交叉编译时
-            #     它仍然展开成 aarch64-linux-gnu-pkg-config：
-            #       /bin/sh: 1: aarch64-linux-gnu-pkg-config: not found
-            #       GNUmakefile:52: *** talloc development files not found
-            #   正解：用 make 的**命令行变量**覆盖（命令行 > makefile）。
-            #
-            #   .pc 里写的是绝对 prefix，pkg-config 不需要知道目标架构，
-            #   所以用系统 pkg-config 完全没问题。
-            CROSS_COMPILE=$cc WITHOUT_PYTHON=1 \
+            # 【-static】bionic 静态，自带 libc，不依赖宿主任何 so。
+            #   Android 上 exec 动态 ELF 需要 PT_INTERP 指的解释器存在，
+            #   静态省掉这一步，最省事也最稳。
+            CROSS_COMPILE="" \
+              WITHOUT_PYTHON=1 \
+              CC="$cc" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
               make -B -C src proot \
+                CC="$cc" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
-                2>&1 | tail -5
+                2>&1 | tail -8
 
             if [ ! -f src/proot ]; then
               echo "::error::proot-$arch 编译失败，src/proot 未生成"
               exit 1
             fi
-            # 【注意】$strip 为空时绝不能写成裸 "$strip src/proot"：
-            #   shell 会把它展开成 " src/proot"，即把刚编出来的 proot
-            #   当命令执行（会真的跑起来并报 usage），而不是 strip 它。
             if [ -n "$strip" ]; then
-              $strip src/proot
-            else
-              strip src/proot
+              "$strip" src/proot
             fi
-            cp src/proot /tmp/proot-out/proot-$arch
-            file /tmp/proot-out/proot-$arch || true
+            cp src/proot "/tmp/proot-out/proot-$arch"
+            ls -l "/tmp/proot-out/proot-$arch"
+            # 体检：静态二进制绝不能有 PT_INTERP。
+            #   有 INTERP = 动态链接 = 运行期要去找 linker64。
+            if "$NKBIN/llvm-readelf" -l "/tmp/proot-out/proot-$arch" | grep -qi interp; then
+              echo "::error::proot-$arch 不是静态二进制（含 PT_INTERP）"
+              exit 1
+            fi
+            echo "  OK: static, no PT_INTERP"
           }
 
-          build_one arm64 aarch64-linux-gnu- aarch64-linux-gnu-strip /opt/talloc-arm64
-          build_one arm32 arm-linux-gnueabi- arm-linux-gnueabi-strip /opt/talloc-arm32
-          # x64：CROSS_COMPILE 留空 = 用宿主原生 gcc/ar/strip
-          build_one x64  "" "" /opt/talloc-x64
+          build_one arm64 "$NKBIN/aarch64-linux-android30-clang"    "$NKBIN/llvm-strip" /opt/talloc-android/arm64
+          build_one arm32 "$NKBIN/armv7a-linux-androideabi30-clang" "$NKBIN/llvm-strip" /opt/talloc-android/arm32
+          build_one x64   "$NKBIN/x86_64-linux-android30-clang"     "$NKBIN/llvm-strip" /opt/talloc-android/x64
 
-          echo "=== proot 3 架构 ==="
+          echo "=== proot 3 架构（bionic static）==="
           ls -la /tmp/proot-out/
 
       - name: Build shared-pty so (3 arch, NDK)
         if: env.PREBUILT_OK != 'true'
         run: |
-          # NDK x86_64 工具链在 x86_64 runner 上可以直接跑
-          curl -sL -o /tmp/ndk.zip --max-time 500 \
-            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
-          unzip -q /tmp/ndk.zip -d /tmp/ndk
-          NKBIN=$(echo /tmp/ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin)
+          # NDK 已在 "Setup Android NDK" 那步下好，这里直接复用 $NKBIN
+          NKBIN="${NKBIN:?NDK 步骤没跑？}"
+          "$NKBIN/clang" --version | head -1
 
           # 源码在仓库 native/shared_pty/shared_pty.c
           SRC=native/shared_pty/shared_pty.c
