@@ -29,6 +29,7 @@ class CotStep {
     this.extra,
     this.content,
     this.initiallyExpanded = false,
+    this.isPreview = false,
     this.onTap,
     this.tintCardColor,
   });
@@ -47,6 +48,23 @@ class CotStep {
 
   /// 初始是否展开（思考步骤在流式时用 true 进「预览态」）。
   final bool initiallyExpanded;
+
+  /// 【预览态（2026-12-04 照一代 ReasoningCardState.Preview）】
+  ///
+  /// 【为什么需要第三态】
+  ///   一代是**三态**，不是两态（ChatSteps.kt:57-61）：
+  ///     Collapsed(false)  只有标题行，内容完全隐藏
+  ///     Preview(true)     内容可见但**限高 100dp + 上下渐隐 + 可滚动**
+  ///     Expanded(true)    完整显示
+  ///
+  ///   流式思考时进 Preview：用户能看到"正在想什么"，但卡片不会
+  ///   随思考长度无限长高（限高 100dp，超出滚动）。思考结束后自动
+  ///   收回 Collapsed，只留「深度思考 X.X 秒」一行。
+  ///
+  ///   二代之前只有 initiallyExpanded（true = 全量展开），
+  ///   所以流式时思考越长卡片越高，一屏全被思考占满 —— 这就是
+  ///   主人说的「怎么还默认展开完整了」。
+  final bool isPreview;
 
   /// 自定义点击行为（设置后优先于展开/折叠）。
   final VoidCallback? onTap;
@@ -211,6 +229,29 @@ class _StepTileState extends State<_StepTile> {
   @override
   void didUpdateWidget(covariant _StepTile old) {
     super.didUpdateWidget(old);
+
+    // 【isPreview 变化时同步 _open（2026-12-04 三态机）】
+    //
+    //   流式开始：isPreview false → true
+    //     自动展开，让用户看到「正在想什么」（一代 Preview 语义）
+    //   流式结束：isPreview true → false
+    //     自动收起（一代 ChatSteps.kt:159 `state == Preview → Collapsed`）
+    //
+    //   ⚠ 一代这个收起**不看用户是否点过**：
+    //     ChatSteps.kt:159 的条件只有 `state == Preview`，没有 _userTouched。
+    //     主人反馈过「展开之后不会自动缩小」，就是当初多加了这层判断。
+    //     这里照一代：只要从 preview 变成非 preview，就收起。
+    if (old.step.isPreview != widget.step.isPreview) {
+      if (widget.step.isPreview) {
+        _open = true; // 开始流式 → 自动展开进 preview
+      } else {
+        _open = false; // 流式结束 → 自动收起
+      }
+      _userTouched = false; // 新一轮可以重新自动展开
+      return;
+    }
+
+    // 旧的 initiallyExpanded 逻辑（保留给非 preview 场景）
     if (!_userTouched &&
         widget.step.initiallyExpanded != old.step.initiallyExpanded) {
       _open = widget.step.initiallyExpanded;
@@ -295,7 +336,18 @@ class _StepTileState extends State<_StepTile> {
         ),
 
         // ---------- 展开内容（⑥ 缩进对齐 label）----------
-        if (_open && _hasContent)
+        //
+        // 【preview 态处理（2026-12-04 照一代三态机）】
+        //   step.isPreview=true 表示「流式思考中」，此时：
+        //     · 内容区默认可见（不等用户点开）
+        //     · 高度由 content 自己限（_ReasoningBody 的 100dp 上限）
+        //   step.isPreview=false 且用户点开 → 完整摊平。
+        //
+        //   为什么用 _open || step.isPreview 而不是只 _open：
+        //     流式中用户没点，也要能看见「正在想什么」（一代 Preview 语义）。
+        //     一旦流式结束，isPreview 变 false，_open 若为 false 就自动收起
+        //     —— 正好是一代「结束即收 collapsed」的行为。
+        if ((_open || widget.step.isPreview) && _hasContent)
           Padding(
             padding: const EdgeInsets.only(left: 32, top: 4, bottom: 8),
             child: widget.step.content,

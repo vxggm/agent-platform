@@ -834,6 +834,24 @@ class _MessageRow extends StatelessWidget {
     for (final part in msg.message.parts) {
       if (part is ReasoningPart) {
         // 思考进当前组（一代 "reasoning" 分支）
+        //
+        // 【2026-12-04 关键修复：必须用 _ReasoningBlock 的三态机】
+        //   主人指出「思考过程怎么默认展开完整了」。
+        //   上一版我在重写分组时，把思考拼成了普通 CotStep：
+        //       CotStep(initiallyExpanded: msg.hasStreamingReasoning, ...)
+        //   initiallyExpanded=true 就是**全量展开**，思考越长卡片越高，
+        //   一屏全被占满。
+        //
+        //   但三态机其实一直存在 —— live_chat_page.dart 里的
+        //   _ReasoningBlock / _ReasonState 就是照一代 ChatSteps.kt:57
+        //   ReasoningCardState 实现的：
+        //       collapsed  只有顶栏一行
+        //       preview    流式中：限高 100dp + 内部滚动 + 上下 64px 渐隐
+        //       expanded   用户点开：完整摊平
+        //   流式时自动进 preview（限高），结束后自动收 collapsed。
+        //
+        //   修法：这里直接用 _ReasoningBlock 作为步骤的 content，
+        //   并把 isPreview 传给 CotStep 让容器知道别铺满高度。
         if (part.reasoning.trim().isEmpty) continue;
         cot.add(CotStep(
           icon: Icon(
@@ -851,14 +869,16 @@ class _MessageRow extends StatelessWidget {
               color: AColors.violet,
             ),
           ),
-          initiallyExpanded: msg.hasStreamingReasoning,
-          content: Text(
-            part.reasoning,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.5,
-              color: AColors.muted,
-            ),
+          // 流式中：进 preview（限高 100dp），不是全量展开
+          initiallyExpanded: true,
+          isPreview: msg.hasStreamingReasoning,
+          // content 用抽出来的 _ReasoningBody：
+          //   isPreview=true  → 限高 100dp + 内部滚动 + 上下 64px 渐隐
+          //   isPreview=false → 完整摊平
+          // 这样既保留三态语义，又不会在时间线里套双层卡片。
+          content: _ReasoningBody(
+            text: part.reasoning,
+            isPreview: msg.hasStreamingReasoning,
           ),
         ));
       } else if (part is ToolPart) {
@@ -1764,6 +1784,108 @@ class _ReasoningBreathingDotState extends State<ReasoningBreathingDot>
         decoration: BoxDecoration(
           color: widget.color.withValues(alpha: 0.35 + _c.value * 0.65),
           shape: BoxShape.circle,
+        ),
+      ),
+    );
+  }
+}
+
+/// 思考内容体（可单独放进 CotStep.content）。
+///
+/// 【为什么抽出来（2026-12-04 主人指出的缺陷）】
+///   三态机一直在 _ReasoningBlock 里，但它是**完整卡片**
+///   （自带顶栏 + 圆角16 + 内边距）。而 ChainOfThought 的时间线
+///   已经提供了卡片和 label 行，再塞一个完整卡片就是双层卡片。
+///
+///   所以把「preview / expanded 的内容渲染」单独抽出来：
+///     · preview   限高 100dp + 内部滚动 + 上下 64px 渐隐（照 ChatSteps.kt:229）
+///     · expanded  完整摊平，随外层列表滚
+///   CotStep 只需要把本组件放进 content，三态语义就回来了。
+///
+/// 【状态由谁管】
+///   本组件只管「按传入的 isPreview 渲染」。
+///   什么时候 preview / expanded 由 CotStep 的展开状态决定 ——
+///   用户点开 = expanded，流式中自动 = preview。
+class _ReasoningBody extends StatefulWidget {
+  const _ReasoningBody({
+    required this.text,
+    required this.isPreview,
+  });
+
+  final String text;
+
+  /// true = 限高 100dp + 渐隐（流式中）；false = 完整摊平（用户点开）。
+  final bool isPreview;
+
+  @override
+  State<_ReasoningBody> createState() => _ReasoningBodyState();
+}
+
+class _ReasoningBodyState extends State<_ReasoningBody> {
+  final _inner = ScrollController();
+
+  @override
+  void dispose() {
+    _inner.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReasoningBody old) {
+    super.didUpdateWidget(old);
+    // 内容变长 → 跟着滚到底（照 ChatSteps.kt:151 的 animateScrollTo）
+    if (widget.text != old.text && widget.isPreview) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_inner.hasClients) return;
+        _inner.animateTo(
+          _inner.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        );
+      });
+    }
+  }
+
+  Widget _body() => DefaultTextStyle.merge(
+        style: TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
+        child: MarkdownBody(data: widget.text.trim(), selectable: false),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.isPreview) {
+      // expanded：完整摊平，随外层列表一起滚
+      return _body();
+    }
+    // preview：限高 100dp + 内部滚动 + 上下 64px 渐隐
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) {
+        const fade = 64.0;
+        final h = rect.height <= 0 ? 1.0 : rect.height;
+        return LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: const [
+            Color(0x00000000),
+            Color(0xFF000000),
+            Color(0xFF000000),
+            Color(0x00000000),
+          ],
+          stops: [
+            0.0,
+            (fade / h).clamp(0.0, 1.0),
+            (1.0 - fade / h).clamp(0.0, 1.0),
+            1.0,
+          ],
+        ).createShader(rect);
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 100),
+        child: SingleChildScrollView(
+          controller: _inner,
+          physics: const ClampingScrollPhysics(),
+          child: _body(),
         ),
       ),
     );
