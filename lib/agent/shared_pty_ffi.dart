@@ -136,6 +136,18 @@ class _ShxBinds {
 class SharedTerminal implements TerminalExecutor {
   SharedTerminal._(this._lib, this._bind);
 
+  /// 【诊断】共享 pty 终端状态。
+  ///   注意：不要引用不存在的字段（2026-12-04 曾误写 _opened 导致编译失败）。
+  ///   这里只报确定存在的信息。
+  @override
+  String get diagnostics {
+    final b = StringBuffer();
+    b.writeln('执行器: SharedTerminal（libshxpty.so 共享 pty）');
+    b.writeln('so 已加载: true');
+    b.writeln('isAvailable: $isAvailable');
+    return b.toString();
+  }
+
   final ffi.DynamicLibrary _lib;
   final _ShxBinds _bind;
 

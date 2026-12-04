@@ -20,6 +20,22 @@ class DesktopShellExecutor implements TerminalExecutor {
   /// 工作目录（= 当前工作区根），null = 继承进程。
   final String? workingDirectory;
 
+  /// 【诊断】桌面端用系统 shell，正常情况下永远可用。
+  ///   不可用时多半是环境变量或工作目录问题，直接用文字说明。
+  @override
+  String get diagnostics {
+    final b = StringBuffer();
+    b.writeln('执行器: DesktopShellExecutor（桌面本机 shell）');
+    try {
+      b.writeln('shell: ${_shell()}');
+    } catch (e) {
+      b.writeln('shell: 获取失败 $e');
+    }
+    b.writeln('workingDirectory: ${workingDirectory ?? "（继承进程）"}');
+    b.writeln('isAvailable: $isAvailable');
+    return b.toString();
+  }
+
   String _shell() {
     if (Platform.isWindows) return 'cmd.exe';
     final env = Platform.environment['SHELL'];

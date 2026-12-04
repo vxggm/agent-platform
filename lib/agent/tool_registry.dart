@@ -49,7 +49,13 @@ abstract class TerminalExecutor {
   ///   结果就是：报告说「✅ shell 已就位，rootfs 可用」，
   ///   工具却仍报「没环境」—— 因为卡在 ①，而用户/AI 都看不到。
   ///   现在把 ① 也吐出来，一眼就能看到是 proot 路径的问题。
-  String get diagnostics => '';
+  ///
+  ///   ⚠ Dart 语义坑（2026-12-04 CI 实测）：
+  ///     `implements TerminalExecutor` **不会**继承这个默认实现，
+  ///     只有 `extends` 才会。所以所有 implements 的类都必须自己写一份，
+  ///     否则编译报 "missing implementations for these members"。
+  ///     目前实现方：ProotTerminal / DesktopShellExecutor / SharedTerminal。
+  String get diagnostics;
 }
 
 /// 工具执行上下文（工作区根、终端执行器由外部注入）。
