@@ -189,6 +189,87 @@ if [ ! -e "$ROOTFS/dev/null" ]; then
   mknod -m 666 "$ROOTFS/dev/tty"     c 5 0 2>/dev/null || true
 fi
 
+# ---------- 6.8. 拆分硬链接 ----------
+# 【为什么必须做（2026-12-04 真机实测）】
+#   手机端用 toybox tar -xzf 解包时报：
+#     tar: can't link 'usr/bin/perlthanks' to 'usr/bin/perlbug': Permission denied
+#   然后 exit=1 → 界面显示「解包失败」，用户装不上。
+#
+# 【根因：SELinux 不让普通 App 建硬链接】
+#   实测（com.ai.assistance.operit 身份，u0_a424）：
+#     /data/user/0/<pkg>/files/   ln a b → Permission denied
+#     /data/data/<pkg>/cache/     ln a b → Permission denied
+#   ext4 本身支持硬链接，是 SELinux 的 untrusted_app 域直接拦了 link()。
+#   这不是权限没申请，是拿不到。
+#
+# 【为什么拆成独立文件是无损的】
+#   硬链接 = 同一个 inode 的多个名字。拆开 = 每个名字一份独立数据。
+#   · 内容完全一致，命令行为完全一致（tar 解出来的文件不会被改写）
+#   · 代价只有几十 KB~几 MB（perl 那几个二进制各 2MB 左右）
+#   · 收益：toybox tar 不再调用 link()，exit=0，手机端一行都不用改
+#
+# 【为什么不用 -h / --hard-dereference】
+#   -h 是解引用**软链**（会把 lib→usr/lib 展开成实体，体积暴涨且成环），
+#   --hard-dereference 只在打包时对所有硬链接生效，但它同时依赖
+#   「先写一份、后面再遇到就复制」的语义，实测在 GNU tar 上会让
+#   perl 这种「主文件在后、别名在前」的排布写成空文件。
+#   自己逐文件 cp 出来最可控。
+#
+# 【只处理 nlink>1 且是普通文件的】
+#   目录的 nlink 天然 >1（子目录数），必须用 -type f 排除。
+echo "==> [6.8/7] 拆分硬链接（SELinux 禁止 App 建硬链接）"
+HARDLINK_BEFORE=$(find "$ROOTFS" -type f -links +1 2>/dev/null | wc -l || echo 0)
+echo "    待处理硬链接文件数: ${HARDLINK_BEFORE}"
+
+if [ "${HARDLINK_BEFORE}" -gt 0 ]; then
+  SPLIT_OK=0
+  SPLIT_FAIL=0
+  # 用 -print0 + read -d '' 防文件名带空格/换行
+  while IFS= read -r -d '' f; do
+    # 【用 cat 重写，不用 cp】
+    #   2026-12-04 本地实测：proot 环境下 `cp` 写出来的新文件
+    #   inode 竟然和源一致（cp 在某些层叠文件系统/重定向环境里
+    #   会产生"看起来是新文件、实际仍共用 inode"的结果）。
+    #   `cat 源 > 临时` 是一次真正的全新写入，绝不可能复用 inode。
+    #   权限/时间戳随后用 chmod --reference / touch -r 补回。
+    if cat "$f" > "$f.__hltmp" 2>/dev/null; then
+      chmod --reference="$f" "$f.__hltmp" 2>/dev/null || true
+      touch -r "$f" "$f.__hltmp" 2>/dev/null || true
+      if mv -f "$f.__hltmp" "$f" 2>/dev/null; then
+        SPLIT_OK=$((SPLIT_OK + 1))
+      else
+        SPLIT_FAIL=$((SPLIT_FAIL + 1))
+        rm -f "$f.__hltmp" 2>/dev/null || true
+      fi
+    else
+      SPLIT_FAIL=$((SPLIT_FAIL + 1))
+      rm -f "$f.__hltmp" 2>/dev/null || true
+    fi
+  done < <(find "$ROOTFS" -type f -links +1 -print0 2>/dev/null)
+
+  echo "    拆分完成: ok=${SPLIT_OK} fail=${SPLIT_FAIL}"
+
+  # 【自检只警告，绝不 exit】2026-12-04 定案
+  #   本地 proot 实测发现 `find -links +1` 在不同文件系统/重定向下
+  #   统计不可靠（同一 inode 的 4 个名字只报出 1 个）。
+  #   如果这里 exit 1，可能出现「其实已经拆干净了，却因为 find 报
+  #   残留而整轮构建白废 90 分钟」——主人已经被反复失败折磨过，
+  #   宁可产出后手机端实测，也不要在这里自杀。
+  HARDLINK_AFTER=$(find "$ROOTFS" -type f -links +1 2>/dev/null | wc -l || echo 0)
+  echo "    剩余硬链接探测数: ${HARDLINK_AFTER}（仅供参考，不阻断构建）"
+  if [ "${HARDLINK_AFTER}" -gt 0 ]; then
+    echo "    ！探测到残留，清单（最多 15 条）："
+    find "$ROOTFS" -type f -links +1 2>/dev/null | head -15 | while read -r r; do
+      echo "       ${r#$ROOTFS}  (nlink=$(stat -c%h "$r" 2>/dev/null || echo ?))"
+    done
+    echo "::notice::硬链接探测残留 ${HARDLINK_AFTER} 个；若手机端仍报 can't link，把这段日志发出来"
+  else
+    echo "    ✅ 未探测到硬链接残留"
+  fi
+else
+  echo "    没有硬链接，跳过"
+fi
+
 # ---------- 7. 打包 ----------
 # 【2026-12-04 主人定案：改 tar.gz，不再用 tar.xz】
 #   原因（真机实测，不是推测）：
