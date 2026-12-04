@@ -8,6 +8,8 @@
 //
 // 【四条红线】绝不闪退 / 绝不永久挂起 / 下载必须能结束 / 解包必须能结束。
 //   全在 RootfsInstaller 里实现，本页只负责「把状态画出来 + 不让异常漏出去」。
+import 'dart:io' show File, Directory;
+
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
