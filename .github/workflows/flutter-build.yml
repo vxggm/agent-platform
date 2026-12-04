@@ -227,17 +227,26 @@ jobs:
             #   proot 的 GNUmakefile 里有 pkg-config --exists talloc 硬检查，
             #   找不到 .pc 直接报错退出，proot 根本不生成。
             mkdir -p "$p/pkgconfig"
+            # 【坑：heredoc 里的 pc 变量会被 shell 展开】
+            #   <<PC（不加引号）会展开里面的变量。而 pc 文件里那些
+            #   名字（prefix / libdir / includedir）是 **pkg-config 自己的变量**，
+            #   不是 shell 变量；外面 set -u 一开，shell 就把它当未定义变量
+            #   直接杀掉，报 "unbound variable" 然后 exit 1。
+            #   run#139 就是这么死的（talloc.c 三个架构其实已编成功）。
+            #   修法：pc 文件里全部写**绝对路径 $p**，不做变量间接引用。
             cat > "$p/pkgconfig/talloc.pc" <<PC
           prefix=$p
-          includedir=${prefix}
-          libdir=${prefix}
+          includedir=$p
+          libdir=$p
           Name: talloc
           Description: talloc (hand-built static, waf bypassed)
           Version: 2.4.2
-          Libs: -L${libdir} -ltalloc
+          Libs: -L$p -ltalloc
           Libs.private: -lpthread
-          Cflags: -I${includedir}
+          Cflags: -I$p
           PC
+            echo "--- $p/pkgconfig/talloc.pc ---"
+            cat "$p/pkgconfig/talloc.pc"
           done
           echo "=== talloc bionic 三架构 ==="
           ls -l /opt/talloc-android/*/libtalloc.a
@@ -285,6 +294,12 @@ jobs:
             # 【-static】bionic 静态，自带 libc，不依赖宿主任何 so。
             #   Android 上 exec 动态 ELF 需要 PT_INTERP 指的解释器存在，
             #   静态省掉这一步，最省事也最稳。
+            # 【不能写 `make ... | tail -8`】
+            #   管道的退出码是**最后一个命令**的（tail），make 失败会被吞掉，
+            #   然后掉进下面 `if [ ! -f src/proot ]` 报一句含糊的「编译失败」，
+            #   真实报错全丢。run#139 排查时就是被这类写法拖慢的。
+            #   现在：完整日志落文件，成功尾部打 20 行，失败打尾部 80 行并退出。
+            set +e
             CROSS_COMPILE="" \
               WITHOUT_PYTHON=1 \
               CC="$cc" \
@@ -295,10 +310,21 @@ jobs:
                 CC="$cc" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
-                2>&1 | tail -8
+                > /tmp/build-$arch.log 2>&1
+            rc=$?
+            set -e
+
+            echo "--- make 退出码: $rc（完整日志 /tmp/build-$arch.log）---"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::proot-$arch make 失败（exit=$rc），尾部 80 行："
+              tail -80 /tmp/build-$arch.log
+              exit 1
+            fi
+            tail -20 /tmp/build-$arch.log
 
             if [ ! -f src/proot ]; then
-              echo "::error::proot-$arch 编译失败，src/proot 未生成"
+              echo "::error::proot-$arch 编译失败，src/proot 未生成（日志尾部）"
+              tail -80 /tmp/build-$arch.log
               exit 1
             fi
             if [ -n "$strip" ]; then
