@@ -28,6 +28,7 @@ import 'package:provider/provider.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
+import 'tool_call_step.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
@@ -775,6 +776,28 @@ class _MessageRow extends StatelessWidget {
                 ? null
                 : msg.message.reasoningElapsedMs,
           ),
+          const SizedBox(height: 8),
+        ],
+        // 工具调用卡片（2026-12-04 新增：一代 ToolStep 同构）
+        //
+        // 【为什么放在思考区之后、正文之前】
+        //   时序就是这样的：先思考 → 调工具 → 拿结果 → 写正文。
+        //   一代 ChatSteps.kt 的 ChainOfThought 也是按 parts 顺序串起来的。
+        //
+        // 【为什么必须单独一步】
+        //   数据层 chat_controller.dart 早就把 AgentToolStartEvent /
+        //   AgentToolEndEvent 写进了 ToolPart，但本文件以前**只渲染
+        //   ImagePart**，ToolPart 一个都没画 —— 所以主人看到「工具在跑
+        //   但界面没反应」，完全不像 agent。
+        if (msg.message.parts.whereType<ToolPart>().isNotEmpty) ...[
+          for (final tp in msg.message.parts.whereType<ToolPart>())
+            ToolCallStep(
+              part: tp,
+              // ChatMessage 没有 streaming 字段；ToolCallStep 内部用
+              // 「output 为空 且 整轮还在跑」判断运行中。
+              // controller.isBusy = ChatPhase.streaming（正确的 API 名）。
+              streaming: msg.hasStreamingReasoning || controller.isBusy,
+            ),
           const SizedBox(height: 8),
         ],
         // 图片
