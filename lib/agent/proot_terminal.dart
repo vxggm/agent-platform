@@ -60,32 +60,38 @@ class ProotTerminal implements TerminalExecutor {
   final String prootPath;
   final String rootfsPath;
 
-  /// 【已安装判定：兼容旧路径】
-  ///   2026-12-04 主人装了环境但工具列表没有 terminal、
-  ///   终端页还说「需要环境」。真因：
-  ///   本轮把 rootfs 从 <workspace>/rootfs 改成全局 <support>/rootfs，
-  ///   但用户上一版 APK 已经装在旧路径了 → 新路径不存在 → isAvailable=false
-  ///   → ToolRegistry 不注册 terminal/terminal_screen（条件是 isAvailable）。
-  ///
-  ///   现在两个路径都认：
-  ///     · 新：<support>/rootfs            （本轮起的正确位置）
-  ///     · 旧：<任何 workspace>/rootfs      （老版本装过的，仍然可用）
-  ///   只要有一个存在且真有 shell，就算可用 —— 不让用户重下 225MB。
+  /// 【已安装判定：全盘搜索，不猜路径】
+  ///   2026-12-04 主人反馈「我下载了环境，它还说没下载」。
+  ///   上一版只扫 rootfsPath 的**兄弟目录**，命中不了更深的
+  ///   <support>/workspaces/wsXXX/rootfs 。所以改成：
+  ///     1) 先看 rootfsPath（<support>/rootfs，本轮正确位置）
+  ///     2) 再在 <support> 下**递归两层**找任何叫 rootfs 且真有 shell 的目录
+  ///   代价：一次最多几百个目录项，isAvailable 只在建 registry 时调，
+  ///   不影响流式性能。
   List<String> get _candidates {
     final out = <String>[rootfsPath];
-    // 旧路径：rootfsPath 的兄弟目录里找 */rootfs
+
+    void tryAdd(String p) {
+      if (p != rootfsPath && !out.contains(p) && _looksLikeRootfs(p)) {
+        out.add(p);
+      }
+    }
+
     try {
-      final parent = File(rootfsPath).parent;
-      if (parent.existsSync()) {
-        for (final e in parent.listSync()) {
-          if (e is Directory) {
-            final legacy = '${e.path}/rootfs';
-            if (legacy != rootfsPath &&
-                Directory(legacy).existsSync() &&
-                !out.contains(legacy)) {
-              out.add(legacy);
+      // rootfsPath 的父目录（一般是 <support>）
+      final support = File(rootfsPath).parent;
+      if (support.existsSync()) {
+        // 第一层：<support>/*/rootfs
+        for (final e in support.listSync(followLinks: false)) {
+          if (e is! Directory) continue;
+          tryAdd('${e.path}/rootfs');
+          // 第二层：<support>/*/*/rootfs（workspaces/wsXXX/rootfs 在这里）
+          try {
+            for (final e2 in e.listSync(followLinks: false)) {
+              if (e2 is! Directory) continue;
+              tryAdd('${e2.path}/rootfs');
             }
-          }
+          } catch (_) {}
         }
       }
     } catch (_) {}

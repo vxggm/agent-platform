@@ -28,6 +28,7 @@ import 'package:provider/provider.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
+import 'chain_of_thought.dart';
 import 'tool_call_step.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
@@ -748,6 +749,72 @@ class _MessageRow extends StatelessWidget {
   /// 分支数（从 controller 查）。
   int get branchCount => controller.branchCountOf(msg.id);
 
+  /// 把这条消息的「思考 + 全部工具调用」整理成时间线步骤。
+  ///
+  /// 【顺序】思考在最前（一代 ChainOfThought 也是按 parts 时序），
+  ///   随后按 ToolPart 在 parts 里的原始顺序排列 —— 也就是模型真实的
+  ///   调用顺序，不排序、不合并。
+  ///
+  /// 【为什么思考也并进同一条时间线】
+  ///   一代就是一条时间线串到底：● 深度思考 → ● 调用工具 → ● 调用工具。
+  ///   分开成两块会让「中间没有关联」（主人原话）。
+  List<CotStep> _timelineSteps(ChatMessage msg, ChatController controller) {
+    final steps = <CotStep>[];
+    final running = msg.hasStreamingReasoning || controller.isBusy;
+
+    // ① 思考步骤
+    if (msg.reasoning.trim().isNotEmpty) {
+      steps.add(CotStep(
+        icon: Icon(
+          Icons.lightbulb_outline,
+          size: 14,
+          color: AColors.violet,
+        ),
+        label: Text(
+          _thinkingLabel(msg),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: AColors.violet,
+          ),
+        ),
+        // 流式时进预览态（一代 Preview：自动展开并跟到底）
+        initiallyExpanded: msg.hasStreamingReasoning,
+        content: Text(
+          msg.reasoning,
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.5,
+            color: AColors.muted,
+          ),
+        ),
+      ));
+    }
+
+    // ② 工具步骤（按 parts 原始顺序）
+    for (final tp in msg.message.parts.whereType<ToolPart>()) {
+      steps.add(buildToolStep(
+        part: tp,
+        running: tp.output.isEmpty && running,
+        cardColorHexHint: '',
+      ));
+    }
+
+    return steps;
+  }
+
+  /// 「深度思考 X.X 秒」（一代 formatThinkingSeconds 同构）。
+  String _thinkingLabel(ChatMessage msg) {
+    final elapsed = msg.hasStreamingReasoning
+        ? null
+        : msg.message.reasoningElapsedMs;
+    if (elapsed == null || elapsed <= 0) return '深度思考';
+    final s = elapsed / 1000.0;
+    return s >= 0.05 ? '深度思考 ${s.toStringAsFixed(1)} 秒' : '深度思考';
+  }
+
   @override
   Widget build(BuildContext context) {
     final isUser = msg.isUser;
@@ -765,41 +832,22 @@ class _MessageRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 思考区（有才显示）
-        if (msg.reasoning.trim().isNotEmpty) ...[
-          _ReasoningBlock(
-            text: msg.reasoning,
-            streaming: msg.hasStreamingReasoning,
-            // 真实时间从数据层拿，不再让 State 自己 DateTime.now()
-            startedAt: msg.message.reasoningStartedAt,
-            finishedElapsedMs: msg.hasStreamingReasoning
-                ? null
-                : msg.message.reasoningElapsedMs,
+        // ============ 时间线：思考 + 全部工具调用串成一条 ============
+        //
+        // 【为什么必须合成一个 ChainOfThought】
+        //   主人 2026-12-04 明确指出：一代是「多个工具一起用、会折叠卡片、
+        //   展开收起都有动画、卡片之间不突兀、中间有关联」。
+        //   一代做法（ui/ChainOfThought.kt）：所有步骤在**同一个 Card** 里，
+        //   由一条竖线串成时间线，顶部统一「展开其余 N 步」。
+        //   上一版我把思考和工具各自做成独立小卡片，横向堆叠 → 完全不搭。
+        if (_timelineSteps(msg, controller).isNotEmpty) ...[
+          ChainOfThought(
+            steps: _timelineSteps(msg, controller),
+            collapsedVisibleCount: 2,
           ),
           const SizedBox(height: 8),
         ],
-        // 工具调用卡片（2026-12-04 新增：一代 ToolStep 同构）
-        //
-        // 【为什么放在思考区之后、正文之前】
-        //   时序就是这样的：先思考 → 调工具 → 拿结果 → 写正文。
-        //   一代 ChatSteps.kt 的 ChainOfThought 也是按 parts 顺序串起来的。
-        //
-        // 【为什么必须单独一步】
-        //   数据层 chat_controller.dart 早就把 AgentToolStartEvent /
-        //   AgentToolEndEvent 写进了 ToolPart，但本文件以前**只渲染
-        //   ImagePart**，ToolPart 一个都没画 —— 所以主人看到「工具在跑
-        //   但界面没反应」，完全不像 agent。
-        if (msg.message.parts.whereType<ToolPart>().isNotEmpty) ...[
-          for (final tp in msg.message.parts.whereType<ToolPart>())
-            ToolCallStep(
-              part: tp,
-              // ChatMessage 没有 streaming 字段；ToolCallStep 内部用
-              // 「output 为空 且 整轮还在跑」判断运行中。
-              // controller.isBusy = ChatPhase.streaming（正确的 API 名）。
-              streaming: msg.hasStreamingReasoning || controller.isBusy,
-            ),
-          const SizedBox(height: 8),
-        ],
+
         // 图片
         if (msg.message.parts.whereType<ImagePart>().isNotEmpty) ...[
           Wrap(

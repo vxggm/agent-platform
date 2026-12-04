@@ -1,40 +1,61 @@
-// 思考过程 / 工具步骤时间线卡片，平移自 Android 侧 ui/ChainOfThought.kt
-// （源头 RikkaHub 2.4.17 的 ChainOfThought）。
+// ChainOfThought —— 时间线步骤容器（照**一代** ui/ChainOfThought.kt 逐条移植）。
 //
-// 【核心行为】
-//   · 步骤多时自动折叠，默认只露末尾 2 步（collapsedVisibleCount = 2）
-//   · 点顶部控制条展开 / 收起全部
-//   · 折叠态可选「自适应宽度」还是「撑满」，由 collapsedAdaptiveWidth 控制
-//   · 展开 / 收起走弹簧动画（对应 spring()），不是线性
+// 【一代真源】app/src/main/java/com/agentpad/workspace/ui/ChainOfThought.kt
+//   （上游 RikkaHub 2.4.17 ChatMessageReasoning / ChatMessageTools）
 //
-// 【左侧时间线】
-//   每个步骤左侧有一个圆点 + 一条竖线，圆点用 accent 色，
-//   竖线在最后一项之后不再画（避免拖出尾巴）。
+// 【上一版为什么是错的】
+//   我给每个工具调用做一个独立小卡片，一个个方块堆在一起，
+//   突兀、没关联、没有整体折叠。一代根本不是这样：
+//   **所有步骤（思考 / 工具 / …）在同一个 Card 里，由一条竖线串成时间线。**
+//
+// 【一代的六个关键机制，这里一一对应】
+//   ① 统一容器：一个 Card(圆角 16) 包住全部步骤，不是每步一张卡
+//   ② 竖线时间线：在 x=12dp 画 1dp 竖线，上下各留 18dp
+//   ③ 图标遮线：图标外层 Box(20dp, 卡片底色填充) 把竖线遮断 ——
+//      这是时间线看起来「干净」的核心，不做就是一条线穿过所有图标
+//   ④ 整体折叠：步骤数 > 2 时顶部出现「展开其余 N 步 / 收起步骤」，
+//      折叠态只显示最后 2 步
+//   ⑤ 弹性动画：AnimatedSize + easeOutBack 让展开/收起有回弹感
+//   ⑥ 内容缩进：start 32dp / top 4 / bottom 8，与 label 文字对齐
 import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
 
-/// 一个思考 / 工具步骤。
+/// 一个步骤的声明式描述。
 class CotStep {
   const CotStep({
-    required this.title,
-    this.subtitle,
-    this.content,
+    required this.label,
     this.icon,
-    this.running = false,
+    this.extra,
+    this.content,
+    this.initiallyExpanded = false,
+    this.onTap,
+    this.tintCardColor,
   });
 
-  final String title;
-  final String? subtitle;
+  /// 标题行（通常是一个 Text）。
+  final Widget label;
 
-  /// 步骤展开后的详细内容（工具输出、推理正文等）。
+  /// 左侧图标；为 null 时画一个小圆点（一代同款）。
+  final Widget? icon;
+
+  /// 标题右侧的附加信息（如 +12 行数统计）。
+  final Widget? extra;
+
+  /// 展开后的内容；为 null 表示该步骤不可展开。
   final Widget? content;
-  final IconData? icon;
 
-  /// 运行中：左侧圆点换成呼吸动画。
-  final bool running;
+  /// 初始是否展开（思考步骤在流式时用 true 进「预览态」）。
+  final bool initiallyExpanded;
+
+  /// 自定义点击行为（设置后优先于展开/折叠）。
+  final VoidCallback? onTap;
+
+  /// 覆盖图标遮线的底色（默认用卡片底色）。
+  final Color? tintCardColor;
 }
 
+/// 时间线容器。
 class ChainOfThought extends StatefulWidget {
   const ChainOfThought({
     super.key,
@@ -42,16 +63,21 @@ class ChainOfThought extends StatefulWidget {
     this.collapsedVisibleCount = 2,
     this.collapsedAdaptiveWidth = false,
     this.onExpansionChanged,
-    this.titleText,
+    this.cardColor,
   });
 
   final List<CotStep> steps;
+
+  /// 折叠时保留可见的尾部步骤数（一代默认 2）。
   final int collapsedVisibleCount;
+
+  /// 折叠态是否用内容自适应宽度（气泡小胶囊用 true）。
   final bool collapsedAdaptiveWidth;
+
   final ValueChanged<bool>? onExpansionChanged;
 
-  /// 控制条左侧文字，默认「思考过程」。
-  final String? titleText;
+  /// 容器底色（默认 AColors.surfaceAlt）。
+  final Color? cardColor;
 
   @override
   State<ChainOfThought> createState() => _ChainOfThoughtState();
@@ -62,13 +88,6 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
 
   bool get _canCollapse => widget.steps.length > widget.collapsedVisibleCount;
 
-  /// 折叠态下实际渲染的步骤：只保留末尾 N 个。
-  List<CotStep> get _visible {
-    if (_expanded || !_canCollapse) return widget.steps;
-    final start = widget.steps.length - widget.collapsedVisibleCount;
-    return widget.steps.sublist(start);
-  }
-
   void _toggle() {
     setState(() => _expanded = !_expanded);
     widget.onExpansionChanged?.call(_expanded);
@@ -76,83 +95,89 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
 
   @override
   Widget build(BuildContext context) {
-    final adaptive = _expanded || !widget.collapsedAdaptiveWidth;
+    final cardColor = widget.cardColor ?? AColors.surfaceAlt;
+    final lineColor = AColors.line;
+
+    final visible = (_expanded || !_canCollapse)
+        ? widget.steps
+        : widget.steps
+            .sublist(widget.steps.length - widget.collapsedVisibleCount);
+
     return Container(
+      width: double.infinity,
       decoration: BoxDecoration(
-        color: AColors.surfaceAlt,
+        color: cardColor,
         borderRadius: BorderRadius.circular(16),
       ),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-      child: Column(
-        crossAxisAlignment:
-            adaptive ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _controlBar(),
-          // 折叠时上方补一行「之前还有 N 步」的省略提示
-          if (_canCollapse && !_expanded)
-            Padding(
-              padding: const EdgeInsets.only(left: 22, top: 2, bottom: 4),
-              child: Text(
-                '前面还有 ${widget.steps.length - widget.collapsedVisibleCount} 个步骤',
-                style: TextStyle(fontSize: 11, color: AColors.faint),
-              ),
-            ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < _visible.length; i++)
-                  _StepRow(
-                    step: _visible[i],
-                    isLast: i == _visible.length - 1,
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _controlBar() {
-    return InkWell(
-      onTap: _canCollapse ? _toggle : null,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: AnimatedSize(
+        // ⑤ 弹性动画：一代用 spring(stiffness = 400)，这里用 easeOutBack 近似
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutBack,
+        alignment: Alignment.topCenter,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.lightbulb_outline,
-              size: 14,
-              color: AColors.muted,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              widget.titleText ?? '思考过程',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: AColors.muted,
-              ),
-            ),
-            if (_canCollapse) ...[
-              const Spacer(),
-              AnimatedRotation(
-                turns: _expanded ? 0.5 : 0,
-                duration: const Duration(milliseconds: 200),
-                child: Icon(
-                  Icons.expand_more,
-                  size: 16,
-                  color: AColors.muted,
+            // ④ 顶部统一折叠条
+            if (_canCollapse)
+              InkWell(
+                onTap: _toggle,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        child: Center(
+                          child: Icon(
+                            _expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 16,
+                            color: AColors.accent,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _expanded
+                            ? '收起步骤'
+                            : '展开其余 ${widget.steps.length - widget.collapsedVisibleCount} 步',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: AColors.accent,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ],
+
+            // ② 竖线时间线
+            Stack(
+              children: [
+                Positioned(
+                  left: 11.5, // 12dp 中心，线宽 1
+                  top: 18,
+                  bottom: 18,
+                  child: Container(width: 1, color: lineColor),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final s in visible)
+                      _StepTile(
+                        key: ValueKey(s),
+                        step: s,
+                        cardColor: s.tintCardColor ?? cardColor,
+                        adaptiveWidth: widget.collapsedAdaptiveWidth,
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -160,143 +185,122 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
   }
 }
 
-/// 单个步骤：左侧圆点 + 竖线，右侧标题 / 副标题 / 内容。
-class _StepRow extends StatelessWidget {
-  const _StepRow({required this.step, required this.isLast});
+/// 单个步骤（对应一代 ChainOfThoughtStepContent）。
+class _StepTile extends StatefulWidget {
+  const _StepTile({
+    super.key,
+    required this.step,
+    required this.cardColor,
+    required this.adaptiveWidth,
+  });
 
   final CotStep step;
-  final bool isLast;
+  final Color cardColor;
+  final bool adaptiveWidth;
+
+  @override
+  State<_StepTile> createState() => _StepTileState();
+}
+
+class _StepTileState extends State<_StepTile> {
+  late bool _open = widget.step.initiallyExpanded;
+  bool _userTouched = false;
+
+  bool get _hasContent => widget.step.content != null;
+
+  @override
+  void didUpdateWidget(covariant _StepTile old) {
+    super.didUpdateWidget(old);
+    if (!_userTouched &&
+        widget.step.initiallyExpanded != old.step.initiallyExpanded) {
+      _open = widget.step.initiallyExpanded;
+    }
+  }
+
+  void _toggle() {
+    _userTouched = true;
+    setState(() => _open = !_open);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 左侧时间线列：圆点 + 竖线
-          SizedBox(
-            width: 22,
-            child: Column(
+    final fillMax = !widget.adaptiveWidth || _open;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // ---------- Label 行 ----------
+        InkWell(
+          onTap: widget.step.onTap ?? (_hasContent ? _toggle : null),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              mainAxisSize: fillMax ? MainAxisSize.max : MainAxisSize.min,
               children: [
-                const SizedBox(height: 4),
-                _dot(),
-                if (!isLast)
-                  Expanded(
+                // ③ 图标遮线：24 宽居中 → 20dp 底色块盖住竖线 → 14dp 图标
+                SizedBox(
+                  width: 24,
+                  child: Center(
                     child: Container(
-                      width: 1.5,
-                      margin: const EdgeInsets.symmetric(vertical: 2),
-                      color: AColors.line,
+                      width: 20,
+                      height: 20,
+                      color: widget.cardColor, // ← 关键：遮住背后的竖线
+                      alignment: Alignment.center,
+                      child: SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: widget.step.icon ??
+                            Center(
+                              child: Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: AColors.muted,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                      ),
                     ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+
+                // Label
+                if (fillMax)
+                  Expanded(child: widget.step.label)
+                else
+                  Flexible(fit: FlexFit.loose, child: widget.step.label),
+
+                // Extra
+                if (widget.step.extra != null) ...[
+                  const SizedBox(width: 6),
+                  widget.step.extra!,
+                ],
+
+                // 指示器
+                if (widget.step.onTap != null)
+                  Icon(Icons.chevron_right, size: 16, color: AColors.faint)
+                else if (_hasContent)
+                  Icon(
+                    _open ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
+                    color: AColors.faint,
                   ),
               ],
             ),
           ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      if (step.icon != null) ...[
-                        Icon(step.icon, size: 12, color: AColors.inkSoft),
-                        const SizedBox(width: 4),
-                      ],
-                      Flexible(
-                        child: Text(
-                          step.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: AColors.ink,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (step.subtitle != null && step.subtitle!.trim().isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        step.subtitle!,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: AColors.muted),
-                      ),
-                    ),
-                  if (step.content != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: step.content!,
-                    ),
-                ],
-              ),
-            ),
+        ),
+
+        // ---------- 展开内容（⑥ 缩进对齐 label）----------
+        if (_open && _hasContent)
+          Padding(
+            padding: const EdgeInsets.only(left: 32, top: 4, bottom: 8),
+            child: widget.step.content,
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dot() {
-    if (step.running) {
-      // 注意：不能写 const BreathingDot(color: ChatAccent)，
-      // ChatAccent 是运行时 getter（随主题变化），const 构造只吃编译期常量。
-      return BreathingDot(size: 8, color: ChatAccent);
-    }
-    return Container(
-      width: 8,
-      height: 8,
-      decoration: BoxDecoration(
-        color: AColors.accent,
-        shape: BoxShape.circle,
-      ),
-    );
-  }
-}
-
-/// 单个呼吸点（时间线圆点用 8dp）。
-class BreathingDot extends StatefulWidget {
-  const BreathingDot({super.key, this.size = 8, this.color = const Color(0xFF5267E8)});
-
-  final double size;
-  final Color color;
-
-  @override
-  State<BreathingDot> createState() => _BreathingDotState();
-}
-
-class _BreathingDotState extends State<BreathingDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, __) {
-        return Container(
-          width: widget.size,
-          height: widget.size,
-          decoration: BoxDecoration(
-            color: widget.color.withValues(alpha: 0.45 + _c.value * 0.55),
-            shape: BoxShape.circle,
-          ),
-        );
-      },
+      ],
     );
   }
 }
