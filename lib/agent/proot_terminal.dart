@@ -60,13 +60,68 @@ class ProotTerminal implements TerminalExecutor {
   final String prootPath;
   final String rootfsPath;
 
+  /// 【已安装判定：兼容旧路径】
+  ///   2026-12-04 主人装了环境但工具列表没有 terminal、
+  ///   终端页还说「需要环境」。真因：
+  ///   本轮把 rootfs 从 <workspace>/rootfs 改成全局 <support>/rootfs，
+  ///   但用户上一版 APK 已经装在旧路径了 → 新路径不存在 → isAvailable=false
+  ///   → ToolRegistry 不注册 terminal/terminal_screen（条件是 isAvailable）。
+  ///
+  ///   现在两个路径都认：
+  ///     · 新：<support>/rootfs            （本轮起的正确位置）
+  ///     · 旧：<任何 workspace>/rootfs      （老版本装过的，仍然可用）
+  ///   只要有一个存在且真有 shell，就算可用 —— 不让用户重下 225MB。
+  List<String> get _candidates {
+    final out = <String>[rootfsPath];
+    // 旧路径：rootfsPath 的兄弟目录里找 */rootfs
+    try {
+      final parent = File(rootfsPath).parent;
+      if (parent.existsSync()) {
+        for (final e in parent.listSync()) {
+          if (e is Directory) {
+            final legacy = '${e.path}/rootfs';
+            if (legacy != rootfsPath &&
+                Directory(legacy).existsSync() &&
+                !out.contains(legacy)) {
+              out.add(legacy);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// 实际生效的 rootfs（优先 rootfsPath，其次旧路径）。
+  String get resolvedRootfs {
+    for (final p in _candidates) {
+      if (_looksLikeRootfs(p)) return p;
+    }
+    return rootfsPath;
+  }
+
+  /// rootfs 是否有真 shell（不只看目录存在，避免装了半截也当可用）。
+  bool _looksLikeRootfs(String dir) {
+    try {
+      if (!Directory(dir).existsSync()) return false;
+      final sh = File('$dir/bin/sh');
+      final dash = File('$dir/usr/bin/dash');
+      final bash = File('$dir/usr/bin/bash');
+      return sh.existsSync() || dash.existsSync() || bash.existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// libshxpty.so 路径（保留引用：终端 UI 直接用 SharedTerminal）。
   final String? ptySoPath;
 
   SharedTerminal? _shared;
 
   /// rootfs 的父目录（= workspace）。/tmp /dev/shm 的替身放这里。
-  String get _base => File(rootfsPath).parent.path;
+  ///   必须用 resolvedRootfs：旧路径生效时，tmp/shm 也要落在旧目录旁边，
+  ///   否则 proot 起来后 /tmp 指向一个不存在的父目录。
+  String get _base => File(resolvedRootfs).parent.path;
 
   /// Android 没有 /tmp，用 App 私有目录顶替容器内的 /tmp。
   String get _tmpDir => '$_base/tmp';
@@ -85,8 +140,11 @@ class ProotTerminal implements TerminalExecutor {
   @override
   bool get isAvailable {
     try {
-      return File(prootPath).existsSync() &&
-          Directory(rootfsPath).existsSync();
+      // 【必须是 resolvedRootfs，不能只看 rootfsPath】
+      //   工具列表是否暴露 terminal / terminal_screen 完全取决这一句。
+      //   旧版 APK 装在 <workspace>/rootfs，新代码期望 <support>/rootfs，
+      //   只判 rootfsPath 会让「装了环境但没 terminal」（2026-12-04 实测）。
+      return File(prootPath).existsSync() && _looksLikeRootfs(resolvedRootfs);
     } catch (_) {
       return false;
     }
@@ -107,7 +165,7 @@ class ProotTerminal implements TerminalExecutor {
   ///   /etc/hostname → 同上
   List<String> prootArgs(String command) => [
         prootPath,
-        '-r', rootfsPath, // ← 不用 -R，见文件头说明
+        '-r', resolvedRootfs, // ← 不用 -R，见文件头说明；用 resolved 兼容旧路径
         '-0',
         '-w', '/root',
 

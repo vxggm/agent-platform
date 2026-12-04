@@ -776,8 +776,28 @@ class ChatController extends ChangeNotifier {
             _notifyThrottled();
             _schedulePersist();
           case AgentDoneEvent(:final finalText):
-            if (finalText.trim().isNotEmpty) {
+            // 【绝不能把 finalText 整段 append】
+            //   2026-12-04 真机复现「AI 一句话说两遍」：
+            //     流式阶段 AgentChunkEvent 已经 acc.apply(chunk) 累加了全文，
+            //     placeholder.message = acc.snapshot() 里已是完整正文；
+            //     这里再 parts.add(TextPart(finalText)) → 同一段文字出现两次。
+            //   正确做法：只在「一个字都没流过」时兜底补上
+            //   （服务端只给整包、不给 chunk 的情形）。
+            final streamed = acc.snapshot();
+            final hasStreamedText =
+                streamed.parts.whereType<TextPart>().any((p) => p.text.trim().isNotEmpty);
+            if (!hasStreamedText && finalText.trim().isNotEmpty) {
               placeholder.message.parts.add(TextPart(finalText));
+            } else {
+              // 用累加器的结果覆盖（保留已有 ToolPart 顺序）
+              placeholder.message = UIMessage(
+                role: MessageRole.assistant,
+                parts: [
+                  ...placeholder.message.parts.whereType<ToolPart>(),
+                  ...streamed.parts.whereType<TextPart>(),
+                  ...streamed.parts.whereType<ReasoningPart>(),
+                ],
+              );
             }
             placeholder.streaming = false;
             if (_phase != ChatPhase.error) _phase = ChatPhase.idle;

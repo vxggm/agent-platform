@@ -88,7 +88,16 @@ class ToolRegistry {
       _specListFiles,
       _specPlan,
     ];
-    if (terminal?.isAvailable ?? false) {
+    // 【terminal 常驻注册（2026-12-04 主人定案）】
+    //   旧逻辑：terminal?.isAvailable == false 时**完全不注册** →
+    //   模型根本不知道自己有终端能力，用户问「你有几个工具」答不出 terminal，
+    //   而且它不会尝试「先装环境再执行」，只会绕路。
+    //   新逻辑：只要是原生平台（非 Web）就**始终注册** terminal /
+    //   terminal_screen；真执行时若环境缺失，工具返回一段明确的
+    //   「请先去下载环境」的提示 —— 模型能看到、能转告用户、也能
+    //   解释自己为什么现在跑不了命令。
+    //   Web 端仍不注册（主人铁律：Web 只做纯对话）。
+    if (!_isWebLike) {
       out.add(_specTerminal);
       out.add(_specTerminalScreen);
     }
@@ -145,11 +154,27 @@ class ToolRegistry {
           );
         case 'terminal':
           final t = terminal;
-          if (t == null || !t.isAvailable) {
+          // 【环境缺失给可执行指引，不再是干巴巴一层报错】
+          //   terminal 现在常驻注册（见 specs），所以必须能回答
+          //   「有这个能力但现在跑不了，该怎么办」。
+          //   模型会把这句转告用户 → 用户知道去点「下载环境」。
+          if (t == null) {
             return ToolResult(
               id: call.id,
               name: call.name,
-              content: '错误：当前平台没有可用终端（需要先安装 proot 环境）',
+              content: '错误：当前平台没有终端能力（Web 端不支持命令执行）。',
+            );
+          }
+          if (!t.isAvailable) {
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: '错误：终端环境尚未安装，命令无法执行。\n'
+                  '解决办法：请用户在 App 内打开「设置 → 下载环境」，'
+                  '点「下载并安装」把 Cocoon AI OS 装好（约 225 MB），'
+                  '装完再让我重试这条命令。\n'
+                  '（在此期间我仍可用 read_file / write_file / edit_file / '
+                  'list_files 读写工作区文件。）',
             );
           }
           final cmd = '${a['command'] ?? ''}';
@@ -165,11 +190,14 @@ class ToolRegistry {
           );
           return ToolResult(id: call.id, name: call.name, content: out);
         case 'terminal_screen':
-          // P2：接共享终端 so 的屏幕读取；现在如实告知不可用
+          // 常驻注册后必须回答「有这能力但暂时不可用」。
           return ToolResult(
             id: call.id,
             name: call.name,
-            content: '错误：terminal_screen 尚未接入（P2 共享终端 so 落地后可用）',
+            content: terminal?.isAvailable ?? false
+                ? '错误：terminal_screen 尚未接入（P2 共享终端 so 落地后可用）'
+                : '错误：终端环境尚未安装，无法读取终端输出。\n'
+                    '请用户先在「设置 → 下载环境」安装 Cocoon AI OS 后再试。',
           );
         case 'install_apk':
           if (!_isAndroid) {
