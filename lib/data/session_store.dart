@@ -1,30 +1,81 @@
-// 会话与消息的本地持久化。
+// 会话与消息的本地持久化 —— **格式完全对齐一代 ChatStore**。
 //
-// 【为什么必须做这件事】
-//   主人反馈「你甚至对话数据都无法持久化」—— 这是硬伤：
-//   当前 ChatController 的 _messages 是个内存 List，进程一退就
-//   全没了，杀后台再回来对话就空。任何聊天 App 都不能这样。
+// ════════════════════════════════════════════════════════════════
+// 【2026-12-04 重写：为什么必须换格式】
+// ════════════════════════════════════════════════════════════════
+//   主人指出：「UI 能渲染成那样子」+「数据库要和一代完全一样，
+//   后面一代数据导出要能导入到二代」。
 //
-// 【存哪 / 什么格式】
-//   path_provider 拿应用私有目录（Android 是 /data/data/<pkg>/files，
-//   iOS 是 NSDocumentDirectory，桌面是 XDG 数据目录，Web 走 IndexedDB
-//   的 shim），在其下建 sessions/：
-//       sessions/index.json        会话索引（列表页/侧栏直接读它）
-//       sessions/<id>.json         单个会话的全部消息
+//   旧的短键格式（{'t':...} / {'r':...} / {'k':...}）有三个硬伤：
 //
-//   为什么拆成「索引 + 每会话一文件」：
-//   · 索引只存 id/标题/时间/条数，几十字节，列表页冷启动只读它 —— 快
-//   · 消息体单独文件，某个会话很长（几万字）也不会拖慢列表
-//   · 删会话 = 删一个文件，不用重写整份数据库
-//   · 原生 Kotlin 侧 SessionPersistence 也是这个思路（分片 + 单写线程）
+//   ① **靠「哪个键存在」判别类型，没有 type 字段**
+//        if (m.containsKey('t')) return TextPart(...);
+//      {'t': ''} 也会命中 → 空文本与未知类型不可区分，
+//      脏数据静默变成空 TextPart，UI 就渲染出空白块。
 //
-// 【原子写】
-//   先写 xxx.json.tmp 再 rename。rename 在同一文件系统内是原子的，
-//   这样进程在写一半被杀也不会留下半个 JSON 把下次启动搞崩。
+//   ② **工具输出嵌套 parts，却没有层级标记**
+//        'out': p.output.map(_partToJson).toList()
+//      嵌套层与顶层共用同一套判别规则，一旦写坏就再也恢复不了。
+//      一代是 toolResult **字符串**，根本不嵌套。
 //
-// 【写入节流】
-//   流式时每 16ms 就会有一条消息变化，不能每次都落盘。
-//   ChatController 侧用 500ms 防抖 + 结束时立即 flush（见 persist）。
+//   ③ **正文/思考没有独立字段**
+//      一代 Message 有 content（正文）和 thinking（思考）两个顶层字段，
+//      是「消息级」的语义。二代全塞进 parts，渲染时要重新扫描拼装，
+//      顺序一乱就全乱 —— 这正是「工具全堆上面、思考全挤下面」的根源。
+//
+// ════════════════════════════════════════════════════════════════
+// 【一代真源】app/src/main/java/com/agentpad/workspace/data/ChatStore.kt
+// ════════════════════════════════════════════════════════════════
+//   data class Part(
+//       val type: String,              // "text" | "reasoning" | "tool"
+//       val text: String = "",
+//       val toolCallId: String = "",
+//       val toolName: String = "",
+//       val toolArguments: String = "",
+//       val toolResult: String = "",   // ← 字符串，不嵌套
+//       val addedLines: Int = 0,
+//       val removedLines: Int = 0,
+//       val running: Boolean = false
+//   )
+//
+//   data class Message(
+//       val role: String,              // "user" | "assistant" | "tool"
+//       val content: String,           // ← 正文单独存
+//       val kind: String = "text",     // text|tool|toolintent|toolgroup|assistant|snapshot
+//       val toolName: String = "",
+//       val toolArguments: String = "",
+//       val toolResult: String = "",
+//       val stats: String = "",
+//       val thinking: String = "",     // ← 思考单独存
+//       val parts: List<Part> = emptyList(),
+//       val id: String = UUID.randomUUID().toString(),
+//       val alternatives: List<Message> = emptyList(),
+//       val selectIndex: Int = 0
+//   )
+//
+//   data class Session(id, title, messages, mode)
+//
+//   prefs["session_<id>"] = {"id","title","mode","messages":[...]}
+//
+// ════════════════════════════════════════════════════════════════
+// 【与一代的唯一差别：存储介质】
+// ════════════════════════════════════════════════════════════════
+//   一代：SharedPreferences 存整段 JSON
+//         → 长会话每次保存都要序列化整个会话，容易 OOM
+//         （一代自己的注释就写了：52 行「整段 JSON 序列化 + SharedPreferences
+//           写入」，以及 Room 桥接层是为了修 OOM 才加的）
+//
+//   二代：JSON 分片文件（index.json + <id>.json + <id>.branches.json）
+//         → 列表页只读索引；单会话独立文件；原子写防损坏
+//
+//   **字段名与结构逐项对齐一代**，所以「一代导出 → 二代导入」只需要
+//   搬介质（把 prefs 里的 JSON 写成文件），不需要转字段。
+//
+// 【原子写】先写 .json.tmp 再 rename。同文件系统内 rename 是原子的，
+//   进程写一半被杀也不会留半个 JSON 把下次启动搞崩。
+//
+// 【写入节流】流式时每 16ms 一条变化，ChatController 侧 500ms 防抖，
+//   结束立即 flush（见 chat_controller.dart 的 _schedulePersist/flush）。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -85,37 +136,209 @@ class SessionMeta {
 }
 
 /// 一条被持久化的消息（不依赖 ui 层的 ChatMessage，避免 data → ui 反向依赖）。
+///
+/// 【字段与一代 ChatStore.Message 逐个对应】
+///   id / role / content / kind / toolName / toolArguments / toolResult
+///   stats / thinking / parts / alternatives / selectIndex
+///
+/// 【二代额外字段（一代没有，但丢了会掉信息）】
+///   errorText    流失败时的错误文案（一代存别处）
+///   createdAt    消息创建时刻（渲染时间轴、消息排序要用）
+///   model        生成这条消息的模型名（底栏显示）
+///   这三个写成可选字段，一代 JSON 里没有时取默认值，不影响导入。
 class StoredMessage {
   const StoredMessage({
     required this.id,
     required this.message,
     this.errorText,
+    this.kind,
+    this.selectIndex = 0,
+    this.alternatives = const [],
+    this.stats = '',
   });
 
   final String id;
   final UIMessage message;
   final String? errorText;
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'role': message.role.value,
-        'errorText': errorText,
-        'createdAt': message.createdAt?.toIso8601String(),
-        'model': message.model,
-        'parts': message.parts.map(_partToJson).toList(),
-      };
+  /// 一代的 kind：text | tool | toolintent | toolgroup | assistant | snapshot
+  /// null = 从 message.parts 推断（新建消息时不必显式传）。
+  final String? kind;
+
+  /// 分支：当前选中在「alternatives + 本体」合并视图中的下标。
+  final int selectIndex;
+
+  /// 历史分支快照（一代语义：本体是当前显示，其余在这）。
+  final List<StoredMessage> alternatives;
+
+  /// 一代的 stats 字段（token 用量等展示字符串）。
+  final String stats;
+
+  /// 一代的 kind 推导：没显式给时按 parts 内容判断。
+  String get resolvedKind {
+    if (kind != null && kind!.isNotEmpty) return kind!;
+    final parts = message.parts;
+    if (parts.any((p) => p is ToolPart)) return 'assistant';
+    return 'text';
+  }
+
+  /// 一代的 content 字段：所有 TextPart 拼起来。
+  String get content => message.parts
+      .whereType<TextPart>()
+      .map((p) => p.text)
+      .join();
+
+  /// 一代的 thinking 字段：所有 ReasoningPart 拼起来。
+  String get thinking => message.parts
+      .whereType<ReasoningPart>()
+      .map((p) => p.reasoning)
+      .join();
+
+  // ============================================================
+  // 序列化 —— 严格照一代 ChatStore.messageToJson
+  // ============================================================
+
+  Map<String, dynamic> toJson() {
+    final msg = <String, dynamic>{
+      'id': id,
+      'role': message.role.value,
+      // 一代一定有 content 字段（哪怕是空串）
+      'content': content,
+    };
+
+    // kind（一代：text 是默认值时不写，省体积）
+    final k = resolvedKind;
+    if (k != 'text') msg['kind'] = k;
+
+    // 一代表层的工具字段（kind == "tool" 时才写）
+    if (k == 'tool') {
+      // 【不能用 firstOrNull】那是 package:collection 的扩展，
+      //   本项目没引入该依赖。手写等价循环。
+      ToolPart? tp;
+      for (final p in message.parts) {
+        if (p is ToolPart) {
+          tp = p;
+          break;
+        }
+      }
+      if (tp != null) {
+        msg['toolName'] = tp.toolName;
+        msg['toolArguments'] = tp.input;
+        msg['toolResult'] = _toolOutputText(tp);
+      }
+    }
+
+    // stats / thinking（一代：非空才写）
+    if (stats.isNotEmpty) msg['stats'] = stats;
+    final think = thinking;
+    if (think.isNotEmpty) msg['thinking'] = think;
+
+    // parts（一代：非空才写）
+    if (message.parts.isNotEmpty) {
+      msg['parts'] = message.parts.map(_partToJson).toList();
+    }
+
+    // 分支（一代：只有本体带，分支内部不递归）
+    if (alternatives.isNotEmpty) {
+      msg['alternatives'] =
+          alternatives.map((a) => a.toJsonInternal()).toList();
+      msg['selectIndex'] = selectIndex;
+    }
+
+    // ---- 二代扩展字段（一代没有，可选）----
+    if (errorText != null) msg['errorText'] = errorText;
+    if (message.createdAt != null) {
+      msg['createdAt'] = message.createdAt!.toIso8601String();
+    }
+    if (message.model != null && message.model!.isNotEmpty) {
+      msg['model'] = message.model;
+    }
+    return msg;
+  }
+
+  /// 分支内部序列化：不带 alternatives（一代 includeAlternatives=false）。
+  Map<String, dynamic> toJsonInternal() {
+    final msg = <String, dynamic>{
+      'id': id,
+      'role': message.role.value,
+      'content': content,
+    };
+    final k = resolvedKind;
+    if (k != 'text') msg['kind'] = k;
+    if (stats.isNotEmpty) msg['stats'] = stats;
+    final think = thinking;
+    if (think.isNotEmpty) msg['thinking'] = think;
+    if (message.parts.isNotEmpty) {
+      msg['parts'] = message.parts.map(_partToJson).toList();
+    }
+    if (errorText != null) msg['errorText'] = errorText;
+    if (message.createdAt != null) {
+      msg['createdAt'] = message.createdAt!.toIso8601String();
+    }
+    if (message.model != null && message.model!.isNotEmpty) {
+      msg['model'] = message.model;
+    }
+    return msg;
+  }
+
+  // ============================================================
+  // 反序列化 —— 同时兼容一代格式与旧版二代短键格式
+  // ============================================================
 
   static StoredMessage fromJson(Map<String, dynamic> m) {
+    // ---- 分支 ----
+    final alts = <StoredMessage>[];
+    final rawAlts = m['alternatives'];
+    if (rawAlts is List) {
+      for (final e in rawAlts) {
+        if (e is Map) {
+          alts.add(fromJson(Map<String, dynamic>.from(e)));
+        }
+      }
+    }
+
+    // ---- parts ----
     final parts = <UIMessagePart>[];
-    final raw = m['parts'];
-    if (raw is List) {
-      for (final e in raw) {
+    final rawParts = m['parts'];
+    if (rawParts is List) {
+      for (final e in rawParts) {
         if (e is Map) {
           final p = _partFromJson(Map<String, dynamic>.from(e));
           if (p != null) parts.add(p);
         }
       }
     }
+
+    // ---- 【兼容旧版短键格式】----
+    //   旧格式没有 'parts' 之外的统一结构，但有 content/thinking 顶层字段
+    //   也兼容：如果 parts 为空但 content 非空，补一个 TextPart。
+    //   这样从旧版本升上来的会话不会变成空白。
+    if (parts.isEmpty) {
+      final c = (m['content'] as String?) ?? '';
+      final t = (m['thinking'] as String?) ?? '';
+      if (t.isNotEmpty) parts.add(ReasoningPart(t));
+      if (c.isNotEmpty) parts.add(TextPart(c));
+    }
+
+    // ---- 【兼容旧版 kind=="tool" 的独立消息】----
+    //   一代有个历史形态：kind=="tool" 的消息单独成条（role=="tool"），
+    //   带 toolName / toolArguments / toolResult 三个顶层字段。
+    //   这种消息没有 parts。转成 ToolPart 才能被 AgentLoop 正确回放。
+    if (parts.isEmpty) {
+      final k = (m['kind'] as String?) ?? '';
+      if (k == 'tool' && ((m['toolName'] as String?) ?? '').isNotEmpty) {
+        parts.add(ToolPart(
+          toolCallId: (m['toolCallId'] as String?) ?? id,
+          toolName: (m['toolName'] as String?) ?? '',
+          input: (m['toolArguments'] as String?) ?? '',
+          output: [
+            if (((m['toolResult'] as String?) ?? '').isNotEmpty)
+              TextPart((m['toolResult'] as String?) ?? ''),
+          ],
+        ));
+      }
+    }
+
     return StoredMessage(
       id: (m['id'] as String?) ?? '',
       message: UIMessage(
@@ -125,79 +348,177 @@ class StoredMessage {
         createdAt: DateTime.tryParse((m['createdAt'] as String?) ?? ''),
       ),
       errorText: m['errorText'] as String?,
+      kind: m['kind'] as String?,
+      selectIndex: m['selectIndex'] is int ? m['selectIndex'] as int : 0,
+      alternatives: alts,
+      stats: (m['stats'] as String?) ?? '',
     );
   }
 
-  // ---------- 部件序列化 ----------
-  //  用短键（t/r/k/i/d）省体积：一条长对话里部件数量很多。
+  // ---------- 部件序列化（严格照一代 Part）----------
+  //
+  // 【与旧版的关键差别】
+  //   旧版：{'t': ...} / {'r': ...} / {'k': ...} 靠键判别类型
+  //   新版：{'type': 'text'|'reasoning'|'tool'|'image'|'document', 'text': ...}
+  //   显式 type 字段，永远不会判错。
 
   static Map<String, dynamic> _partToJson(UIMessagePart p) {
-    if (p is TextPart) return {'t': p.text};
+    if (p is TextPart) {
+      return {'type': 'text', 'text': p.text};
+    }
     if (p is ReasoningPart) {
       return {
-        'r': p.reasoning,
-        'rt': p.reasoningType,
-        if (p.createdAt != null) 'ca': p.createdAt!.toIso8601String(),
-        if (p.finishedAt != null) 'fa': p.finishedAt!.toIso8601String(),
+        'type': 'reasoning',
+        'text': p.reasoning,
+        // 二代扩展：时间戳（一代靠 stepKey 计时，这里存真实时间更准）
+        if (p.createdAt != null) 'createdAt': p.createdAt!.toIso8601String(),
+        if (p.finishedAt != null) 'finishedAt': p.finishedAt!.toIso8601String(),
+        if (p.reasoningType != 'reasoning_text') 'reasoningType': p.reasoningType,
       };
-    }
-    if (p is ImagePart) return {'i': p.url};
-    if (p is DocumentPart) {
-      return {'d': p.url, 'n': p.fileName, 'm': p.mime};
     }
     if (p is ToolPart) {
+      // 【关键】一代的 toolResult 是**字符串**，不嵌套 parts。
+      //   二代 ToolPart.output 是 List<UIMessagePart>，这里展平成文本。
+      //   这样存出来的 JSON 与一代逐字段一致，导入时零转换。
       return {
-        'k': p.toolName,
-        'cid': p.toolCallId,
-        'in': p.input,
-        'ap': p.approvalState.value,
-        'out': p.output.map(_partToJson).toList(),
+        'type': 'tool',
+        'toolCallId': p.toolCallId,
+        'toolName': p.toolName,
+        'toolArguments': p.input,
+        'toolResult': _toolOutputText(p),
+        // 一代的计数字段
+        'addedLines': 0,
+        'removedLines': 0,
+        if (p.approvalState != ToolApprovalState.auto) 'running': false,
+        // 二代扩展：审批状态 + 时间
+        if (p.approvalState != ToolApprovalState.auto)
+          'approvalState': p.approvalState.value,
+        if (p.startedAt != null) 'startedAt': p.startedAt!.toIso8601String(),
+        if (p.finishedAt != null) 'finishedAt': p.finishedAt!.toIso8601String(),
       };
     }
-    return {'t': ''};
+    if (p is ImagePart) {
+      // 一代没有图片 part，但二代有。用独立 type 避免与 text 冲突。
+      return {'type': 'image', 'text': p.url};
+    }
+    if (p is DocumentPart) {
+      return {
+        'type': 'document',
+        'text': p.url,
+        'fileName': p.fileName,
+        'mime': p.mime,
+      };
+    }
+    // 未知类型：给一个明确的 type，不要伪装成空文本
+    return {'type': 'unknown'};
   }
 
   static UIMessagePart? _partFromJson(Map<String, dynamic> m) {
-    if (m.containsKey('t')) return TextPart((m['t'] as String?) ?? '');
-    if (m.containsKey('r')) {
-      return ReasoningPart(
-        (m['r'] as String?) ?? '',
-        reasoningType: (m['rt'] as String?) ?? 'reasoning_text',
-        createdAt: DateTime.tryParse((m['ca'] as String?) ?? ''),
-        finishedAt: DateTime.tryParse((m['fa'] as String?) ?? ''),
-      );
-    }
-    if (m.containsKey('i')) return ImagePart((m['i'] as String?) ?? '');
-    if (m.containsKey('d')) {
-      return DocumentPart(
-        url: (m['d'] as String?) ?? '',
-        fileName: (m['n'] as String?) ?? '',
-        mime: (m['m'] as String?) ?? 'text/*',
-      );
-    }
-    if (m.containsKey('k')) {
-      final outs = <UIMessagePart>[];
-      final raw = m['out'];
-      if (raw is List) {
-        for (final e in raw) {
-          if (e is Map) {
-            final p = _partFromJson(Map<String, dynamic>.from(e));
-            if (p != null) outs.add(p);
+    // 【兼容旧版短键】旧数据没有 'type'，只有 t/r/k/i/d
+    final type = (m['type'] as String?) ??
+        (m.containsKey('t')
+            ? 'text'
+            : m.containsKey('r')
+                ? 'reasoning'
+                : m.containsKey('k')
+                    ? 'tool'
+                    : m.containsKey('i')
+                        ? 'image'
+                        : m.containsKey('d')
+                            ? 'document'
+                            : '');
+
+    switch (type) {
+      case 'text':
+        final t = (m['text'] as String?) ?? (m['t'] as String?) ?? '';
+        return TextPart(t);
+
+      case 'reasoning':
+        final t = (m['text'] as String?) ?? (m['r'] as String?) ?? '';
+        return ReasoningPart(
+          t,
+          reasoningType:
+              (m['reasoningType'] as String?) ?? (m['rt'] as String?) ?? 'reasoning_text',
+          createdAt: DateTime.tryParse(
+              (m['createdAt'] as String?) ?? (m['ca'] as String?) ?? ''),
+          finishedAt: DateTime.tryParse(
+              (m['finishedAt'] as String?) ?? (m['fa'] as String?) ?? ''),
+        );
+
+      case 'tool':
+        // 【关键】一代的 toolResult 是字符串 → 转成 output: [TextPart]
+        final result = (m['toolResult'] as String?) ?? '';
+        // 兼容旧版：out 是数组
+        final oldOut = m['out'];
+        final outs = <UIMessagePart>[];
+        if (oldOut is List) {
+          for (final e in oldOut) {
+            if (e is Map) {
+              final p = _partFromJson(Map<String, dynamic>.from(e));
+              if (p != null) outs.add(p);
+            }
           }
+        } else if (result.isNotEmpty) {
+          outs.add(TextPart(result));
         }
-      }
-      return ToolPart(
-        toolCallId: (m['cid'] as String?) ?? '',
-        toolName: (m['k'] as String?) ?? '',
-        input: (m['in'] as String?) ?? '',
-        output: outs,
-        approvalState: ToolApprovalState.values.firstWhere(
-          (s) => s.value == (m['ap'] as String?),
-          orElse: () => ToolApprovalState.auto,
-        ),
-      );
+        // 【审批状态】先取新字段，没有再取旧字段。
+        //   ⚠ 不能写成 `a ?? b == c` —— Dart 里 == 优先级高于 ??，
+        //   那样会算成 `a ?? (b == c)`，类型直接报错。
+        final apValue =
+            (m['approvalState'] as String?) ?? (m['ap'] as String?);
+        return ToolPart(
+          toolCallId: (m['toolCallId'] as String?) ??
+              (m['cid'] as String?) ??
+              '',
+          toolName: (m['toolName'] as String?) ?? (m['k'] as String?) ?? '',
+          input: (m['toolArguments'] as String?) ?? (m['in'] as String?) ?? '',
+          output: outs,
+          approvalState: ToolApprovalState.values.firstWhere(
+            (s) => s.value == apValue,
+            orElse: () => ToolApprovalState.auto,
+          ),
+          startedAt: DateTime.tryParse((m['startedAt'] as String?) ?? ''),
+          finishedAt: DateTime.tryParse((m['finishedAt'] as String?) ?? ''),
+        );
+
+      case 'image':
+        return ImagePart((m['text'] as String?) ?? (m['i'] as String?) ?? '');
+
+      case 'document':
+        return DocumentPart(
+          url: (m['text'] as String?) ?? (m['d'] as String?) ?? '',
+          fileName: (m['fileName'] as String?) ?? (m['n'] as String?) ?? '',
+          mime: (m['mime'] as String?) ?? (m['m'] as String?) ?? 'text/*',
+        );
+
+      case 'unknown':
+      default:
+        // 未知类型：丢弃而不是伪装成空文本（旧版的坑）
+        return null;
     }
-    return null;
+  }
+
+  /// 把 ToolPart.output 展平成一代的 toolResult 字符串。
+  ///
+  /// 【为什么展平而不是保留结构】
+  ///   一代格式里 toolResult 就是 String。保持字段一致才能「导入零转换」。
+  ///   二代的 ToolPart.output 现在只会是 [TextPart]（工具返回的都是文本），
+  ///   所以展平成文本不丢信息。
+  static String _toolOutputText(ToolPart p) {
+    final buf = StringBuffer();
+    for (final o in p.output) {
+      if (o is TextPart) {
+        if (buf.isNotEmpty) buf.write('\n');
+        buf.write(o.text);
+      } else if (o is ImagePart) {
+        if (buf.isNotEmpty) buf.write('\n');
+        buf.write('[image] ${o.url}');
+      } else if (o is DocumentPart) {
+        if (buf.isNotEmpty) buf.write('\n');
+        buf.write('[file] ${o.fileName} ${o.url}');
+      }
+    }
+    return buf.toString();
   }
 }
 
@@ -263,13 +584,7 @@ class SessionStore {
     );
   }
 
-  /// 插入或更新一条索引条目。
   /// 只改会话标题（侧栏重命名）。
-  ///
-  /// 【为什么不直接用 upsertMeta】
-  ///   upsertMeta 要求传完整 SessionMeta（含 messageCount/preview/updatedAt），
-  ///   调用方未必拿得到全部字段，传错会把统计和预览覆盖成空。
-  ///   这里读现有 meta，只替换 title 再写回。
   static Future<void> renameSession(String id, String title) async {
     final all = await list();
     final i = all.indexWhere((m) => m.id == id);
@@ -330,32 +645,57 @@ class SessionStore {
     }
   }
 
+  /// 保存会话消息。
+  ///
+  /// 【会话文件格式（照一代，多了 savedAt 便于排障）】
+  ///   {
+  ///     "id": "...",
+  ///     "title": "...",        ← 一代有，这里也写（导入导出要用）
+  ///     "mode": "chat",        ← 一代有
+  ///     "savedAt": "...",      ← 二代扩展
+  ///     "messages": [...]
+  ///   }
   static Future<void> saveMessages(
     String id,
-    List<StoredMessage> messages,
-  ) async {
+    List<StoredMessage> messages, {
+    String? title,
+    String mode = 'chat',
+  }) async {
     final f = await _sessionFile(id);
     await _atomicWrite(
       f,
       jsonEncode({
         'id': id,
+        // 一代一定有 title 字段；这里从索引里补
+        'title': title ?? (await _titleOf(id)),
+        if (mode != 'chat') 'mode': mode,
         'savedAt': DateTime.now().toIso8601String(),
         'messages': messages.map((m) => m.toJson()).toList(),
       }),
     );
   }
 
-  // ---------------- 消息分支（v2，持久化） ----------------
+  /// 从索引读标题（saveMessages 需要写进会话文件）。
+  static Future<String> _titleOf(String id) async {
+    final all = await list();
+    for (final m in all) {
+      if (m.id == id) return m.title;
+    }
+    return '';
+  }
+
+  // ---------------- 消息分支 ----------------
   //
   // 【为什么单独一个文件而不是塞进会话文件】
   //   分支是「历史回复的备胎」，体量可能比主消息还大（每次重新生成
-  //   都会攒一条）。塞进 <id>.json 会让主文件越滚越大，列表/恢复
-  //   都要跟着吃体积。拆成 <id>.branches.json，主会话不受影响。
+  //   都会攒一条）。塞进 <id>.json 会让主文件越滚越大。
   //
-  // 【存什么】
-  //   branches:  用户消息 id → 该位置的历史回复版本列表
-  //   replyMap:  当前显示的回复 id → 用户消息 id（UI 查分支数的映射）
-  //   active:    用户消息 id → 当前显示在第几个分支（恢复后 UI 状态一致）
+  // 【与一代的关系】
+  //   一代把 alternatives 内嵌在 Message 里（见 StoredMessage.alternatives）。
+  //   二代的 StoredMessage 也支持内嵌（toJson 会写 alternatives 字段），
+  //   所以「一代格式导入」走的是内嵌路径。
+  //   这个独立文件是二代的**额外**机制（replyMap 给 UI 查分支数），
+  //   不影响一代兼容性。
 
   static Future<File> _branchesFile(String id) async =>
       File('${(await _dir()).path}/$id.branches.json');
@@ -465,9 +805,6 @@ class StoredBranches {
 ///   等 AI 首轮回复收尾后，由 TitleGenerator 请求模型生成真正的标题覆盖。
 ///   两者不可混为一谈：截第一句会出现十条会话都叫「你帮我把这个 bug 修一下」。
 String placeholderTitle(String text) {
-  // 临时占位标题：截断第一句。真正标题由 TitleGenerator 用 AI 生成后覆盖。
-  // 保留占位是因为：侧栏立刻要有东西看，不能一直挂「新对话」等 AI 返回。
-
   final t = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (t.isEmpty) return '新对话';
   // 去掉常见的引导词，让标题更像主题而不是整句

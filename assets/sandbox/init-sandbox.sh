@@ -159,6 +159,30 @@ export PROOT_LOADER="$NATIVE_LIB_DIR/libproot.so"
 export PROOT_LIB_PATH="$PREFIX:$NATIVE_LIB_DIR"
 export LD_LIBRARY_PATH="$PROOT_LIB_PATH:${LD_LIBRARY_PATH:-}"
 
+# ---- seccomp 关闭（2026-12-04 主人实测 Bad system call）----
+#
+# 【现象】
+#   AI 执行 pwd / echo / id 全部返回 `Bad system call`。
+#
+# 【根因】
+#   proot 默认启用 seccomp 加速（用它自己的 BPF 过滤器加速 syscall 转发）。
+#   Android 10+ 的某些 ROM（OPPO / realme 尤其常见）在 App 沙箱里对
+#   prctl(PR_SET_SECCOMP) 和 seccomp() 直接返回 EPERM 或 kill，
+#   结果就是子进程一启动就 SIGSYS -> shell 报 "Bad system call"。
+#
+#   这不是我们的代码问题，是机型 / ROM 的沙箱策略。
+#
+# 【修法】
+#   设 PROOT_NO_SECCOMP=1 让 proot 走纯 ptrace 路径（慢一点但通吃）。
+#   RikkaHub 的 ProotShellRunner.kt:72 就是同一个开关，注释写着
+#   shellCompatibilityMode —— 说明这是通用兼容选项，不是 hack。
+#
+# 【为什么不无条件开】
+#   纯 ptrace 下 proot 每次 syscall 要中断两次，编译这类高 syscall
+#   密度任务会慢 20~40%。但目前优先保证「能用」，先默认开。
+#   等确认哪些机型不需要，再做按机型开关。
+export PROOT_NO_SECCOMP=1
+
 # DNS: 系统镜像可能不带 /etc/resolv.conf（Alpine minirootfs 就是），或者带一个
 # 空文件。用 -s 而不是 -f：空文件同样算「没配」，必须补。
 # 只列 3 条，因为 glibc / musl 的 MAXNS 都是 3，第 4 条起直接被忽略

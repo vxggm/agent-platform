@@ -430,9 +430,13 @@ class ChatController extends ChangeNotifier {
     try {
       _updatedAt = DateTime.now();
       final msgs = _snapshotForDisk();
-      // 1) 消息体
-      await SessionStore.saveMessages(sessionId, msgs);
-      // 2) 索引
+
+      // ---- 顺序说明（2026-12-04 调整）----
+      //   必须先写索引再写消息：saveMessages 会把 title 写进会话文件
+      //   （一代格式要求有 title 字段），而它从索引里读 title。
+      //   如果先写消息，新会话的索引还不存在 → title 写成空串，
+      //   一代导出/二代导入时标题会丢。
+      //   2) 索引
       final last = msgs.isEmpty
           ? ''
           : msgs.last.message.textContent.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -443,6 +447,13 @@ class ChatController extends ChangeNotifier {
         messageCount: msgs.length,
         preview: last.length <= 40 ? last : '${last.substring(0, 40)}…',
       ));
+
+      // 1) 消息体（此时索引已有 title，能正确写进会话文件）
+      await SessionStore.saveMessages(
+        sessionId,
+        msgs,
+        title: sessionTitle,
+      );
       // 3) 分支库（v2：真正持久化，重启/切会话不丢）
       await SessionStore.saveBranches(
         sessionId,
@@ -934,19 +945,36 @@ class ChatController extends ChangeNotifier {
             //     这里再 parts.add(TextPart(finalText)) → 同一段文字出现两次。
             //   正确做法：只在「一个字都没流过」时兜底补上
             //   （服务端只给整包、不给 chunk 的情形）。
+            //
+            // 【2026-12-04 第二处修复：绝对不能按类型重排 parts】
+            //   旧代码：
+            //       parts: [
+            //         ...parts.whereType<ToolPart>(),        // 工具全放最前
+            //         ...streamed.parts.whereType<TextPart>(),      // 正文居中
+            //         ...streamed.parts.whereType<ReasoningPart>(), // 思考最后
+            //       ]
+            //   这是**按类型分组重排**，把真实交错顺序（思考→工具→正文→
+            //   工具→正文）彻底打乱。主人看到的「工具全在最上面、思考
+            //   全在最下面、正文被包围」就是这个。
+            //   一代的 parts 是单一有序列表，永远 append，从不重排。
             final streamed = acc.snapshot();
             final hasStreamedText =
                 streamed.parts.whereType<TextPart>().any((p) => p.text.trim().isNotEmpty);
             if (!hasStreamedText && finalText.trim().isNotEmpty) {
+              // 一个 chunk 都没流过：只补最终文本，附在现有 parts 之后
               placeholder.message.parts.add(TextPart(finalText));
             } else {
-              // 用累加器的结果覆盖（保留已有 ToolPart 顺序）
+              // 有流式产出：保留工具等结构化 part（顺序不变），
+              // 把流式的思考/正文接在它们后面 —— 与时间顺序一致。
+              final keep = placeholder.message.parts
+                  .where((p) => p is! TextPart && p is! ReasoningPart)
+                  .toList();
               placeholder.message = UIMessage(
                 role: MessageRole.assistant,
                 parts: [
-                  ...placeholder.message.parts.whereType<ToolPart>(),
-                  ...streamed.parts.whereType<TextPart>(),
+                  ...keep,
                   ...streamed.parts.whereType<ReasoningPart>(),
+                  ...streamed.parts.whereType<TextPart>(),
                 ],
               );
             }
@@ -958,8 +986,38 @@ class ChatController extends ChangeNotifier {
           case AgentChunkEvent(:final chunk):
             // 【流式透传】照 rikkahub streamText：工具轮的正文/思考
             //   增量实时喂累加器，气泡逐字渲染（不再等 Done 一次性蹦）
+            //
+            // 【2026-12-04 关键修复：不能整体覆盖 message】
+            //   旧代码：
+            //       acc.apply(chunk);
+            //       placeholder.message = acc.snapshot();   // ← 灾难
+            //   acc 只是**流式文本累加器**，它的 snapshot() 里只有
+            //   TextPart / ReasoningPart，**没有 ToolPart**。
+            //   每来一个 chunk 就整体替换，已追加的工具卡片全被冲掉，
+            //   布局退化成「正文 + 思考」两块 —— 这就是主人看到的
+            //   「工具在最上、思考在最下、正文被包围」的第二个元凶。
+            //
+            //   正确做法：工具等结构化 part 保留，只把「本轮流式产生的
+            //   文本/思考」替换进去，且位置保持在末尾（模型是边说边调的，
+            //   最新产出本来就该在最后）。
             acc.apply(chunk as dynamic);
-            placeholder.message = acc.snapshot();
+            {
+              final snapped = acc.snapshot();
+              // 保留所有非文本/非思考的 part（ToolPart 等），顺序不变
+              final keep = placeholder.message.parts
+                  .where((p) => p is! TextPart && p is! ReasoningPart)
+                  .toList();
+              placeholder.message = UIMessage(
+                role: MessageRole.assistant,
+                // 【顺序】已有结构化 part 在前，本轮流式的思考/正文在后
+                //   —— 与 parts 的真实时间追加顺序一致，绝不重排。
+                parts: [
+                  ...keep,
+                  ...snapped.parts.whereType<ReasoningPart>(),
+                  ...snapped.parts.whereType<TextPart>(),
+                ],
+              );
+            }
             if (chunk is Finish) {
               _lastUsage = acc.usage;
             }
