@@ -740,6 +740,37 @@ class _LoadOlderRow extends StatelessWidget {
   }
 }
 
+/// 消息渲染块（照一代 MsgBlock）。
+///
+/// 【一代真源】AgentChatMessages.kt:160-167
+///   private sealed interface MsgBlock {
+///       data class Cot(val steps: List<MsgStep>) : MsgBlock
+///       data class Body(val text: String, val index: Int) : MsgBlock
+///       data class Media(...) : MsgBlock
+///       data class GeneratingImage(...) : MsgBlock
+///   }
+sealed class _MsgBlock {
+  const _MsgBlock();
+}
+
+/// 一组连续的思考/工具步骤（渲染成一个 ChainOfThought 卡片）。
+class _MsgBlockCot extends _MsgBlock {
+  const _MsgBlockCot(this.steps);
+  final List<CotStep> steps;
+}
+
+/// 一段正文（Markdown）。
+class _MsgBlockText extends _MsgBlock {
+  const _MsgBlockText(this.text);
+  final String text;
+}
+
+/// 一张图片瓦片。
+class _MsgBlockImage extends _MsgBlock {
+  const _MsgBlockImage(this.part);
+  final ImagePart part;
+}
+
 /// 一条消息行。
 class _MessageRow extends StatelessWidget {
   const _MessageRow({
@@ -761,63 +792,118 @@ class _MessageRow extends StatelessWidget {
   /// 分支数（从 controller 查）。
   int get branchCount => controller.branchCountOf(msg.id);
 
-  /// 把这条消息的「思考 + 全部工具调用」整理成时间线步骤。
+  /// 把一条消息的 parts 按**一代 groupParts 语义**切成有序块。
   ///
-  /// 【顺序】思考在最前（一代 ChainOfThought 也是按 parts 时序），
-  ///   随后按 ToolPart 在 parts 里的原始顺序排列 —— 也就是模型真实的
-  ///   调用顺序，不排序、不合并。
+  /// 【一代真源】app/src/main/java/com/agentpad/workspace/ui/AgentChatMessages.kt:283-359
+  ///   private fun groupParts(parts: List<ChatStore.Part>): List<MsgBlock> {
+  ///       val cot = mutableListOf<MsgStep>()
+  ///       fun flush() { if (cot.isNotEmpty()) { out += MsgBlock.Cot(cot.toList()); cot.clear() } }
+  ///       parts.forEachIndexed { index, part ->
+  ///           when (part.type) {
+  ///               "reasoning", "tool" -> cot += MsgStep(part, index)   // 累积
+  ///               else -> { flush(); out += MsgBlock.Body(cleaned, index) }  // 遇文本收组
+  ///           }
+  ///       }
+  ///       flush()
+  ///   }
   ///
-  /// 【为什么思考也并进同一条时间线】
-  ///   一代就是一条时间线串到底：● 深度思考 → ● 调用工具 → ● 调用工具。
-  ///   分开成两块会让「中间没有关联」（主人原话）。
-  List<CotStep> _timelineSteps(ChatMessage msg, ChatController controller) {
-    final steps = <CotStep>[];
+  /// 【为什么必须这样切（2026-12-04 主人指出的 UI 缺陷）】
+  ///   旧实现把所有思考+工具塞进**一个** ChainOfThought，正文放它下面，
+  ///   于是「工具命令全都在上面」—— 一次多轮工具调用时，用户看到
+  ///   一长条工具卡片，然后才是 AI 的话，完全没有「边做边说」的节奏。
+  ///   一代的真实顺序是交替的：
+  ///     [思考+工具组] [正文] [思考+工具组] [正文] …
+  ///   因为 parts 本身就是按时间追加的，模型说一段、调一次工具、
+  ///   再说一段 —— 分组只是把这个天然顺序还原出来。
+  ///
+  /// 【图片为什么单独成块】
+  ///   一代把 image/video/audio/document 当独立瓦片插进消息流，
+  ///   不塞进思考链（否则缩略图会缩在时间线里，看不见）。
+  List<_MsgBlock> _groupParts(ChatMessage msg, ChatController controller) {
+    final out = <_MsgBlock>[];
+    final cot = <CotStep>[];
     final running = msg.hasStreamingReasoning || controller.isBusy;
 
-    // ① 思考步骤
-    if (msg.reasoning.trim().isNotEmpty) {
-      steps.add(CotStep(
-        icon: Icon(
-          Icons.lightbulb_outline,
-          size: 14,
-          color: AColors.violet,
-        ),
-        label: Text(
-          _thinkingLabel(msg),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
+    void flush() {
+      if (cot.isNotEmpty) {
+        out.add(_MsgBlockCot(List<CotStep>.from(cot)));
+        cot.clear();
+      }
+    }
+
+    for (final part in msg.message.parts) {
+      if (part is ReasoningPart) {
+        // 思考进当前组（一代 "reasoning" 分支）
+        if (part.reasoning.trim().isEmpty) continue;
+        cot.add(CotStep(
+          icon: Icon(
+            Icons.lightbulb_outline,
+            size: 14,
             color: AColors.violet,
           ),
-        ),
-        // 流式时进预览态（一代 Preview：自动展开并跟到底）
-        initiallyExpanded: msg.hasStreamingReasoning,
-        content: Text(
-          msg.reasoning,
-          style: TextStyle(
-            fontSize: 11.5,
-            height: 1.5,
-            color: AColors.muted,
+          label: Text(
+            _thinkingLabelOf(part),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: AColors.violet,
+            ),
           ),
-        ),
-      ));
+          initiallyExpanded: msg.hasStreamingReasoning,
+          content: Text(
+            part.reasoning,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.5,
+              color: AColors.muted,
+            ),
+          ),
+        ));
+      } else if (part is ToolPart) {
+        // 工具进当前组（一代 "tool" 分支）
+        cot.add(buildToolStep(
+          part: part,
+          running: part.output.isEmpty && running,
+          cardColorHexHint: '',
+        ));
+      } else if (part is ImagePart) {
+        // 图片独立成块（一代 Media 瓦片）
+        flush();
+        out.add(_MsgBlockImage(part));
+      } else if (part is TextPart) {
+        // 文本：先收组，再单独成块（一代 else 分支）
+        final cleaned = stripProtocolWrappers(part.text);
+        if (cleaned.trim().isEmpty) continue;
+        flush();
+        out.add(_MsgBlockText(cleaned));
+      }
+      // 其它 part（DocumentPart 等）暂不渲染，保持与旧行为一致
     }
+    flush();
+    return out;
+  }
 
-    // ② 工具步骤（按 parts 原始顺序）
-    for (final tp in msg.message.parts.whereType<ToolPart>()) {
-      steps.add(buildToolStep(
-        part: tp,
-        running: tp.output.isEmpty && running,
-        cardColorHexHint: '',
-      ));
-    }
-
-    return steps;
+  /// 「深度思考 X.X 秒」（按单个 ReasoningPart 的时间戳算，比整条消息更准）。
+  String _thinkingLabelOf(ReasoningPart part) {
+    final started = part.createdAt;
+    final finished = part.finishedAt;
+    if (started == null || finished == null) return '深度思考';
+    final ms = finished.difference(started).inMilliseconds;
+    if (ms <= 50) return '深度思考';
+    return '深度思考 ${(ms / 1000).toStringAsFixed(1)} 秒';
   }
 
   /// 「深度思考 X.X 秒」（一代 formatThinkingSeconds 同构）。
+  ///
+  /// 【2026-12-04 已废弃，保留说明】
+  ///   这是按「整条消息的思考总时长」算的旧版本。改成按 parts 分组后，
+  ///   每条消息可能有**多段**思考（思考→工具→思考），用整条消息的总时长
+  ///   会把三段合并成一个数字，明显不对。
+  ///   现在用 _thinkingLabelOf(ReasoningPart) 按单个 part 的时间戳算。
+  ///   这里先保留方法（复制按钮等处可能引用），确认无引用后再删。
+  @Deprecated('改用 _thinkingLabelOf(ReasoningPart)，按单个 part 计时')
   String _thinkingLabel(ChatMessage msg) {
     final elapsed = msg.hasStreamingReasoning
         ? null
@@ -844,67 +930,49 @@ class _MessageRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // ============ 时间线：思考 + 全部工具调用串成一条 ============
+        // ============ 按 parts 顺序渲染（一代 groupParts 语义）============
         //
-        // 【为什么必须合成一个 ChainOfThought】
-        //   主人 2026-12-04 明确指出：一代是「多个工具一起用、会折叠卡片、
-        //   展开收起都有动画、卡片之间不突兀、中间有关联」。
-        //   一代做法（ui/ChainOfThought.kt）：所有步骤在**同一个 Card** 里，
-        //   由一条竖线串成时间线，顶部统一「展开其余 N 步」。
-        //   上一版我把思考和工具各自做成独立小卡片，横向堆叠 → 完全不搭。
-        if (_timelineSteps(msg, controller).isNotEmpty) ...[
-          ChainOfThought(
-            steps: _timelineSteps(msg, controller),
-            collapsedVisibleCount: 2,
-          ),
-          const SizedBox(height: 8),
-        ],
-
-        // 图片
-        if (msg.message.parts.whereType<ImagePart>().isNotEmpty) ...[
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final img in msg.message.parts.whereType<ImagePart>())
-                RikkaImageTile(
-                  imageProvider: ChatImageCache.provider(img.url),
+        // 【2026-12-04 主人指出的 UI 缺陷】
+        //   旧实现：一个 ChainOfThought 装下所有工具 + 正文放它下面，
+        //   于是「工具命令全都在上面」，一次多轮调用时用户看到的是
+        //   一长条工具卡片，然后才是 AI 的话 —— 没有「边做边说」的节奏。
+        //
+        //   一代（AgentChatMessages.kt:283 groupParts）是按 parts 顺序
+        //   切块：连续的工具/思考归一组 → 遇文本就收组并插入正文块。
+        //   真实渲染顺序因此是交替的：
+        //     [思考+工具组] [正文] [思考+工具组] [正文] …
+        //   本循环直接消费 _groupParts() 的产物，不做任何重排。
+        for (final block in _groupParts(msg, controller)) ...[
+          switch (block) {
+            _MsgBlockCot(:final steps) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ChainOfThought(
+                  steps: steps,
+                  collapsedVisibleCount: 2,
+                ),
+              ),
+            _MsgBlockImage(:final part) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: RikkaImageTile(
+                  imageProvider: ChatImageCache.provider(part.url),
                   onTap: () {},
                 ),
-            ],
-          ),
-          const SizedBox(height: 8),
+              ),
+            _MsgBlockText(:final text) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  clipBehavior: Clip.none,
+                  child: MarkdownBody(
+                    data: text,
+                    streaming: msg.streaming,
+                  ),
+                ),
+              ),
+          },
         ],
-        // 正文（Markdown）
-        //
-        // 【必须先过 stripProtocolWrappers】
-        //   后端会把工具执行结果信封（tool_result / file-diff / CDATA）
-        //   直接塞进助手正文。不清洗就原样渲染，用户看到的就是一屏 XML。
-        //   清洗放在渲染前而不是数据层，理由与 Kotlin 原版一致：
-        //   数据层要保留原始文本给模型看，只有展示时才需要人话。
-        if (cleanText.isNotEmpty)
-          // 【丝滑感核心之二：向下填充】
-          //   一代 AgentChatMessages.kt:624 给流式气泡挂了
-          //   Modifier.animateContentSize() —— 内容增长时气泡高度
-          //   平滑过渡而不是瞬间跳变，视觉上就是「文字向下填充」。
-          //   Flutter 对应组件是 AnimatedSize：
-          //     · 只包正在流式的那条（历史消息高度不变，包了浪费）
-          //     · clipBehavior none：内容超出旧尺寸的瞬间不裁剪，
-          //       避免「新行闪一下才被框住」
-          //     · easeOutCubic：前快后慢，与一代 spring 的观感最接近
-          AnimatedSize(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            clipBehavior: Clip.none,
-            child: MarkdownBody(
-              data: cleanText,
-              // 【丝滑感核心之一】流式时喂 streaming=true：未闭合语法
-              // 被补全/隐藏，每个字符出现时就是最终形态
-              // （照一代 BetterText 语义）
-              streaming: msg.streaming,
-            ),
-          ),
         // 流式指示：正文流出后不再放独立一行的呼吸点（一代也没有，
         // 光标语义由 streaming 补全承担；纯思考阶段才显示呼吸点）
         if (msg.streaming && cleanText.isEmpty) ...[
