@@ -37,6 +37,19 @@ abstract class TerminalExecutor {
 
   /// 是否可用（未装 proot 环境 / web = false）。
   bool get isAvailable;
+
+  /// 【诊断】不可用时，说明到底哪一项没过关。
+  ///
+  /// 【为什么必须加这个（2026-12-04 主人实测暴露的缺口）】
+  ///   isAvailable 有三道检查：
+  ///     ① proot 二进制存在
+  ///     ② rootfs 目录存在
+  ///     ③ rootfs 里有真 shell
+  ///   而 RootfsDoctor 的报告**只查 ②③**，压根没查 ①。
+  ///   结果就是：报告说「✅ shell 已就位，rootfs 可用」，
+  ///   工具却仍报「没环境」—— 因为卡在 ①，而用户/AI 都看不到。
+  ///   现在把 ① 也吐出来，一眼就能看到是 proot 路径的问题。
+  String get diagnostics => '';
 }
 
 /// 工具执行上下文（工作区根、终端执行器由外部注入）。
@@ -181,11 +194,12 @@ class ToolRegistry {
             );
           }
           if (!t.isAvailable) {
-            // 【直接给 AI 一份现场诊断报告（主人 2026-12-04 定案）】
-            //   以前只说「没环境」，AI 只能干巴巴转告用户；用户没 root
-            //   又看不到 /data/user/0/... 里到底有什么 → 双方都瞎。
-            //   现在 Dart 侧现场扫描 rootfs，把真实目录情况写进工具返回，
-            //   AI 自己就能判断：没下载？解了一半？还是路径不对？
+            // 【诊断必须包含 isAvailable 的三道检查全部结果】
+            //   2026-12-04 主人实测：RootfsDoctor 报告「shell 已就位，
+            //   rootfs 可用」，工具却仍报「没环境」。原因是 isAvailable
+            //   还有第一道 proot 二进制检查，而报告压根没查它。
+            //   现在把 terminal.diagnostics（含 prootPath 是否存在）
+            //   拼到报告最前面，这样一眼能看出到底卡在哪一道。
             String report = '';
             try {
               report = RootfsDoctor.diagnose(
@@ -194,20 +208,32 @@ class ToolRegistry {
                 cacheDir: cacheDirHint,
               );
             } catch (e) {
-              report = '诊断生成失败：$e';
+              report = 'rootfs 诊断生成失败：$e';
             }
+
+            // 执行器自述的检查明细（proot 路径 / 选用 shell / isAvailable）
+            String execDiag = '';
+            try {
+              execDiag = t.diagnostics;
+            } catch (e) {
+              execDiag = '执行器诊断失败：$e';
+            }
+
             return ToolResult(
               id: call.id,
               name: call.name,
               content: '错误：终端环境尚未安装，命令无法执行。\n\n'
+                  '【第一道检查：执行器自身状态】\n'
+                  '${execDiag.isEmpty ? '（执行器未提供诊断）' : execDiag}\n'
                   '$report\n\n'
                   '--- 给你的行动建议 ---\n'
-                  '1. 把上面报告里的「结论」原样转告用户（不要自己编原因）。\n'
-                  '2. 如果需要安装：让用户打开「设置 → 下载环境」，'
-                  '点「下载并安装」装好 Cocoon AI OS（约 225 MB）后重试。\n'
-                  '3. 如果报告里写「包已下载但没解开」：告诉用户直接重新点'
-                  '安装即可，**不用重新下载**（包已缓存在本地）。\n'
-                  '4. 在此期间你仍可用 read_file / write_file / edit_file / '
+                  '1. 把上面两个部分的**关键行**原样转告用户（不要自己编原因）。\n'
+                  '2. 如果「prootPath 存在=false」→ 是原生库路径问题，'
+                  '与 rootfs 无关，让用户把这条反馈给开发者。\n'
+                  '3. 如果「rootfs 目录存在=false」→ 让用户去「设置 → 下载环境」安装。\n'
+                  '4. 如果报告写「包已下载但没解开」→ 直接重新点安装，'
+                  '**不用重新下载**（包已缓存在本地）。\n'
+                  '5. 在此期间你仍可用 read_file / write_file / edit_file / '
                   'list_files 读写工作区文件。',
             );
           }

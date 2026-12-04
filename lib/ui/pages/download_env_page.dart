@@ -66,15 +66,21 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     });
   }
 
-  void _check() {
+  void _check() async {
     final card = _card;
     if (card == null) return;
     final dir = _rootfsDir;
 
     // 【真实诊断】不靠猜，把关键事实摆到页面上。
     //   主人没有 root，看不到 /data/user/0/... 里的东西，
-    //   所以页面必须自己把「路径 + 有几个文件 + shell 在不在」写出来，
-    //   这样「下载了却说没环境」能一眼定位到底哪一步没成。
+    //   所以页面必须自己把「路径 + 有几个文件 + shell 在不在
+    //   + proot 原生库在不在」写出来。
+    //
+    //   【为什么必须查 proot】2026-12-04 主人实测：
+    //   rootfs 完全正常（shell/apt/dpkg 全在），但工具仍报「没环境」。
+    //   原因是 ProotTerminal.isAvailable 的第一道检查是
+    //   File(prootPath).existsSync()，而 prootPath 来自 nativeLibraryDir。
+    //   之前页面只显示 rootfs 状态，压根看不到这一项 → 只能瞎猜。
     String diag;
     try {
       final d = Directory(dir);
@@ -82,18 +88,35 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         diag = 'rootfs 目录不存在';
       } else {
         final n = d.listSync(followLinks: false).length;
-        final hasSh = File('$dir/bin/sh').existsSync() ||
-            File('$dir/usr/bin/dash').existsSync() ||
-            File('$dir/usr/bin/bash').existsSync();
-        diag = '顶层 $n 项 · shell ${hasSh ? "已就位" : "缺失（解包未完成）"}';
+        final hasSh = File('$dir/usr/bin/dash').existsSync() ||
+            File('$dir/usr/bin/bash').existsSync() ||
+            File('$dir/bin/sh').existsSync();
+        diag = 'rootfs 顶层 $n 项 · shell ${hasSh ? "已就位" : "缺失"}';
       }
     } catch (e) {
-      diag = '读取失败：$e';
+      diag = 'rootfs 读取失败：$e';
+    }
+
+    // 原生库（proot / pty）状态 —— isAvailable 的第一道门槛
+    String nativeDiag = '';
+    try {
+      final r = await NativeDeployer.deploy();
+      if (r == null) {
+        nativeDiag = '· 原生库：Deployer 返回 null（非 Android 或通道失败）';
+      } else {
+        final prootOk = File(r.prootPath).existsSync();
+        final ptyOk = r.ptySoPath != null && File(r.ptySoPath!).existsSync();
+        nativeDiag = '· proot: ${prootOk ? "✅" : "❌ 缺失"}'
+            '${prootOk ? "" : " (${r.prootPath})"}'
+            ' · pty: ${ptyOk ? "✅" : "❌ 缺失"}';
+      }
+    } catch (e) {
+      nativeDiag = '· 原生库检查失败：$e';
     }
 
     setState(() {
       _installed = card.installed(dir);
-      _diagText = diag;
+      _diagText = '$diag\n$nativeDiag';
     });
   }
 

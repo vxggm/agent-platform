@@ -29,6 +29,7 @@ import 'package:provider/provider.dart';
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
 import 'chain_of_thought.dart';
+import 'chat_image_cache.dart';
 import 'tool_call_step.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
@@ -329,10 +330,20 @@ class _LiveChatPageState extends State<LiveChatPage> {
     final text = _inputCtrl.text;
     if (text.trim().isEmpty && _pendingImages.isEmpty) return;
     if (widget.controller.isBusy) return;
-    final images = List<String>.from(_pendingImages);
+
+    // 【必须深拷贝】
+    //   2026-12-04 主人反馈「第二次发图片变成空格」。
+    //   List<String>.from 只复制引用列表本身，元素是 String（不可变）没问题，
+    //   但这里真正的坑是：清空 _pendingImages 之后，如果 sendWithImages
+    //   内部或 UI 侧仍然拿 _pendingImages 去取 —— 就会是空。
+    //   现在显式复制成**局部不可变快照**，并在清空前后都只引用快照。
+    final images = List<String>.unmodifiable(_pendingImages);
+    final sendingText = text;
+
     _inputCtrl.clear();
     setState(() => _pendingImages.clear());
-    await widget.controller.sendWithImages(text, images);
+
+    await widget.controller.sendWithImages(sendingText, images);
   }
 
   /// 打开加号工具面板（照一代 ChatToolsSheet）。
@@ -441,20 +452,10 @@ class _LiveChatPageState extends State<LiveChatPage> {
     return 'image/jpeg';
   }
 
-  /// data URL → 原始字节（给 MemoryImage 画缩略图）。
-  ///
-  /// 【为什么不用 base64Decode 全串解】
-  ///   data URL 前缀 `data:image/jpeg;base64,` 不是 base64 内容，
-  ///   必须从 `;base64,` 之后开始解码，否则 FormatException。
-  static Uint8List _decodeImageBytes(String dataUrl) {
-    final idx = dataUrl.indexOf(';base64,');
-    final payload = idx >= 0 ? dataUrl.substring(idx + 8) : dataUrl;
-    try {
-      return base64Decode(payload);
-    } catch (_) {
-      return Uint8List(0);
-    }
-  }
+  // 【已移除 _decodeImageBytes / _decodeBase64】
+  //   2026-12-04：图片解码统一走 ChatImageCache（带 LRU 缓存 + 实例复用），
+  //   原来这两个「每次 build 都重新解码」的私有方法已无人调用。
+  //   保留这行注释是为了让后来者知道它们为什么消失，而不是凭空少了代码。
 
   @override
   Widget build(BuildContext context) {
@@ -610,9 +611,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
                       id: '$i',
                       label: '图片 ${i + 1}',
                       isImage: true,
-                      thumb: MemoryImage(
-                        _decodeImageBytes(_pendingImages[i]),
-                      ),
+                      thumb: ChatImageCache.provider(_pendingImages[i]),
                     ),
                 ],
                 onRemoveAttachment: (i) {
@@ -856,7 +855,7 @@ class _MessageRow extends StatelessWidget {
             children: [
               for (final img in msg.message.parts.whereType<ImagePart>())
                 RikkaImageTile(
-                  imageProvider: MemoryImage(_decodeBase64(img.url)),
+                  imageProvider: ChatImageCache.provider(img.url),
                   onTap: () {},
                 ),
             ],
@@ -1054,17 +1053,8 @@ class _MessageRow extends StatelessWidget {
     );
   }
 
-  static Uint8List _decodeBase64(String dataUrl) {
-    // data:image/png;base64,xxx → bytes
-    var s = dataUrl;
-    final idx = s.indexOf(';base64,');
-    if (idx >= 0) s = s.substring(idx + 8);
-    try {
-      return const Base64Codec().decode(s);
-    } catch (_) {
-      return Uint8List(0);
-    }
-  }
+  // _decodeBase64 已移除：图片解码统一走 ChatImageCache.bytesOf()，
+  // 那里带 LRU 缓存 + 实例复用，不再每次 build 重新解码。
 }
 
 /// 助手消息顶部的模型标识行。
