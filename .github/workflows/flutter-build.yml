@@ -277,6 +277,45 @@ jobs:
           tar xzf native/vendor/termux-proot-5.1.107.104.tar.gz -C /tmp/tp-src --strip-components=1
           test -f /tmp/tp-src/src/GNUmakefile || { echo "::error::termux-proot 源码缺失"; exit 1; }
 
+          # ---- 源码补丁：补缺失的 <string.h> ----
+          # 【为什么需要】
+          #   Termux 用 GCC 编，隐式函数声明只是 warning，所以上游一直没事。
+          #   NDK r27c 的 clang 是 C99 语义，隐式声明直接 error：
+          #     ashmem_memfd.c:42:12: error: call to undeclared library
+          #       function 'strcmp' with type 'int (const char *, const char *)'
+          #     ashmem_memfd.c:179:3: error: call to undeclared library
+          #       function 'memset' with type 'void *(void *, int, unsigned long)'
+          #     make: *** [GNUmakefile:202: extension/ashmem_memfd/ashmem_memfd.o] Error 1
+          #   run#140 就是死在这里。
+          #
+          # 【为什么只补这一个文件】
+          #   全树扫描 69 个 .c：只有 extension/ashmem_memfd/ashmem_memfd.c
+          #   用了 string.h 家族函数（strcmp/memset）却没 include。
+          #   脚本 /root/scan_missing_headers.py 可复现该结论。
+          #
+          # 【为什么在 CI 里 sed，而不是改仓库里的源码】
+          #   native/vendor 里那份是上游 tarball 原样解开的，改动它会导致
+          #   下次重新拉源码时被覆盖/冲突。补丁放在构建步骤里最干净。
+          ASHMEM=/tmp/tp-src/src/extension/ashmem_memfd/ashmem_memfd.c
+          if [ -f "$ASHMEM" ] && ! grep -q 'include <string.h>' "$ASHMEM"; then
+            # 【不用 sed 插行】
+            #   sed 的替换串里 \n 在 GNU sed 会展开成换行，BSD/macOS sed 不会。
+            #   虽然 CI 是 Ubuntu（GNU sed），但用 awk 更直白、零歧义：
+            #   遇到第一个 `#include <stdlib.h>` 就先吐一行 string.h。
+            awk '
+              !done && /#include <stdlib\.h>/ {
+                print "#include <string.h>   /* strcmp/memset：NDK clang 要求显式声明 */"
+                done = 1
+              }
+              { print }
+            ' "$ASHMEM" > "$ASHMEM.new"
+            mv "$ASHMEM.new" "$ASHMEM"
+            echo "已补 #include <string.h> → $ASHMEM"
+            head -4 "$ASHMEM"
+          else
+            echo "ashmem_memfd.c 已含 string.h（或文件不存在），跳过补丁"
+          fi
+
           build_one() {
             arch=$1; cc=$2; strip=$3; tallocdir=$4
             cd /tmp/tp-src
