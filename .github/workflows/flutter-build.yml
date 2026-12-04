@@ -406,9 +406,6 @@ jobs:
           name: proot-native
           path: /tmp/pn
 
-      - name: Stage native binaries into jniLibs
-        run: bash tools/fetch_native.sh /tmp/pn
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -426,6 +423,11 @@ jobs:
           # → applicationId 默认是 com.agentpad.workspace2
           # （与原版 com.agentpad.workspace 不同，可与原版共存）
           bash tools/scaffold.sh android
+
+      # 【so 落到 android/app/src/main/jniLibs/<abi>/libproot.so】
+      #   最终进 APK 的 lib/arm64-v8a/。位置对了就够，不需要别的动作。
+      - name: Stage native binaries into jniLibs
+        run: bash tools/fetch_native.sh /tmp/pn
 
       - name: Restore signing keystore (一代官方身份)
         env:
@@ -497,6 +499,37 @@ jobs:
           test -f android/key.properties || { echo "::error::key.properties 缺失"; exit 1; }
           test -f android/app/workspace2-release.jks || { echo "::error::jks 缺失"; exit 1; }
           echo "✅ 签名链路就绪"
+
+      - name: Assert jniLibs will be extracted (fail fast)
+        run: |
+          # 【为什么必须断言（2026-12-04 主人真机实测）】
+          #   诊断报告：prootPath=/data/app/<pkg>/lib/arm64/libproot.so → 存在=false
+          #   而 rootfs 完好（bin/sh、apt-get、dpkg 都在）。
+          #   根因：AGP 7+ 默认 useLegacyPackaging=false，等价于清单
+          #   extractNativeLibs=false —— so 只留在 APK 里由 linker mmap，
+          #   **不会解压到 nativeLibraryDir**。proot 是可执行二进制
+          #   （改名 lib*.so 骗过 jniLibs 过滤），必须当文件 exec，
+          #   路径不存在 → isAvailable 第一步就 false → 终端全废。
+          #
+          #   一代 app/build.gradle.kts:159-166 一直有
+          #     packaging { jniLibs { useLegacyPackaging = true } }
+          #   二代从没配过，所以一代正常、二代全废。
+          #
+          #   这里在构建前断言，避免又等 20 分钟才发现产物是坏的。
+          G=$(ls android/app/build.gradle.kts android/app/build.gradle 2>/dev/null | head -1)
+          echo "gradle=$G"
+          echo '--- packaging 段 ---'
+          grep -n -A 6 'jniLibs' "$G" || true
+          if ! grep -q 'useLegacyPackaging' "$G"; then
+            echo "::error::build.gradle 缺 useLegacyPackaging → so 不会落地 → proot 无法 exec"
+            exit 1
+          fi
+          # 值必须是 true（false 等于没修）
+          if ! grep -qE 'useLegacyPackaging\s*=?\s*true' "$G"; then
+            echo "::error::useLegacyPackaging 不是 true"
+            exit 1
+          fi
+          echo "✅ jniLibs 会解压落地（proot 可 exec）"
 
       # 【为什么不再禁用 lintVital】
       #   之前的写法是在 android/gradle.properties 里塞

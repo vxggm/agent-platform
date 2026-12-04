@@ -204,6 +204,57 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     else:
         print("  WARN: 没找到 minSdk/targetSdk（模板可能用了其它写法）")
 
+    # ---- 3.05) jniLibs 必须解压落地（extractNativeLibs）----
+    #   【这是终端全废的真根因，2026-12-04 主人实测】
+    #     诊断输出：
+    #       prootPath: /data/app/com.agentpad.workspace2-.../lib/arm64/libproot.so
+    #         → 存在=false
+    #       rootfs 目录存在: true（17 个顶层目录齐全，bin/sh、apt-get 都在）
+    #
+    #   【为什么】
+    #     AGP 7+ 默认 packaging.jniLibs.useLegacyPackaging = false，
+    #     等价于清单里 extractNativeLibs="false"。这个模式下 so 只留在
+    #     APK 内由 linker 直接 mmap，**不会解压到 nativeLibraryDir**。
+    #     于是 applicationInfo.nativeLibraryDir 指向的目录是空的：
+    #       · System.loadLibrary("proot") → 能用（不算 so 的用法）
+    #       · File(.../libproot.so).existsSync() → false
+    #       · Process.start(prootPath) → 路径不存在，直接失败
+    #     proot 是**可执行二进制**（改名 lib*.so 骗过 jniLibs 过滤），
+    #     必须当文件 exec，所以必须让它真的落地。
+    #     关掉会让所有 so（含 Flutter 引擎的 10MB+）都解压，浪费用户空间，
+    #     冷启动也更慢。这里只对 jniLibs 打开 legacy packaging，
+    #     代价是 so 占一份磁盘，换来 proot 能被 exec —— 值得。
+    #
+    #   【一代对照（2026-12-04 核对，别再猜）】
+    #     「新项目Agent 更换后端版/app/build.gradle.kts:159-166」就是这一段：
+    #         packaging { jniLibs { useLegacyPackaging = true } }
+    #     一代清单里**没有** android:extractNativeLibs 属性，一样跑得好。
+    #     所以这里只写这一条，不往清单里加属性：AGP 会自动把它翻成
+    #     清单的 extractNativeLibs=true，手写反而可能与 DSL 冲突。
+    if is_kts:
+        jni_block = (
+            "\n    packaging {\n"
+            "        jniLibs {\n"
+            "            // proot/libshxpty 必须落地到 nativeLibraryDir 才能 exec\n"
+            "            useLegacyPackaging = true\n"
+            "        }\n"
+            "    }\n"
+        )
+    else:
+        jni_block = (
+            "\n    packaging {\n"
+            "        jniLibs {\n"
+            "            useLegacyPackaging true\n"
+            "        }\n"
+            "    }\n"
+        )
+    if "useLegacyPackaging" not in src:
+        m = re.search(r'\nandroid\s*\{', src)
+        if m:
+            insert_at = m.end()
+            src = src[:insert_at] + jni_block + src[insert_at:]
+            changed.append("jniLibs.useLegacyPackaging=true")
+
     # ---- 2.6) lint 豁免 ExpiredTargetSdkVersion ----
     #   【为什么】主人指令 targetSdk=30（安卓 11），但 AGP 9.3.2 的
     #   lintVital 有硬规则 ExpiredTargetSdkVersion：targetSdk < 33
@@ -321,6 +372,15 @@ def patch_manifests(root: pathlib.Path) -> None:
                     count=1,
                 )
                 print(f"  {p.name}: +usesCleartextTraffic")
+
+        # ---- 不在这里写 extractNativeLibs ----
+        #   【2026-12-04 核对一代后定案】
+        #   一代 app/build.gradle.kts:159-166 只有一句：
+        #       packaging { jniLibs { useLegacyPackaging = true } }
+        #   清单里**没有** android:extractNativeLibs 属性，一样跑得好。
+        #   所以这里不重复写：AGP 会根据 useLegacyPackaging 自动生成
+        #   清单里的 extractNativeLibs，手写反而可能与 DSL 冲突报错。
+        #   → 真正的修复点在 patch_gradle() 里那段 packaging { },别删。
 
         # ---- Agent 权限（仅 src/main；debug/profile 不需要） ----
         if "src/main" in str(p):
