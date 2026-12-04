@@ -540,7 +540,44 @@ class SessionStore {
   static Future<File> _indexFile() async =>
       File('${(await _dir()).path}/index.json');
 
-  static Future<File> _sessionFile(String id) async =>
+  // ============================================================
+  // 分片存储（照一代 SessionPersistence.kt）
+  // ============================================================
+  //
+  // 【一代真源】app/src/main/java/com/agentpad/workspace/data/SessionPersistence.kt
+  //   files/sessions/<id>/
+  //     meta.json       {"id","title","mode","createAt","updateAt"}
+  //     node_00000.json 第 0~31 条消息（JSONObject 数组）
+  //     node_00032.json 第 32~63 条消息
+  //     ...
+  //   CHUNK_SIZE = 32
+  //
+  // 【为什么从单文件改成分片（2026-12-04）】
+  //   ① 一代导出包（MigrationExporter）导的就是 files/sessions/<id>/ 整目录。
+  //      二代如果也长这样，导入就是「解压 + 复制目录」，零解析、零转换。
+  //   ② 长会话（几千条消息）单文件 jsonEncode 会在内存里同时存在
+  //      「对象树 + 字符串 + ByteArray」三份，动辄几十 MB；
+  //      分片后单次序列化峰值只跟 32 条有关，与总长度脱钩。
+  //   ③ 写一片不影响其它片，流式保存的抖动更小。
+
+  /// 分片大小（照一代 CHUNK_SIZE = 32）。
+  static const int chunkSize = 32;
+
+  /// 会话目录：sessions/<id>/
+  static Future<Directory> _sessionDir(String id) async =>
+      Directory('${(await _dir()).path}/${_safeId(id)}');
+
+  /// 会话 id 安全化（照一代 SessionPersistence.kt:56 的同一套规则）。
+  ///   非 [A-Za-z0-9_-] 全部换成 _，避免目录穿越与非法字符。
+  static String _safeId(String id) =>
+      id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+
+  /// 分片文件名：node_00000.json（5 位补零，保证字典序 = 序号序）。
+  static String _nodeFileName(int i) =>
+      'node_${i.toString().padLeft(5, '0')}.json';
+
+  /// 旧版单文件路径（sessions/<id>.json），仅用于迁移读取。
+  static Future<File> _legacySessionFile(String id) async =>
       File('${(await _dir()).path}/$id.json');
 
   /// 原子写：先写 .tmp 再 rename。
@@ -614,18 +651,70 @@ class SessionStore {
   static Future<List<SessionMeta>> removeMeta(String id) async {
     final metas = [...await list()]..removeWhere((m) => m.id == id);
     await saveIndex(metas);
+
+    // 删分片目录（新格式）
     try {
-      final f = await _sessionFile(id);
+      final dir = await _sessionDir(id);
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+
+    // 删旧单文件（迁移遗留）
+    try {
+      final f = await _legacySessionFile(id);
       if (await f.exists()) await f.delete();
     } catch (_) {}
+
+    // 删分支文件
+    try {
+      final b = await _branchesFile(id);
+      if (await b.exists()) await b.delete();
+    } catch (_) {}
+
     return metas;
   }
 
   // ---------------- 单会话消息 ----------------
 
   static Future<List<StoredMessage>> loadMessages(String id) async {
+    // ---- 1) 新格式：分片目录 sessions/<id>/ ----
     try {
-      final f = await _sessionFile(id);
+      final dir = await _sessionDir(id);
+      if (await dir.exists()) {
+        final files = await dir
+            .list()
+            .where((e) => e is File && e.path.split('/').last.startsWith('node_'))
+            .cast<File>()
+            .toList();
+        if (files.isNotEmpty) {
+          // 按文件名排序 = 按分片序号排序（node_00000 < node_00032）
+          files.sort((a, b) => a.path.compareTo(b.path));
+          final out = <StoredMessage>[];
+          for (final f in files) {
+            try {
+              final raw = await f.readAsString();
+              if (raw.trim().isEmpty) continue;
+              final decoded = jsonDecode(raw);
+              // 一代：node_*.json 是 JSONObject 数组
+              if (decoded is List) {
+                for (final e in decoded) {
+                  if (e is Map) {
+                    out.add(
+                        StoredMessage.fromJson(Map<String, dynamic>.from(e)));
+                  }
+                }
+              }
+            } catch (_) {
+              // 单个分片损坏不影响其它片（一代同语义）
+            }
+          }
+          return out;
+        }
+      }
+    } catch (_) {}
+
+    // ---- 2) 旧格式兼容：sessions/<id>.json 单文件 ----
+    try {
+      final f = await _legacySessionFile(id);
       if (!await f.exists()) return const [];
       final raw = await f.readAsString();
       if (raw.trim().isEmpty) return const [];
@@ -645,34 +734,85 @@ class SessionStore {
     }
   }
 
-  /// 保存会话消息。
+  /// 保存会话消息（**分片写入，照一代 SessionPersistence.writeSession**）。
   ///
-  /// 【会话文件格式（照一代，多了 savedAt 便于排障）】
-  ///   {
-  ///     "id": "...",
-  ///     "title": "...",        ← 一代有，这里也写（导入导出要用）
-  ///     "mode": "chat",        ← 一代有
-  ///     "savedAt": "...",      ← 二代扩展
-  ///     "messages": [...]
-  ///   }
+  /// 【目录结构】
+  ///   sessions/<id>/
+  ///     meta.json       {"id","title","mode","createAt","updateAt"}
+  ///     node_00000.json 第 0~31 条（JSONObject 数组）
+  ///     node_00032.json 第 32~63 条
+  ///
+  /// 【为什么每片单独原子写、不整体 rename】
+  ///   分片的目的就是「写一片不碰其它片」。整体拆成临时目录再 rename
+  ///   会把全部字节重写一遍，等于退回单文件的开销。
+  ///   单文件损坏只丢 32 条，且下面会自动清掉多余尾片。
   static Future<void> saveMessages(
     String id,
     List<StoredMessage> messages, {
     String? title,
     String mode = 'chat',
   }) async {
-    final f = await _sessionFile(id);
-    await _atomicWrite(
-      f,
-      jsonEncode({
-        'id': id,
-        // 一代一定有 title 字段；这里从索引里补
-        'title': title ?? (await _titleOf(id)),
-        if (mode != 'chat') 'mode': mode,
-        'savedAt': DateTime.now().toIso8601String(),
-        'messages': messages.map((m) => m.toJson()).toList(),
-      }),
-    );
+    final dir = await _sessionDir(id);
+    if (!await dir.exists()) await dir.create(recursive: true);
+
+    // ---- 1) meta.json（保留 createAt，照一代 readCreateAt）----
+    int createAt = DateTime.now().millisecondsSinceEpoch;
+    final metaFile = File('${dir.path}/meta.json');
+    try {
+      if (await metaFile.exists()) {
+        final old = jsonDecode(await metaFile.readAsString());
+        if (old is Map && old['createAt'] is int) {
+          createAt = old['createAt'] as int;
+        }
+      }
+    } catch (_) {}
+
+    final meta = jsonEncode({
+      'id': id,
+      'title': title ?? (await _titleOf(id)),
+      'mode': mode,
+      'createAt': createAt,
+      'updateAt': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _atomicWrite(metaFile, meta);
+
+    // ---- 2) 消息分片：每 chunkSize 条一个文件 ----
+    final total = messages.length;
+    final chunkCount = (total + chunkSize - 1) ~/ chunkSize;
+
+    for (var ci = 0; ci < chunkCount; ci++) {
+      final from = ci * chunkSize;
+      final to = (from + chunkSize) > total ? total : (from + chunkSize);
+      final slice = messages.sublist(from, to);
+      final payload = jsonEncode(slice.map((m) => m.toJson()).toList());
+      final f = File('${dir.path}/${_nodeFileName(ci)}');
+      // 分片也走原子写：进程被杀不会留下半个 JSON 让读取失败
+      await _atomicWrite(f, payload);
+    }
+
+    // ---- 3) 清掉多余旧分片（会话变短时，照一代 keep 逻辑）----
+    try {
+      final existing = await dir.list().toList();
+      for (final e in existing) {
+        if (e is! File) continue;
+        final name = e.path.split('/').last;
+        if (!name.startsWith('node_')) continue;
+        final idxStr = name.substring(5).replaceAll('.json', '');
+        final idx = int.tryParse(idxStr);
+        if (idx == null) continue;
+        if (idx >= chunkCount) {
+          try {
+            await e.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    // ---- 4) 迁移后清理旧单文件（避免下次读到脏数据）----
+    try {
+      final legacy = await _legacySessionFile(id);
+      if (await legacy.exists()) await legacy.delete();
+    } catch (_) {}
   }
 
   /// 从索引读标题（saveMessages 需要写进会话文件）。
