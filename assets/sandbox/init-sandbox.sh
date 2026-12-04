@@ -202,25 +202,28 @@ OSREL
   fi
 fi
 # ---- 主机名 + 欢迎横幅（Debian / Alpine 通用）----
-# 主机名统一成 agent-workspace：以前 rootfs 里是什么就用什么（Debian 是随机的
+# 主机名统一成 cocoon：以前 rootfs 里是什么就用什么（Debian 是随机的
 # 十六进制、Alpine 干脆没有），终端提示符和 hostname 命令输出很难看。
+# 【2026-12-04】从一代的 agent-workspace 改成 cocoon，与应用名统一。
 # 横幅写到 /etc/agentpad-banner.txt，交互 shell 启动时 cat 出来。
+# 【2026-12-04】横幅文字从一代的 AgentPad 改成 COCOON。
+#   只写 COCOON 不写 AI OS：后者太宽，手机窄屏上会折行，很难看。
+#   完整系统名仍在下面那行「Cocoon AI OS - PRoot Linux sandbox」。
 # 用带引号的 heredoc（<<'BANNER'）→ 内容完全字面，反斜杠和 $ 都不被展开。
 cat > "$ROOTFS_DIR/etc/agentpad-banner.txt" <<'BANNER'
- __        __         _                            _
- \ \      / /__  _ __| | __ _ ___ _ __   ___  ___| | __  ___
-  \ \ /\ / / _ \| '__| |/ _` / __| '_ \ / _ \/ __| |/ / / __|
-   \ V  V / (_) | |  | | (_| \__ \ |_) |  __/ (__|   <  \__ \
-    \_/\_/ \___/|_|  |_|\__,_|___/ .__/ \___|\___|_|\_\ |___/
-                                 |_|
+  ____ ___  ____ ___  ___  _   _
+ / ___/ _ \/ ___/ _ \/ _ \| \ | |
+| |  | | | | |  | | | | | |  \| |
+| |__| |_| | |__| |_| |_| | |\  |
+ \____\___/ \___\___/\___/|_| \_|
 BANNER
 
-echo "agent-workspace" > "$ROOTFS_DIR/etc/hostname"
+echo "cocoon" > "$ROOTFS_DIR/etc/hostname"
 
 # /etc/hosts 里也映射一份，否则有些工具解析不了自己的主机名
 touch "$ROOTFS_DIR/etc/hosts"
-if ! grep -q "agent-workspace" "$ROOTFS_DIR/etc/hosts" 2>/dev/null; then
-  printf '127.0.0.1\tagent-workspace\n::1\t\tagent-workspace\n' >> "$ROOTFS_DIR/etc/hosts"
+if ! grep -q "cocoon" "$ROOTFS_DIR/etc/hosts" 2>/dev/null; then
+  printf '127.0.0.1\tcocoon\n::1\t\tcocoon\n' >> "$ROOTFS_DIR/etc/hosts"
 fi
 
 if [ ! -f "$ROOTFS_DIR/linkerconfig/ld.config.txt" ]; then
@@ -253,7 +256,7 @@ if [ $# -eq 0 ]; then
   # 有时拿不到（需要 /proc/sys/kernel/hostname 的写入权限），直接读文件最稳。
   BANNER=""
   [ -f "$ROOTFS_DIR/etc/agentpad-banner.txt" ] && BANNER=$(cat "$ROOTFS_DIR/etc/agentpad-banner.txt")
-  HOST="agent-workspace"
+  HOST="cocoon"
   [ -s "$ROOTFS_DIR/etc/hostname" ] && HOST=$(cat "$ROOTFS_DIR/etc/hostname")
 
   # ⚠ 系统名必须从 **rootfs 里** 读，不能在宿主机读 /etc/os-release ——
