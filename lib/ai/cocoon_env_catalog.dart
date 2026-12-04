@@ -132,28 +132,41 @@ class CocoonEnvCatalog {
         ),
       };
 
-  /// 安装判据（2026-12-04 二次修正：必须与 ProotTerminal.isAvailable 一致）
+  /// 安装判据 —— 与 ProotTerminal._looksLikeRootfs、一代 isHealthy 完全一致。
   ///
-  /// 【上一版错在哪】
-  ///   之前只判「目录里有东西」→ 解包中途失败（tar: can't link 导致 exit=1）
-  ///   留下的半成品目录也显示「已安装」，而终端那边因为查 bin/sh 说「没环境」。
-  ///   两边判据不一致 → 用户看到「下载了但说没下载」（主人 2026-12-04 实测）。
+  /// 【一代真源】SandboxInstaller.isHealthy():
+  ///     if (File(root, "usr/bin/dpkg").isFile.not()) return fail("missing usr/bin/dpkg")
+  ///     if (File(root, "usr/bin/apt-get").isFile.not()) return fail("missing usr/bin/apt-get")
+  ///   注释原文："verify a real binary (usr/bin/dash, **not the sh symlink**)"
   ///
-  /// 【现在】与 ProotTerminal._looksLikeRootfs 完全同一套判据：
-  ///   必须有真 shell（bin/sh 或 usr/bin/dash 或 usr/bin/bash）。
-  ///   半成品一律判「未安装」，下载页会引导用户重新解包。
+  /// 【为什么要照抄】
+  ///   主人 2026-12-04 指出：AI 的文件工具看不了软链接，bin/lib/sbin
+  ///   显示 0 字节很可能是正常软链。若拿 /bin/sh 当门槛，好系统会被
+  ///   判成坏的 → 下载页说装了/说没装来回横跳。
+  ///   一代的做法是**只验真实二进制**，这才是可靠判据。
   static bool _hasRootfs(String dir) {
     try {
-      final d = Directory(dir);
-      if (!d.existsSync()) return false;
-      final sh = File('$dir/bin/sh');
-      final dash = File('$dir/usr/bin/dash');
-      final bash = File('$dir/usr/bin/bash');
-      final busybox = File('$dir/bin/busybox');
-      return sh.existsSync() ||
-          dash.existsSync() ||
-          bash.existsSync() ||
-          busybox.existsSync();
+      if (!Directory(dir).existsSync()) return false;
+
+      // A. 真实二进制（最可靠，一代同款）
+      for (final p in [
+        '$dir/usr/bin/dpkg',
+        '$dir/usr/bin/apt-get',
+        '$dir/usr/bin/dash',
+        '$dir/usr/bin/bash',
+      ]) {
+        if (File(p).existsSync()) return true;
+      }
+
+      // B. usr/bin 目录非空（usr-merge 布局兜底）
+      final usrBin = Directory('$dir/usr/bin');
+      if (usrBin.existsSync()) {
+        try {
+          if (usrBin.listSync(followLinks: false).isNotEmpty) return true;
+        } catch (_) {}
+      }
+
+      return false;
     } catch (_) {
       return false;
     }

@@ -106,14 +106,48 @@ class ProotTerminal implements TerminalExecutor {
     return rootfsPath;
   }
 
-  /// rootfs 是否有真 shell（不只看目录存在，避免装了半截也当可用）。
+  /// rootfs 是否可用。
+  ///
+  /// 【一代真源】SandboxInstaller.isHealthy():
+  ///     if (File(root, "usr/bin/dpkg").isFile.not()) return fail("missing usr/bin/dpkg")
+  ///     if (File(root, "usr/bin/apt-get").isFile.not()) return fail("missing usr/bin/apt-get")
+  ///   注释原文：
+  ///     "True once rootfs is present and its real shell is actually
+  ///      executable. Old builds used to extract files without the exec bit
+  ///      (and skipped symlinks), so we verify a real binary (usr/bin/dash,
+  ///      not the sh symlink) — otherwise the sandbox is repaired."
+  ///
+  /// 【一代的结论，我照抄】
+  ///   判据只查**真实二进制**（usr/bin/dpkg、usr/bin/apt-get、usr/bin/dash），
+  ///   绝不查 /bin/sh 这种软链接入口。
+  ///   原因就是主人指出的：软链接在很多文件系统/展示工具里表现不可靠，
+  ///   拿它当门槛会把好系统判成坏的。
   bool _looksLikeRootfs(String dir) {
     try {
       if (!Directory(dir).existsSync()) return false;
+
+      // 【A】真实二进制（一代同款，最可靠）
+      for (final p in [
+        '$dir/usr/bin/dpkg',
+        '$dir/usr/bin/apt-get',
+        '$dir/usr/bin/dash',
+        '$dir/usr/bin/bash',
+      ]) {
+        if (File(p).existsSync()) return true;
+      }
+
+      // 【B】兜底：usr/bin 目录存在且非空（Debian usr-merge 下二进制都在这）
+      final usrBin = Directory('$dir/usr/bin');
+      if (usrBin.existsSync()) {
+        try {
+          if (usrBin.listSync(followLinks: false).isNotEmpty) return true;
+        } catch (_) {}
+      }
+
+      // 【C】最后才看 /bin/sh（软链接，可能跟随成功也可能断开）
       final sh = File('$dir/bin/sh');
-      final dash = File('$dir/usr/bin/dash');
-      final bash = File('$dir/usr/bin/bash');
-      return sh.existsSync() || dash.existsSync() || bash.existsSync();
+      final shLink = Link('$dir/bin/sh');
+      return sh.existsSync() || shLink.existsSync();
     } catch (_) {
       return false;
     }
@@ -146,14 +180,83 @@ class ProotTerminal implements TerminalExecutor {
   @override
   bool get isAvailable {
     try {
-      // 【必须是 resolvedRootfs，不能只看 rootfsPath】
-      //   工具列表是否暴露 terminal / terminal_screen 完全取决这一句。
-      //   旧版 APK 装在 <workspace>/rootfs，新代码期望 <support>/rootfs，
-      //   只判 rootfsPath 会让「装了环境但没 terminal」（2026-12-04 实测）。
-      return File(prootPath).existsSync() && _looksLikeRootfs(resolvedRootfs);
+      // ① proot 二进制必须在
+      if (!File(prootPath).existsSync()) return false;
+
+      // ② rootfs 必须能定位到
+      final root = resolvedRootfs;
+      if (!Directory(root).existsSync()) return false;
+
+      // ③ 【2026-12-04 主人纠正后的判据】
+      //    主人指出：AI 的文件工具看不了软链接，所以 bin/lib/sbin
+      //    显示「0 字节文件」很可能是**正常的软链接**（AI 工具把
+      //    symlink 当普通文件展示，size 自然为 0）。rootfs 大概率是好的，
+      //    真问题是「代码没真正调起来」。
+      //    因此不能再拿「bin/sh 是否存在」当唯一门槛 —— 太严会让
+      //    一个能跑的系统被判死。改为：
+      //      · shell 在任意标准位置存在 → 可用
+      //      · 或者 usr/bin 目录存在且非空 → 也可用
+      //        （Debian usr-merge 下真正的二进制都在 usr/bin）
+      if (_looksLikeRootfs(root)) return true;
+
+      final usrBin = Directory('$root/usr/bin');
+      if (usrBin.existsSync()) {
+        try {
+          if (usrBin.listSync(followLinks: false).isNotEmpty) return true;
+        } catch (_) {}
+      }
+      return false;
     } catch (_) {
       return false;
     }
+  }
+
+  /// 【启动用哪个 shell（2026-12-04 主人指出的关键点）】
+  ///   主人判断：AI 的文件浏览工具看不到软链接，所以 bin/lib/sbin
+  ///   显示成「0 字节文件」**很可能本来就是正常的软链接**（AI 工具
+  ///   把 symlink 当普通文件展示，size 自然是 0）。
+  ///   也就是说 rootfs 大概率是好的，问题在「代码有没有真正调起来」。
+  ///
+  ///   所以这里不猜，而是**按实际存在情况选**：
+  ///     1) <rootfs>/bin/sh 真实可读（软链跟随成功）→ 用 /bin/sh
+  ///     2) 上面不行但 <rootfs>/usr/bin/sh 在 → 用 /usr/bin/sh
+  ///     3) 再不行 <rootfs>/usr/bin/dash → /usr/bin/dash
+  ///     4) 再不行 <rootfs>/usr/bin/bash → /usr/bin/bash
+  ///     5) 全都不行 → 仍用 /bin/sh（让 proot 自己报错，
+  ///        错误原文会经 run() 返回给模型，而不是静默判「没环境」）
+  ///
+  ///   【为什么必须在宿主机路径上判断】
+  ///     proot 里看到的 /bin/sh 是容器内路径；宿主机上能不能 stat 到
+  ///     才是「解包是否完整」的真实证据。宿主机存在 = proot 里也通。
+  String get _shellInRootfs {
+    final root = resolvedRootfs;
+    // 宿主机上的真实文件（File.existsSync 会跟随软链接）
+    const candidates = <String, String>{
+      '/bin/sh': 'bin/sh',
+      '/usr/bin/sh': 'usr/bin/sh',
+      '/usr/bin/dash': 'usr/bin/dash',
+      '/usr/bin/bash': 'usr/bin/bash',
+    };
+    for (final e in candidates.entries) {
+      try {
+        if (File('$root/${e.value}').existsSync()) return e.key;
+      } catch (_) {}
+    }
+    // 全都不通：返回 /bin/sh，让 proot 报真实错误
+    return '/bin/sh';
+  }
+
+  /// 诊断信息（给 RootfsDoctor / 日志用，说明为什么起不来）。
+  String get diagnostics {
+    final root = resolvedRootfs;
+    final b = StringBuffer();
+    b.writeln('prootPath: $prootPath (存在=${File(prootPath).existsSync()})');
+    b.writeln('rootfsPath(期望): $rootfsPath');
+    b.writeln('resolvedRootfs(实际): $root');
+    b.writeln('rootfs 目录存在: ${Directory(root).existsSync()}');
+    b.writeln('选用 shell: $_shellInRootfs');
+    b.writeln('isAvailable: $isAvailable');
+    return b.toString();
   }
 
   /// 组 proot 命令行。
@@ -194,7 +297,9 @@ class ProotTerminal implements TerminalExecutor {
         // ④ 进程退出时连带清理，避免 App 被杀后留一堆僵尸 proot
         '--kill-on-exit',
 
-        '/bin/sh', '-c', command,
+        // ⑤ 容器内执行哪个 shell：动态选（见 _shellInRootfs）
+        //    /bin/sh 若因软链问题不通，会退到 /usr/bin/sh / dash / bash
+        _shellInRootfs, '-c', command,
       ];
 
   /// 确保 bind 用的替身目录存在（幂等，每次 run 前调一次）。

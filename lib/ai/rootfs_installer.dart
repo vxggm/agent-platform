@@ -211,6 +211,24 @@ class RootfsInstaller {
       rethrow;
     }
 
+    // ---- 3.5) 修复顶层软链接（2026-12-04 真机实测的致命问题）----
+    //   现场证据（主人在 App 内让 AI 列目录拿到的）：
+    //     files/rootfs/ 下 bin、lib、sbin、lib64 都是 **0 字节普通文件**，
+    //     而 Debian rootfs 里它们本该是指向 usr/bin、usr/lib 的**软链接**。
+    //   后果：/bin/sh 不存在（它只是 usr/bin/sh 的软链入口）
+    //     → proot -r 起不来 → 终端工具永远「没环境」。
+    //
+    //   为什么 toybox tar 会写成空文件：
+    //     它在解 typeflag='2'（软链）条目时，若目标路径已作为普通文件存在
+    //     （上一轮失败残留 / tar 自身的软链处理缺陷），会退化成写空文件；
+    //     上一轮 can't link 中途 exit 也可能让这些条目根本没被当成软链处理。
+    //
+    //   修法：解包完主动重建这几个关键顶层软链。它们的目标在 Debian
+    //   usr-merge 布局里是固定的，不依赖 tar 是否成功处理过。
+    onProgress(const InstallProgress(InstallPhase.extracting,
+        message: '修复系统目录软链接…'));
+    await _repairTopLevelSymlinks(base);
+
     // ---- 4) 收工（成功才删包）----
     // 【为什么成功才删】解包失败时保留包，下次点按钮直接复用，
     //   不用再等 177MB 下载（run#115 这次 chown 报错就是这样白等的）。
@@ -471,6 +489,78 @@ class RootfsInstaller {
       'error': '解包失败（${attempts.length} 条通路均不成立）：${failures.join(' | ')}'
           '${isXz && (xzTool.isEmpty || !File(xzTool).existsSync()) ? ' —— 注意：当前没有 xz 解码器，请换 tar.gz 源，或把 libxz.so 放回 jniLibs' : ''}',
     });
+  }
+
+  // ==========================================================
+  // 修复顶层软链接（Debian usr-merge 布局）
+  // ==========================================================
+
+  /// Debian 12/13 的 usr-merge 布局：这四个顶层项**必须**是指向 usr/*
+  /// 的软链接，而不是真实目录、更不是空文件。
+  ///
+  /// 【为什么不能靠 tar】
+  ///   真机实测：toybox tar 解出来它们是 0 字节普通文件。原因可能是
+  ///   tar 对已存在路径的软链条目降级处理，或上一轮中途 exit 的残留。
+  ///   这些链接的目标是固定不变的，直接自己建最可靠。
+  ///
+  /// 【幂等】已经是正确软链就跳过；是文件/目录就删掉重建；
+  ///   完全不碰已经正确的符号链接，避免无谓 IO。
+  static Future<void> _repairTopLevelSymlinks(String base) async {
+    // 链接名 → 目标（相对路径，Debian 官方就是这么写的）
+    const links = <String, String>{
+      'bin': 'usr/bin',
+      'sbin': 'usr/sbin',
+      'lib': 'usr/lib',
+      'lib64': 'usr/lib64',
+    };
+
+    for (final e in links.entries) {
+      final name = e.key;
+      final target = e.value;
+      final linkPath = '$base/$name';
+      final targetPath = '$base/$target';
+
+      try {
+        // 目标目录不存在就没意义（例如 32 位 rootfs 可能没有 lib64）
+        if (!Directory(targetPath).existsSync()) {
+          continue;
+        }
+
+        final link = Link(linkPath);
+        final file = File(linkPath);
+        final dir = Directory(linkPath);
+
+        // 已经是正确软链 → 跳过
+        if (link.existsSync()) {
+          try {
+            if (link.targetSync() == target) continue;
+          } catch (_) {}
+        }
+
+        // 删掉现状（软链 / 空文件 / 目录都删）
+        try {
+          if (link.existsSync()) {
+            link.deleteSync();
+          } else if (file.existsSync()) {
+            file.deleteSync();
+          } else if (dir.existsSync()) {
+            // 真实目录：Debian usr-merge 下不该是目录。
+            // 但保命起见先看里面有没有东西；空目录删，非空则放弃并保留原状。
+            final empty = dir.listSync(followLinks: false).isEmpty;
+            if (!empty) continue;
+            dir.deleteSync();
+          }
+        } catch (_) {
+          continue; // 删不掉就不动它，别把 rootfs 搞坏
+        }
+
+        // 建软链
+        Link(linkPath).createSync(target);
+      } catch (_) {
+        // 单个链接失败不阻断整体：至少其它几个能建上。
+        // 真全失败的话，后面的 isAvailable 判据会如实报「没环境」。
+      }
+    }
   }
 
   static String _mb(int bytes) => (bytes / 1048576).toStringAsFixed(1);
