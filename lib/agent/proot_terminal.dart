@@ -47,6 +47,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show rootBundle;
+
+import '../data/app_log.dart';
 import 'shared_pty_ffi.dart';
 import 'tool_registry.dart' show TerminalExecutor;
 
@@ -170,11 +173,93 @@ class ProotTerminal implements TerminalExecutor {
   String get _shmDir => '$_base/shm';
 
   /// 惰性加载共享终端 so（给终端 UI 用，非本执行器路径）。
+  ///
+  /// 【2026-12-04 关键修复：必须注入 launcher】
+  ///   旧代码 `SharedTerminal.tryLoad(ptySoPath!)` 只给了 so 路径，
+  ///   SharedTerminal 就自己拼 `/bin/sh -c "<cmd>"` —— 那是 **Android
+  ///   宿主 shell**（uid=u0_a616），命令根本没进 proot 容器。主人看到
+  ///   AI 报告「没有 python3、没有 curl、内存紧张」，其实那是手机本身。
+  ///   现在把「怎么起进程」交给 init-sandbox.sh（一代三个月的成果）。
   SharedTerminal? get shared {
     if (_shared == null && ptySoPath != null) {
-      _shared = SharedTerminal.tryLoad(ptySoPath!);
+      _shared = SharedTerminal.tryLoad(
+        ptySoPath!,
+        launcher: _launchViaSandboxScript,
+      );
     }
     return _shared;
+  }
+
+  /// 【启动器实现：走 init-sandbox.sh，绝不自己拼 proot 参数】
+  ///
+  /// 【为什么必须走脚本而不是直接 exec proot】
+  ///   一代 init-sandbox.sh 里有 11 个系统目录 bind（/apex /system
+  ///   /vendor /linkerconfig/* ...）、TMPDIR 全套、--link2symlink、
+  ///   --sysvipc、-L、Alpine busybox applet 名修正。
+  ///   二代自己拼的那份**只 bind 了 /proc /sys /dev** —— 容器里的
+  ///   动态链接器找不到 Android 的系统库，程序起不来，这就是
+  ///   「进不去系统包」的真正原因。
+  ///
+  /// 【脚本参数顺序（照一代）】
+  ///   init-sandbox.sh <PREFIX> <ROOTFS_DIR> <NATIVE_LIB_DIR> [PROJECT_DIR] [cmd...]
+  TerminalLauncher _launchViaSandboxScript(String command) {
+    final script = _sandboxScriptPath;
+    final nativeDir = File(prootPath).parent.path;
+    return (
+      executable: '/system/bin/sh',
+      args: <String>[
+        script,
+        _prefixDir,        // PREFIX：可写临时区
+        resolvedRootfs,    // ROOTFS_DIR
+        nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
+        _base,             // PROJECT_DIR（工作区，bind 进容器）
+        command,           // 有 cmd = 命令模式；无 = 交互 shell
+      ],
+      cwd: '/',
+      // 【不覆盖环境】脚本自己会设 LD_LIBRARY_PATH / TMPDIR / PROOT_*。
+      //   若这里再传一份，会盖掉脚本里的设置，proot 找不到 talloc。
+      env: null,
+    );
+  }
+
+  /// PREFIX：可写临时区（proot 的 tmp/public 都放这）。
+  ///   放 rootfs 同级，避免与 rootfs 混淆。
+  String get _prefixDir => '$_base/sandbox';
+
+  /// init-sandbox.sh 在磁盘上的路径（从 assets 释放）。
+  String get _sandboxScriptPath => '$_prefixDir/init-sandbox.sh';
+
+  /// 【把 init-sandbox.sh 从 assets 释放到磁盘（幂等）】
+  ///
+  /// 【为什么必须释放而不是直接跑 assets 里的】
+  ///   assets 在 APK 内部，/system/bin/sh 无法直接 exec 一个 APK 内的
+  ///   路径。必须先落到真实文件系统。
+  ///
+  /// 【为什么放 $_prefixDir 而不是 filesDir 根】
+  ///   脚本里 PREFIX 参数也指向同一目录：tmp/ 和 public/ 都建在这下面，
+  ///   脚本和它的运行时目录在一起，清理时一起删，不会散落。
+  ///
+  /// 【什么时候调】
+  ///   run() / runStructured() 入口都调一次。已存在就跳过（幂等），
+  ///   代价只是一次 existsSync。
+  Future<void> _ensureSandboxScript() async {
+    try {
+      final dir = Directory(_prefixDir);
+      if (!dir.existsSync()) await dir.create(recursive: true);
+
+      final f = File(_sandboxScriptPath);
+      // 已存在且非空 → 直接用（避免每次覆盖导致时间戳变化）
+      if (f.existsSync() && f.lengthSync() > 1000) return;
+
+      final data = await rootBundle.load('assets/sandbox/init-sandbox.sh');
+      await f.writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        flush: true,
+      );
+      appLog.i('agent', 'init-sandbox.sh 已释放 → ${f.path} (${f.lengthSync()} B)');
+    } catch (e) {
+      appLog.w('agent', '释放 init-sandbox.sh 失败：$e');
+    }
   }
 
   @override
@@ -353,6 +438,7 @@ class ProotTerminal implements TerminalExecutor {
   @override
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     await _ensureBindDirs();
+    await _ensureSandboxScript();   // ← 必须先有脚本才能进容器
 
     // 【主通道：共享 pty（照一代 TerminalService.executeOnSharedPty）】
     //   AI 的命令打进与用户终端 UI 相同的那条 pty：

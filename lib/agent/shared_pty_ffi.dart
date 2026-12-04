@@ -105,6 +105,28 @@ class PtySession {
   }
 }
 
+/// 【进程启动器：必须由调用方注入，绝不允许 SharedTerminal 自己猜】
+///
+/// [executable] 要 exec 的程序（Android = libproot.so 绝对路径）
+/// [args]       参数，**不含 argv[0]**
+/// [cwd]        子进程工作目录
+/// [env]        环境变量（null = 继承宿主）
+///
+/// 【2026-12-04 为什么必须外置】
+///   旧版 _runOneShot 硬写 `/bin/sh -c "<cmd>"`，spawn 出来的是
+///   **Android 宿主 shell**（uid=u0_a616、PATH 只有 /system/bin）。
+///   AI 执行命令后拿到的是「没有 python3、没有 curl、内存紧张」——
+///   那是**手机本身**，不是 Cocoon。主人明明装好了系统，却被告知
+///   环境不全，极具误导性。
+///   现在「怎么起进程」完全由 ProotTerminal 的 prootArgs 决定，
+///   本类只做 pty 读写，没有任何自己拼命令的代码。
+typedef TerminalLauncher = ({
+  String executable,
+  List<String> args,
+  String cwd,
+  Map<String, String>? env,
+});
+
 /// C 函数绑定集合。
 class _ShxBinds {
   _ShxBinds._(ffi.DynamicLibrary lib)
@@ -134,7 +156,7 @@ class _ShxBinds {
 ///   用户在终端 UI 里能看到 AI 在跑什么、可以打断；输出镜像
 ///   同时喂给模型 —— 这是「共享」的全部意义。
 class SharedTerminal implements TerminalExecutor {
-  SharedTerminal._(this._lib, this._bind);
+  SharedTerminal._(this._lib, this._bind, this._launcher);
 
   /// 【诊断】共享 pty 终端状态。
   ///   注意：不要引用不存在的字段（2026-12-04 曾误写 _opened 导致编译失败）。
@@ -151,14 +173,24 @@ class SharedTerminal implements TerminalExecutor {
   final ffi.DynamicLibrary _lib;
   final _ShxBinds _bind;
 
+  /// 进程启动器（由 ProotTerminal 注入；null = 无法启动，直接报错不降级）。
+  final TerminalLauncher Function(String command)? _launcher;
+
   static SharedTerminal? _instance;
 
   /// 尝试加载。失败返回 null（平台不支持 / so 未部署）。
-  static SharedTerminal? tryLoad(String soPath) {
+  ///
+  /// [launcher] 必须由 ProotTerminal 注入（把 prootArgs 包一层）。
+  ///   传 null = 能读写已有会话但无法新建 —— run() 会明确报错，
+  ///   **绝不退回宿主 shell**。
+  static SharedTerminal? tryLoad(
+    String soPath, {
+    TerminalLauncher Function(String command)? launcher,
+  }) {
     if (_instance != null) return _instance;
     try {
       final lib = ffi.DynamicLibrary.open(soPath);
-      _instance = SharedTerminal._(lib, _ShxBinds._(lib));
+      _instance = SharedTerminal._(lib, _ShxBinds._(lib), launcher);
       return _instance;
     } catch (_) {
       return null;

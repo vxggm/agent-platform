@@ -124,3 +124,8 @@ flutter:
   assets:
     - assets/icons/
     - assets/branding/
+    # 【沙箱启动脚本（2026-12-04 从一代移植）】
+    #   没有它就无法进入 proot 容器 —— 旧的 SharedTerminal 会退回
+    #   Android 宿主 shell，AI 报出「没有 python3 / u0_a616」这种
+    #   手机本身的信息，看起来像系统没装。
+    - assets/sandbox/
