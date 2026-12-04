@@ -215,20 +215,61 @@ class SharedTerminal implements TerminalExecutor {
     return _collectOutput(session, timeoutMs);
   }
 
-  /// 一次性会话：spawn -c 后轮询读，超时或退出即返回。
+/// 一次性会话：用注入的 launcher 起进程，轮询读，超时或退出即返回。
+  ///
+  /// 【2026-12-04 关键修复：必须用 _launcher，不能硬写 /bin/sh】
+  ///   旧代码：
+  ///     final sh = _cStr('/bin/sh');
+  ///     final argv = _cPtrArray([sh, _cStr('-c'), _cStr(command), nullptr]);
+  ///     _bind.spawn(master, sh, argv, _cStr('/'), nullptr);
+  ///   spawn 出来的是 **Android 宿主 /bin/sh** —— uid=u0_a616、
+  ///   PATH 只有 /system/bin、没有 python3/curl/git。AI 执行命令后
+  ///   拿到的是手机本身的信息，然后当成「用户的环境」报告，
+  ///   主人明明装好了 Cocoon 却被告知环境不全。这就是那个 bug。
+  ///
+  ///   现在用 _launcher：ProotTerminal 提供的启动参数是
+  ///     exec(/system/bin/sh, [init-sandbox.sh, PREFIX, ROOTFS, NATIVELIB, WS, cmd])
+  ///   由 init-sandbox.sh 做 11 个系统 bind + proot -r rootfs -0
+  ///   --link2symlink --sysvipc -L，命令真正跑在容器里。
+  ///
+  ///   launcher 为 null（未注入）→ 明确报错，**绝不降级**。
   Future<String> _runOneShot(String command, int timeoutMs) async {
+    final mk = _launcher;
+    if (mk == null) {
+      return '错误：共享终端未配置启动器，无法执行命令。\n'
+          '（内部配置问题：TerminalLauncher 未注入。'
+          '请把本行反馈给开发者。）';
+    }
+
+    final TerminalLauncher l;
+    try {
+      l = mk(command);
+    } catch (e) {
+      return '错误：构造启动参数失败：$e';
+    }
+
     final master = _bind.open();
     if (master < 0) return '错误：pty open 失败';
 
-    // /bin/sh -c "command"（proot 容器内已保证 /bin/sh 存在）
-    final sh = _cStr('/bin/sh');
-    final dashC = _cStr('-c');
-    final cmd = _cStr(command);
-    final argv = _cPtrArray([sh, dashC, cmd, ffi.nullptr]);
-    final cwd = _cStr('/');
+    // ---- 组 argv：executable 作 argv[0]，后面跟 launcher 给的 args ----
+    final exe = _cStr(l.executable);
+    final argv = _cPtrArray([
+      _cStr(l.executable), // argv[0]
+      for (final a in l.args) _cStr(a),
+      ffi.nullptr,
+    ]);
+    final cwd = _cStr(l.cwd);
+    final env = l.env == null
+        ? ffi.nullptr
+        : _cPtrArray([
+            for (final e in l.env!.entries) _cStr('${e.key}=${e.value}'),
+            ffi.nullptr,
+          ]);
 
-    final pid = _bind.spawn(master, sh, argv, cwd, ffi.nullptr);
-    if (pid < 0) return '错误：pty spawn 失败';
+    final pid = _bind.spawn(master, exe, argv, cwd, env);
+    if (pid < 0) {
+      return '错误：pty spawn 失败（exec ${l.executable}）';
+    }
 
     final session = PtySession._(_bind, master, pid, _lib);
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
