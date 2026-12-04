@@ -67,10 +67,35 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   void _check() {
     final card = _card;
     if (card == null) return;
+    final dir = _rootfsDir;
+
+    // 【真实诊断】不靠猜，把关键事实摆到页面上。
+    //   主人没有 root，看不到 /data/user/0/... 里的东西，
+    //   所以页面必须自己把「路径 + 有几个文件 + shell 在不在」写出来，
+    //   这样「下载了却说没环境」能一眼定位到底哪一步没成。
+    String diag;
+    try {
+      final d = Directory(dir);
+      if (!d.existsSync()) {
+        diag = 'rootfs 目录不存在';
+      } else {
+        final n = d.listSync(followLinks: false).length;
+        final hasSh = File('$dir/bin/sh').existsSync() ||
+            File('$dir/usr/bin/dash').existsSync() ||
+            File('$dir/usr/bin/bash').existsSync();
+        diag = '顶层 $n 项 · shell ${hasSh ? "已就位" : "缺失（解包未完成）"}';
+      }
+    } catch (e) {
+      diag = '读取失败：$e';
+    }
+
     setState(() {
-      _installed = card.installed(_rootfsDir);
+      _installed = card.installed(dir);
+      _diagText = diag;
     });
   }
+
+  String _diagText = '';
 
   /// rootfs 是**全局共享**的（App 私有 ext4），与当前工作区无关。
   String? _supportDir;

@@ -26,6 +26,7 @@ import 'dart:io' show File, Directory, Platform;
 
 import 'package:flutter/foundation.dart';
 
+import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'tool_types.dart';
 
@@ -44,6 +45,9 @@ class ToolRegistry {
     required this.workspaceDir,
     this.terminal,
     this.onPlanChanged,
+    this.rootfsHint = '',
+    this.rootfsAlternatives = const [],
+    this.cacheDirHint,
   });
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
@@ -54,6 +58,17 @@ class ToolRegistry {
 
   /// plan 变化回调（UI 刷任务面板用，对应一代 onPlanChanged）。
   final VoidCallback? onPlanChanged;
+
+  /// 【诊断用】期望的 rootfs 路径。
+  ///   terminal 不可用时，RootfsDoctor 拿它去现场扫描并生成报告，
+  ///   让模型能自己看清「到底是没下载、还是解了一半」。
+  final String rootfsHint;
+
+  /// 【诊断用】其它可能存放 rootfs 的位置（旧版残留）。
+  final List<String> rootfsAlternatives;
+
+  /// 【诊断用】下载包缓存目录（判断「包已下载但未解包」）。
+  final String? cacheDirHint;
 
   /// 屏幕控制工具（有权限服务连接时可用；null = 未注册/平台不支持）。
   ScreenControlTool? screenControl;
@@ -166,15 +181,34 @@ class ToolRegistry {
             );
           }
           if (!t.isAvailable) {
+            // 【直接给 AI 一份现场诊断报告（主人 2026-12-04 定案）】
+            //   以前只说「没环境」，AI 只能干巴巴转告用户；用户没 root
+            //   又看不到 /data/user/0/... 里到底有什么 → 双方都瞎。
+            //   现在 Dart 侧现场扫描 rootfs，把真实目录情况写进工具返回，
+            //   AI 自己就能判断：没下载？解了一半？还是路径不对？
+            String report = '';
+            try {
+              report = RootfsDoctor.diagnose(
+                expectedPath: rootfsHint.isNotEmpty ? rootfsHint : '（未知）',
+                altPaths: rootfsAlternatives,
+                cacheDir: cacheDirHint,
+              );
+            } catch (e) {
+              report = '诊断生成失败：$e';
+            }
             return ToolResult(
               id: call.id,
               name: call.name,
-              content: '错误：终端环境尚未安装，命令无法执行。\n'
-                  '解决办法：请用户在 App 内打开「设置 → 下载环境」，'
-                  '点「下载并安装」把 Cocoon AI OS 装好（约 225 MB），'
-                  '装完再让我重试这条命令。\n'
-                  '（在此期间我仍可用 read_file / write_file / edit_file / '
-                  'list_files 读写工作区文件。）',
+              content: '错误：终端环境尚未安装，命令无法执行。\n\n'
+                  '$report\n\n'
+                  '--- 给你的行动建议 ---\n'
+                  '1. 把上面报告里的「结论」原样转告用户（不要自己编原因）。\n'
+                  '2. 如果需要安装：让用户打开「设置 → 下载环境」，'
+                  '点「下载并安装」装好 Cocoon AI OS（约 225 MB）后重试。\n'
+                  '3. 如果报告里写「包已下载但没解开」：告诉用户直接重新点'
+                  '安装即可，**不用重新下载**（包已缓存在本地）。\n'
+                  '4. 在此期间你仍可用 read_file / write_file / edit_file / '
+                  'list_files 读写工作区文件。',
             );
           }
           final cmd = '${a['command'] ?? ''}';

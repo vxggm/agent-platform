@@ -132,19 +132,28 @@ class CocoonEnvCatalog {
         ),
       };
 
-  /// 安装判据（2026-12-04 主人定案：不校验具体文件路径）
+  /// 安装判据（2026-12-04 二次修正：必须与 ProotTerminal.isAvailable 一致）
   ///
-  /// 【为什么改成只看目录非空】
-  ///   之前硬编码 `/usr/bin/apt-get`、`/bin/sh` 这些绝对路径，
-  ///   Debian 大版本一换路径就变，判据误判 → 页面显示「未安装」、
-  ///   已装好的 rootfs 被当成没装，用户还得重下 141MB。
-  ///   现在只认「rootfs 目录存在且里面有东西」，够了。
+  /// 【上一版错在哪】
+  ///   之前只判「目录里有东西」→ 解包中途失败（tar: can't link 导致 exit=1）
+  ///   留下的半成品目录也显示「已安装」，而终端那边因为查 bin/sh 说「没环境」。
+  ///   两边判据不一致 → 用户看到「下载了但说没下载」（主人 2026-12-04 实测）。
+  ///
+  /// 【现在】与 ProotTerminal._looksLikeRootfs 完全同一套判据：
+  ///   必须有真 shell（bin/sh 或 usr/bin/dash 或 usr/bin/bash）。
+  ///   半成品一律判「未安装」，下载页会引导用户重新解包。
   static bool _hasRootfs(String dir) {
     try {
       final d = Directory(dir);
       if (!d.existsSync()) return false;
-      // 解包完必然有大量文件；空目录 = 没装或解包失败
-      return d.listSync(followLinks: false).isNotEmpty;
+      final sh = File('$dir/bin/sh');
+      final dash = File('$dir/usr/bin/dash');
+      final bash = File('$dir/usr/bin/bash');
+      final busybox = File('$dir/bin/busybox');
+      return sh.existsSync() ||
+          dash.existsSync() ||
+          bash.existsSync() ||
+          busybox.existsSync();
     } catch (_) {
       return false;
     }

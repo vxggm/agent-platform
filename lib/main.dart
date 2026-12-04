@@ -697,8 +697,23 @@ class _RootHostState extends State<_RootHost> {
         // ---- Android：proot + 全局 rootfs + 会话工作区 ----
         final d = await NativeDeployer.deploy();
         if (d == null) return;
+
+        // 诊断用：把 rootfs 的真实路径与备选位置交给 ToolRegistry。
+        //   这样 terminal 不可用时，AI 能拿到一份现场扫描报告，
+        //   而不是只看到一句「没环境」。
+        String cacheDir = '';
+        try {
+          cacheDir = (await getTemporaryDirectory()).path;
+        } catch (_) {}
+
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
+          rootfsHint: rootfs,
+          rootfsAlternatives: [
+            '$support.path/workspace/rootfs',
+            '$support.path/workspaces/rootfs',
+          ],
+          cacheDirHint: cacheDir.isEmpty ? null : cacheDir,
           terminal: ProotTerminal(
             prootPath: d.prootPath,
             rootfsPath: rootfs,       // ← 全局共享

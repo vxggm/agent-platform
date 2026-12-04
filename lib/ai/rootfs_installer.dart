@@ -195,7 +195,21 @@ class RootfsInstaller {
     // ---- 3) 解包（isolate，主线程不冻结）----
     onProgress(const InstallProgress(InstallPhase.extracting,
         message: '解包 rootfs…（4 万+ 文件，约 1-3 分钟）'));
-    await _extract(tarFile.path, base, xzToolPath, onProgress);
+    try {
+      await _extract(tarFile.path, base, xzToolPath, onProgress);
+    } catch (e) {
+      // 【解包失败必须清掉半成品】
+      //   2026-12-04 主人踩到的坑：tar 因 can't link 中途 exit=1，
+      //   目录里留了一半文件 → 下载页判「已安装」（当时只看目录非空），
+      //   而终端查 bin/sh 判「没环境」→ 用户看到「下载了却说没下载」。
+      //   现在：失败就删干净，绝不留半成品冒充已安装。
+      //   tar 包本身保留（下次点按钮直接复用，不用重下 225MB）。
+      try {
+        final d = Directory(base);
+        if (d.existsSync()) await d.delete(recursive: true);
+      } catch (_) {}
+      rethrow;
+    }
 
     // ---- 4) 收工（成功才删包）----
     // 【为什么成功才删】解包失败时保留包，下次点按钮直接复用，
