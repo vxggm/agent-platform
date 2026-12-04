@@ -331,12 +331,6 @@ class _LiveChatPageState extends State<LiveChatPage> {
     if (text.trim().isEmpty && _pendingImages.isEmpty) return;
     if (widget.controller.isBusy) return;
 
-    // 【必须深拷贝】
-    //   2026-12-04 主人反馈「第二次发图片变成空格」。
-    //   List<String>.from 只复制引用列表本身，元素是 String（不可变）没问题，
-    //   但这里真正的坑是：清空 _pendingImages 之后，如果 sendWithImages
-    //   内部或 UI 侧仍然拿 _pendingImages 去取 —— 就会是空。
-    //   现在显式复制成**局部不可变快照**，并在清空前后都只引用快照。
     final images = List<String>.unmodifiable(_pendingImages);
     final sendingText = text;
 
@@ -344,6 +338,25 @@ class _LiveChatPageState extends State<LiveChatPage> {
     setState(() => _pendingImages.clear());
 
     await widget.controller.sendWithImages(sendingText, images);
+
+    // 【诊断对比】UI 层刚发的图片数 vs 真正发出去的 wire 图片数。
+    //   主人反馈「UI 显示发出了但 AI 收不到」，肉眼看不出差在哪一层，
+    //   所以直接把两个数字摆出来：
+    //     UI 1 / wire 0  → 转换层丢了（代码问题）
+    //     UI 1 / wire 1  → 已经发到网关，问题在模型/中转侧
+    if (!mounted) return;
+    final uiCount = images.length;
+    final wireCount = widget.controller.lastWireImageCount;
+    if (uiCount > 0) {
+      final kb = (widget.controller.lastWireImageBytes / 1024).toStringAsFixed(0);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text(
+          '图片诊断：UI 发出 $uiCount 张 → 实际请求里 $wireCount 张'
+          '（共 $kb KB）',
+        ),
+      ));
+    }
   }
 
   /// 打开加号工具面板（照一代 ChatToolsSheet）。

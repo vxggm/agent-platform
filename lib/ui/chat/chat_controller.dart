@@ -547,6 +547,101 @@ class ChatController extends ChangeNotifier {
     await _startAssistantTurn();
   }
 
+  /// 【诊断】最近一次真正发给模型的请求里，有多少张图片。
+  ///
+  /// 【为什么需要它（2026-12-04 主人实测）】
+  ///   主人：「UI 上面都显示那个图片发送出去了，但 AI 压根收不到」
+  ///         「每个对话只要发送过一次之后，第二次都无法发送」
+  ///   可能存在两种状态，肉眼完全分不清：
+  ///     · UI 层 _messages 里有 ImagePart（缩略图能显示）
+  ///     · 真正发出去的 wire 里有没有 image_url（模型看到的）
+  ///   这个字段就是后者 —— 由 wire 消息实际统计得出，不是猜。
+  ///   UI 把它显示在 SnackBar 上，一眼就能对比：
+  ///     「UI 有 1 张，wire 有 0 张」→ 就是转换层丢了；
+  ///     「wire 有 1 张但模型说没看到」→ 才轮到网关/模型端。
+  int lastWireImageCount = 0;
+
+  /// 最近一次 wire 里图片的粗略字节量（base64 长度），用于判断是否超大。
+  int lastWireImageBytes = 0;
+
+  /// 统计一组 wire 消息里的图片数量与体量。
+  void _measureWire(List<Map<String, dynamic>> wire) {
+    var count = 0;
+    var bytes = 0;
+    for (final m in wire) {
+      final c = m['content'];
+      if (c is List) {
+        for (final part in c) {
+          if (part is Map && part['type'] == 'image_url') {
+            count++;
+            final u = (part['image_url'] as Map?)?['url'];
+            if (u is String) bytes += u.length;
+          }
+        }
+      }
+    }
+    lastWireImageCount = count;
+    lastWireImageBytes = bytes;
+  }
+
+  /// 把一条 ChatMessage 转成「协议无关的多模态 wire 结构」。
+  ///
+  /// 【为什么不能直接复用 AiClient._toOpenAiMessage】
+  ///   那个是 AiClient 私有方法，且只在「纯流式路径」被调用
+  ///   （messages.map(_toOpenAiMessage)）。Agent 循环走的是
+  ///   AgentLoop → _client.completeWithTools(msgs, ...)，
+  ///   那里 msgs 已经是 List<Map>，不再经过 _toOpenAiMessage。
+  ///   所以这里必须自己产一份**格式等价**的结构。
+  ///
+  /// 【格式对齐 ai_client.dart:168 _toOpenAiMessage】
+  ///   · 纯文本 → 'content': '字符串'（兼容性最好，也省 token）
+  ///   · 有图片 → 'content': [ {text}, {image_url:{url}} ... ]
+  ///   · assistant 端的 ToolPart → 'tool_calls'
+  Map<String, dynamic> _toWireMessage(ChatMessage m) {
+    final texts = m.message.parts.whereType<TextPart>().map((p) => p.text).join();
+    final images = m.message.parts.whereType<ImagePart>().toList();
+    final tools = m.message.parts.whereType<ToolPart>().toList();
+
+    final map = <String, dynamic>{
+      'role': m.isUser ? 'user' : 'assistant',
+    };
+
+    if (images.isEmpty) {
+      map['content'] = texts;
+    } else {
+      map['content'] = <Map<String, dynamic>>[
+        if (texts.isNotEmpty) {'type': 'text', 'text': texts},
+        for (final img in images)
+          {
+            'type': 'image_url',
+            'image_url': {
+              // 图片可能是 data URL 或裸 base64，统一成 data URL
+              'url': img.url.startsWith('data:')
+                  ? img.url
+                  : 'data:image/png;base64,${img.url}',
+            },
+          },
+      ];
+    }
+
+    // assistant 侧的工具调用也要回传（否则模型看不到自己调过什么）
+    if (tools.isNotEmpty) {
+      map['tool_calls'] = [
+        for (final t in tools)
+          {
+            'id': t.toolCallId,
+            'type': 'function',
+            'function': {
+              'name': t.toolName,
+              'arguments': t.input,
+            },
+          },
+      ];
+    }
+
+    return map;
+  }
+
   /// 发起一轮助手回复（建占位 + 订阅流 + 收尾）。
   ///
   /// 【为什么抽出来】
@@ -714,21 +809,36 @@ class ChatController extends ChangeNotifier {
     final completer = Completer<void>();
     _completer = completer;
 
-    // 会话历史 → 协议无关消息数组（TextPart 拼正文，图片走注释占位——
-    // 工具循环以文本为主，多模态历史在纯流式路径已支持）
+    // 会话历史 → 协议无关消息数组
+    //
+    // 【2026-12-04 致命修复：必须带图片，不能只给文本】
+    //   主人反馈「第一次能发图，之后发都不带图片」。
+    //   根因就是这里：原代码只放 'content': m.text，
+    //   ImagePart 全部丢弃。而 Agent 工具一旦注册成功
+    //   （_startAssistantTurn 里 registry.specs().isNotEmpty），
+    //   **所有请求都走这条 Agent 分支**，于是：
+    //     · 环境没装、Agent 未注册 → 走纯流式路径 → 图片正常 ✅
+    //     · 环境装好、Agent 激活 → 走这里 → 图片全丢 ❌
+    //   完全对上「第一次可以、之后都不带」的现象。
+    //
+    //   修法：把每条消息转成 OpenAI 多模态结构
+    //     content = [ {'type':'text','text':...}, {'type':'image_url','image_url':{'url':dataUrl}} ]
+    //   纯文本消息仍然只给字符串（省 token，也避免部分网关对
+    //   单元素数组挑剔）。
     final history = <Map<String, dynamic>>[
       for (final m in _messages)
-        if (m.id != assistantId)
-          {
-            'role': m.isUser ? 'user' : 'assistant',
-            'content': m.text,
-          },
+        if (m.id != assistantId) _toWireMessage(m),
     ];
 
     final loop = AgentLoop(
       registry: registry,
       wire: _wireOf(config.kind),
       requestFn: (msgs, wireTools, {onChunk}) async {
+        // 【诊断】在真正发请求这一刻统计 wire 里的图片数。
+        //   这是模型实际会看到的字节 —— 不是 UI 层状态。
+        try {
+          _measureWire(msgs);
+        } catch (_) {}
         final resp = await _client.completeWithTools(msgs, wireTools, config,
             onChunk: onChunk);
         // 用量统计：usage 由流式 chunk 收集，估算兜底照 _subtitleWithUsage

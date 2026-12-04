@@ -135,15 +135,40 @@ class AgentLoop {
   final List<Map<String, dynamic>> messages = [];
 
   /// 跑一轮 Agent。事件经 [onEvent] 逐个吐给 UI。
+  ///
+  /// [userText] 纯文本用户消息。**多模态（图片）必须走 [runWithMessage]**，
+  ///   否则图片会被这里的纯文本 user 消息覆盖掉。
   Future<void> run(
     String userText, {
     void Function(AgentEvent event)? onEvent,
   }) async {
+    await runWithMessage(
+      {'role': 'user', 'content': userText},
+      onEvent: onEvent,
+    );
+  }
+
+  /// 【多模态入口】用一条**完整的 wire 消息**起跑。
+  ///
+  /// 【为什么必须另开一个方法（2026-12-04 主人实测的根因）】
+  ///   主人：「UI 上面都显示那个图片发送出去了，但 AI 压根收不到」。
+  ///   根因就在原 run() 里：
+  ///     messages.add({'role':'user','content': userText});   // 纯文本！
+  ///   而 chat_controller._startAgentTurn 已经把带图片的 history
+  ///   全部灌进 loop.messages 了 —— run() 又在末尾追加一条纯文本 user。
+  ///   于是模型看到的最新用户消息是纯文本，图片被彻底丢弃。
+  ///   UI 有图（在 _messages 里） ≠ 模型有图（在 loop.messages 里），
+  ///   这正是主人观察到的现象。
+  ///
+  ///   现在把「追加消息」这一步交给调用方决定：
+  ///   调用方传完整 wire 结构（可能含 image_url 数组），这里原样用。
+  Future<void> runWithMessage(
+    Map<String, dynamic> userMessage, {
+    void Function(AgentEvent event)? onEvent,
+  }) async {
     abortRequested = false; // 新一轮重置中止标记（照一代 abortRequested=false）
-    messages.add({
-      'role': 'user',
-      'content': userText,
-    });
+    // 原样追加调用方给的消息（可能就是多模态数组）
+    messages.add(Map<String, dynamic>.from(userMessage));
 
     var rounds = 0;
     while (rounds < maxRounds) {
