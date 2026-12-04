@@ -136,8 +136,16 @@ class AgentLoop {
 
   /// 跑一轮 Agent。事件经 [onEvent] 逐个吐给 UI。
   ///
-  /// [userText] 纯文本用户消息。**多模态（图片）必须走 [runWithMessage]**，
-  ///   否则图片会被这里的纯文本 user 消息覆盖掉。
+  /// ⚠ **不要用这个入口发用户消息**。
+  ///
+  /// 【为什么标弃用（2026-12-04 实战踩坑）】
+  ///   它会固定追加一条纯文本 user：
+  ///       {'role':'user','content': userText}
+  ///   调用方若已经把带 image_url 的多模态 user 灌进 loop.messages，
+  ///   这里再追加就是「同一句话、两条 user，最后那条没图」，
+  ///   模型只看最后一条 → 图片被彻底顶掉，表现为「UI 有图、AI 收不到」。
+  ///   多模态一律走 [runWithMessage]。
+  @Deprecated('纯文本入口会顶掉多模态消息，统一走 runWithMessage()')
   Future<void> run(
     String userText, {
     void Function(AgentEvent event)? onEvent,

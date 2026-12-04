@@ -565,11 +565,18 @@ class ChatController extends ChangeNotifier {
   int lastWireImageBytes = 0;
 
   /// 统计一组 wire 消息里的图片数量与体量。
+  ///
+  /// 【只统计最后一条 user（2026-12-04 第二次修正）】
+  ///   原来全量累加，history 里的旧图也算进去 —— 于是第二轮起总是显示
+  ///   「2 张 / 3 张」，看起来「图片明明在 wire 里」，把排查方向骗去网关。
+  ///   但真正决定模型看不看得见图的，是最后那条 user 消息。
+  ///   所以这里只量它：显示 0 张 = 当前这条真的没带图；显示 1 张 = 图在里面。
   void _measureWire(List<Map<String, dynamic>> wire) {
     var count = 0;
     var bytes = 0;
-    for (final m in wire) {
-      final c = m['content'];
+    for (var i = wire.length - 1; i >= 0; i--) {
+      if (wire[i]['role'] != 'user') continue;
+      final c = wire[i]['content'];
       if (c is List) {
         for (final part in c) {
           if (part is Map && part['type'] == 'image_url') {
@@ -579,6 +586,7 @@ class ChatController extends ChangeNotifier {
           }
         }
       }
+      break; // 只看最近一条 user
     }
     lastWireImageCount = count;
     lastWireImageBytes = bytes;
@@ -597,17 +605,30 @@ class ChatController extends ChangeNotifier {
   ///   · 纯文本 → 'content': '字符串'（兼容性最好，也省 token）
   ///   · 有图片 → 'content': [ {text}, {image_url:{url}} ... ]
   ///   · assistant 端的 ToolPart → 'tool_calls'
-  Map<String, dynamic> _toWireMessage(ChatMessage m) {
+  Map<String, dynamic> _toWireMessage(ChatMessage m, {bool includeImages = true}) {
     final texts = m.message.parts.whereType<TextPart>().map((p) => p.text).join();
-    final images = m.message.parts.whereType<ImagePart>().toList();
+    final allImages = m.message.parts.whereType<ImagePart>().toList();
     final tools = m.message.parts.whereType<ToolPart>().toList();
+
+    // 【历史图片预算（2026-12-04 第二次修正）】
+    //   原来 history 全量带图，每发一张新图，之前所有图都会被**重发一遍**：
+    //     第 1 轮 1 张（~500KB）→ 第 2 轮 2 张（~1000KB）→ 第 3 轮 3 张…
+    //   第二次起 payload 直接翻倍，很容易撞中转站的请求体上限，
+    //   超限时网关通常不报错、静默丢掉 image_url → 「AI 收不到图」。
+    //   这正好对上主人「第一次能、之后都不行」。
+    //   修法：老消息里的图不再回传，只留一行文字提示它曾经有图，
+    //   真正需要重新看图时由模型主动 read 工作区文件。
+    final images = includeImages ? allImages : const <ImagePart>[];
+    final droppedImages = allImages.length - images.length;
 
     final map = <String, dynamic>{
       'role': m.isUser ? 'user' : 'assistant',
     };
 
     if (images.isEmpty) {
-      map['content'] = texts;
+      map['content'] = droppedImages > 0
+          ? '$texts\n（此处原有 $droppedImages 张图片，历史轮次不重复回传以控制请求体体积）'
+          : texts;
     } else {
       map['content'] = <Map<String, dynamic>>[
         if (texts.isNotEmpty) {'type': 'text', 'text': texts},
@@ -811,23 +832,42 @@ class ChatController extends ChangeNotifier {
 
     // 会话历史 → 协议无关消息数组
     //
-    // 【2026-12-04 致命修复：必须带图片，不能只给文本】
-    //   主人反馈「第一次能发图，之后发都不带图片」。
-    //   根因就是这里：原代码只放 'content': m.text，
-    //   ImagePart 全部丢弃。而 Agent 工具一旦注册成功
-    //   （_startAssistantTurn 里 registry.specs().isNotEmpty），
-    //   **所有请求都走这条 Agent 分支**，于是：
-    //     · 环境没装、Agent 未注册 → 走纯流式路径 → 图片正常 ✅
-    //     · 环境装好、Agent 激活 → 走这里 → 图片全丢 ❌
-    //   完全对上「第一次可以、之后都不带」的现象。
+    // 会话历史 → 协议无关消息数组
     //
-    //   修法：把每条消息转成 OpenAI 多模态结构
-    //     content = [ {'type':'text','text':...}, {'type':'image_url','image_url':{'url':dataUrl}} ]
-    //   纯文本消息仍然只给字符串（省 token，也避免部分网关对
-    //   单元素数组挑剔）。
+    // 【2026-12-04 真正的根因（第二次修正）】
+    //   上一版只把 history 全量灌进 loop.messages，然后调 loop.run(userText)。
+    //   但 run() 内部固定追加一条纯文本 user：
+    //       messages.add({'role':'user','content': userText})
+    //   于是发出去的 messages 末尾变成：
+    //       [...(带图的 user, image_url), ...assistant..., {'role':'user','content':'纯文字'}]
+    //   模型只看最后一条 user → 图片被这条纯文本彻底顶掉。
+    //   “UI 有图、AI 没图”就是这么来的，跟网关一点关系都没有。
+    //
+    // 【修法（两件事必须同时做，缺一仍丢图）】
+    //   ① 最后那条用户消息**单独取出**，用 runWithMessage() 原样追加
+    //      （它已经过 _toWireMessage 转成含 image_url 的多模态数组）
+    //   ② history 里必须**排除**这条，否则同一句话会因重复追加变成两条
+    //   只做 ① 会重复，只做 ② 会缺当前提问，两个都必须。
+    final lastUserMsg = _messages.lastWhere(
+      (m) => m.isUser,
+      orElse: () => placeholder,
+    );
+    final hasLastUser = lastUserMsg.id != placeholder.id;
+    final lastUserWire = hasLastUser
+        ? _toWireMessage(lastUserMsg)
+        : <String, dynamic>{'role': 'user', 'content': '（见上方附件）'};
+
+    // history：排除占位 assistant，也排除最后那条 user（由 runWithMessage 追加）
+    //
+    // 【旧消息的图一律不回传（includeImages: false）】
+    //   history 里每条老消息的图片都要重发一遍 base64，第二轮起体积翻倍，
+    //   中转站超限后静默丢图 —— 这就是「第二次收不到」的另一半原因。
+    //   只让「当前这一条」带图，历史里的图缩成一行文字说明。
+    //   （模型需要重新看图时，会自己 read 工作区里的文件）
     final history = <Map<String, dynamic>>[
       for (final m in _messages)
-        if (m.id != assistantId) _toWireMessage(m),
+        if (m.id != assistantId && (!hasLastUser || m.id != lastUserMsg.id))
+          _toWireMessage(m, includeImages: false),
     ];
 
     final loop = AgentLoop(
@@ -852,11 +892,12 @@ class ChatController extends ChangeNotifier {
     _agentLoop = loop;
 
     try {
-      // 用户刚发的那条已经在 history 尾部，loop.run 不再重复加 user
-      final lastUser = _messages.lastWhere((m) => m.isUser, orElse: () => placeholder);
-      final userText = lastUser.text;
-
-      await loop.run(userText.isEmpty ? '（见上方附件）' : userText, onEvent: (ev) {
+      // 【必须走 runWithMessage（2026-12-04 第二次修正）】
+      //   loop.run(userText) 内部固定追加一条纯文本 user：
+      //       messages.add({'role':'user','content': userText})
+      //   它会把上面带 image_url 的那条彻底顶掉（模型只看最后一条 user）。
+      //   runWithMessage 原样追加调用方给的 wire 结构，图片才保得住。
+      await loop.runWithMessage(lastUserWire, onEvent: (ev) {
         if (gen != _streamGen) return; // 迟到的旧轮事件丢弃
         switch (ev) {
           case AgentRetryingEvent(:final attempt, :final max):
