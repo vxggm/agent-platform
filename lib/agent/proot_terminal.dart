@@ -344,48 +344,41 @@ class ProotTerminal implements TerminalExecutor {
     return b.toString();
   }
 
-  /// 组 proot 命令行。
+  /// 组 proot 命令行 —— **必须走 init-sandbox.sh，绝不自己拼**。
   ///
-  /// 【bind 策略 —— 每一行都有理由】
-  ///   /proc /sys /dev /dev/pts  ← 内核虚拟文件系统，必须来自宿主
-  ///   $_tmpDir → /tmp           ← Android 无 /tmp
-  ///   $_shmDir → /dev/shm       ← Android 无 /dev/shm
-  ///   /etc/resolv.conf          ← DNS，不绑就解析不了域名
+  /// 【2026-12-04 关键修复（这是「Bad system call」的真正元凶）】
+  ///   旧实现自己拼了这条命令：
+  ///       proot -r <rootfs> -0 -w /root \
+  ///             -b /proc -b /sys -b /dev -b /dev/pts \
+  ///             -b <tmp>:/tmp -b <shm>:/dev/shm -b <resolv>:/etc/resolv.conf \
+  ///             --kill-on-exit <shell> -c "<cmd>"
   ///
-  /// 【故意不绑的】
-  ///   /etc/hosts    → 用 Cocoon 自己的（hostname = cocoon）
-  ///   /etc/passwd   → 用 Cocoon 自己的（root 用户表完整）
-  ///   /etc/group    → 同上
-  ///   /etc/hostname → 同上
-  List<String> prootArgs(String command) => [
-        prootPath,
-        '-r', resolvedRootfs, // ← 不用 -R，见文件头说明；用 resolved 兼容旧路径
-        '-0',
-        '-w', '/root',
-
-        // ① 内核虚拟文件系统
-        '-b', '/proc',
-        '-b', '/sys',
-        '-b', '/dev',
-        '-b', '/dev/pts',
-
-        // ② Android 缺失的挂载点，用 App 私有目录顶替
-        '-b', '$_tmpDir:/tmp',
-        '-b', '$_shmDir:/dev/shm',
-
-        // ③ DNS（不绑的话 curl/wget/apt 全部 "Temporary failure
-        //    in name resolution"）
-        //    路径由 _ensureBindDirs() 动态决定：
-        //    宿主有 /etc/resolv.conf 就绑宿主的，没有就绑自造的。
-        '-b', '$_resolvPath:/etc/resolv.conf',
-
-        // ④ 进程退出时连带清理，避免 App 被杀后留一堆僵尸 proot
-        '--kill-on-exit',
-
-        // ⑤ 容器内执行哪个 shell：动态选（见 _shellInRootfs）
-        //    /bin/sh 若因软链问题不通，会退到 /usr/bin/sh / dash / bash
-        _shellInRootfs, '-c', command,
-      ];
+  ///   **只有 4 个系统 bind，没有 /system /vendor /apex /linkerconfig**。
+  ///   → 容器内的动态链接器找不到 Android 系统库，程序一启动就挂。
+  ///   而且没有 --link2symlink / --sysvipc / -L，没有 PROOT_NO_SECCOMP。
+  ///
+  ///   更关键：SharedTerminal 加载失败时（so 缺失等），run() 会回退到
+  ///   `_runViaProcess()` → 就是这个残缺路径 → 用户看到 "Bad system call"。
+  ///   也就是说：哪怕 init-sandbox.sh 已经写好，这条老路径依然在拖后腿。
+  ///
+  /// 【现在】唯一入口是 init-sandbox.sh。所有 bind / 参数 / 环境变量
+  ///   都由那一份脚本统一管（一代三个月踩坑成果），Dart 侧不再重复实现。
+  ///
+  /// 【返回结构】
+  ///   [0]    = "/system/bin/sh"
+  ///   [1..]  = [scriptPath, PREFIX, ROOTFS, NATIVELIB, WORKSPACE, command]
+  List<String> prootArgs(String command) {
+    final nativeDir = File(prootPath).parent.path;
+    return <String>[
+      '/system/bin/sh',
+      _sandboxScriptPath,
+      _prefixDir,      // PREFIX：可写临时区（tmp/public 都建在这下面）
+      resolvedRootfs,  // ROOTFS_DIR
+      nativeDir,       // NATIVE_LIB_DIR（libproot.so 在这里）
+      _base,           // PROJECT_DIR（工作区，bind 进容器）
+      command,         // 有 cmd = 命令模式
+    ];
+  }
 
   /// 确保 bind 用的替身目录存在（幂等，每次 run 前调一次）。
   ///
@@ -452,22 +445,37 @@ class ProotTerminal implements TerminalExecutor {
     return _runViaProcess(command, timeoutMs);
   }
 
-  /// 进程路径：Process.start 起 proot，收集 stdout/stderr，超时 SIGKILL。
+  /// 进程路径：Process.start 起 init-sandbox.sh，收集 stdout/stderr，超时 SIGKILL。
+  ///
+  /// 【2026-12-04 说明】
+  ///   这条路径现在不再自己拼 proot 参数，而是走到 init-sandbox.sh
+  ///   （prootArgs() 已改为返回脚本调用）。这样即使 SharedTerminal
+  ///   的 so 加载失败，AI 的命令依然是进容器的。
+  ///
+  /// 【环境变量为什么要清空】
+  ///   Android 宿主有一堆变量漏进容器会出问题：
+  ///     LD_LIBRARY_PATH  → 容器程序去链 Android 的 so，直接崩
+  ///     ANDROID_ROOT / ANDROID_DATA / ANDROID_STORAGE
+  ///     BOOTCLASSPATH / CLASSPATH
+  ///   一代用 `/usr/bin/env -i` 在容器内清，这里在宿主侧就把它们剔除。
+  ///   只保留脚本自己需要的（PROOT_* 由脚本设，不用传）。
   Future<String> _runViaProcess(String command, int timeoutMs) async {
     final args = prootArgs(command);
+
+    // 只保留最小环境；脚本内部会设 PROOT_TMP_DIR / TMPDIR / LD_LIBRARY_PATH
+    final env = <String, String>{
+      // PATH 给脚本自己找 sh / ls / realpath 用（宿主的）
+      'PATH': '/system/bin:/system/xbin:/sbin:/vendor/bin',
+    };
+
     final p = await Process.start(
       args.first,
       args.sublist(1),
-      environment: {
-        // PROOT_TMP_DIR 必须落在 App 可写目录（默认 /tmp 不可写会炸）
-        'PROOT_TMP_DIR':
-            '${Directory.systemTemp.path}/proot-tmp',
-        'HOME': '/root',
-        'PATH':
-            '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-        'LANG': 'C.UTF-8',
-        'TERM': 'xterm-256color',
-      },
+      environment: env,
+      // 【必须 includeParentEnvironment: false】
+      //   否则 Dart 会把当前进程的全部环境变量一并传下去，
+      //   Android 的 LD_LIBRARY_PATH 等就会污染容器。
+      includeParentEnvironment: false,
     );
 
     final out = StringBuffer();
