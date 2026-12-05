@@ -1,0 +1,29 @@
+# proot / libshxpty 的「快通道」产物目录
+#
+# 【当前为空 —— 2026-12-04 主人指令】
+#   原来放的 6 个产物是 glibc 交叉链编的，在 Android 上执行会 SIGSYS：
+#     Bad system call, exit=159  (128+31)
+#   已全部删除。等 NDK clang 编出新 bionic 版后再放回来。
+#
+# 【为什么要快通道】
+#   so 编一次就够，产物进仓库，之后每轮 workflow 直接用，
+#   不再下 NDK + talloc + proot 重编（省 3~5 分钟/轮）。
+#
+# 【放回去的步骤（拿到合格产物后）】
+#   1. 从 CI artifact「proot-native」解出 6 个文件：
+#        proot-arm64  proot-arm32  proot-x64
+#        libshxpty-arm64.so  libshxpty-arm32.so  libshxpty-x64.so
+#   2. 拷到本目录
+#   3. 生成校验清单（不生成也能跑，只是会跳过校验）：
+#        cd native/prebuilt && sha256sum proot-* libshxpty-*.so > SHA256SUMS
+#   4. 提交推送 -> 下轮 workflow 命中快通道
+#
+# 【判定逻辑位置】
+#   .github/workflows/flutter-build.yml 的
+#   "Restore native binaries from repo (fast path)" 一步：
+#     - 6 个文件齐 -> PREBUILT_OK=true  -> 跳过全部编译步骤
+#     - 任一缺失   -> PREBUILT_OK=false -> 现场用 NDK 编译
+#
+# 【注意】不要放 glibc 交叉链的产物进来。
+#   判定方法：在手机上跑 ./proot-arm64 --version，
+#   出现 "Bad system call" 就是 glibc 版，绝不能入仓。
