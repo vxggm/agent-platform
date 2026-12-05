@@ -290,7 +290,7 @@ class ProotTerminal implements TerminalExecutor {
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         flush: true,
       );
-      await sentinel.writeAsStringSync('$INIT_SCRIPT_VERSION', flush: true);
+      await sentinel.writeAsString('$INIT_SCRIPT_VERSION', flush: true);
       appLog.i('agent', 'init-sandbox.sh 已释放 → ${f.path} (${f.lengthSync()} B, v$INIT_SCRIPT_VERSION)');
     } catch (e) {
       appLog.w('agent', '释放 init-sandbox.sh 失败：$e');
