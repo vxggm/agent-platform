@@ -46,3 +46,6 @@ Thumbs.db
 *.keystore
 key.properties
 secrets.json
+
+# 参考源码（Operit2 preview.49 等），只读对照用，不进 git
+reference/
