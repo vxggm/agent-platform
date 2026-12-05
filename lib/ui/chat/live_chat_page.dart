@@ -1349,22 +1349,18 @@ class _MessageRow extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           AiBubble(
-            avatar: AutoModelLogo(
-              name: modelName.isEmpty ? 'AI' : modelName,
-              size: BubbleMetrics.avatarSize,
-            ),
+            // 主人定案：去掉 AI 头像（模型名匹配不到 logo 时兜底显示首字母
+            // "A" 方块很难看）。无头像，正文平铺。
             header: modelName.isEmpty ? null : Text(modelName),
             body: content,
             metadata: _buildMetaRow(msg, stats),
             // 有代码块/表格/图片/公式时撑满宽度（照抄真源）
             needsFullWidth: messageNeedsFullWidth(_lastMdNodes(msg)),
           ),
-          // 操作栏（仅成功的助手消息），左边对齐到气泡起点
+          // 操作栏（仅成功的助手消息）；无头像后直接左对齐，不缩进
           if (!msg.streaming && msg.errorText == null)
             Padding(
-              padding: const EdgeInsets.only(
-                left: BubbleMetrics.avatarSize + BubbleMetrics.avatarGap,
-              ),
+              padding: const EdgeInsets.only(left: 4),
               child: MessageActionRow(
                 onCopy: cleanText.isEmpty
                     ? null
