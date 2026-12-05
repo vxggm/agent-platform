@@ -9,6 +9,7 @@
 // 【四条红线】绝不闪退 / 绝不永久挂起 / 下载必须能结束 / 解包必须能结束。
 //   全在 RootfsInstaller 里实现，本页只负责「把状态画出来 + 不让异常漏出去」。
 import 'dart:io' show File, Directory;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,7 @@ import '../../ai/cocoon_env_catalog.dart';
 import '../../ai/rootfs_installer.dart';
 import '../../agent/native_deployer.dart';
 import '../design/q_design.dart';
+import '../design/snake_progress.dart';
 import '../../theme/theme_store.dart';
 
 class DownloadEnvPage extends StatefulWidget {
@@ -45,6 +47,9 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   int _total = 0;
   String _status = '';
   String? _error;
+
+  /// 进入当前阶段的时刻（蛇形进度条无真实进度阶段用它算蠕动爬升）。
+  DateTime _phaseStart = DateTime.now();
 
   EnvCard? get _card => CocoonEnvCatalog.cardForThisDevice();
 
@@ -139,6 +144,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     setState(() {
       _cancelRequested = false;
       _phase = InstallPhase.resolving;
+      _phaseStart = DateTime.now();
       _progress = null;
       _received = 0;
       _total = 0;
@@ -173,6 +179,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         onProgress: (p) {
           if (!mounted) return;
           setState(() {
+            // 阶段切换时重置蠕动起点（蛇头在新区间从头爬）
+            if (p.phase != _phase) _phaseStart = DateTime.now();
             _phase = p.phase;
             // 进度条语义：下载给真实 0~1，其它阶段转圈（null）。
             _progress = p.phase == InstallPhase.downloading ? p.progress : null;
@@ -287,14 +295,14 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (_busy)
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(999),
-                            child: LinearProgressIndicator(
-                              value: _progress,
-                              minHeight: 6,
-                              backgroundColor: AColors.line,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                  AColors.accent),
+                          // 蛇形进度条：一条像蛇一样扭动的线，蛇头沿轨道
+                          // 从解析→下载→解包平滑爬到终点；各阶段换色过渡。
+                          Container(
+                            height: 30,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: SnakeProgress(
+                              progress: _snakeProgress,
+                              color: _snakeColor,
                             ),
                           ),
                         if (_busy) const SizedBox(height: QSpace.sm),
@@ -395,6 +403,50 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         ],
       ),
     );
+  }
+
+  /// 蛇头总进度（0~1）：把 4 个阶段映射到一条轨道上。
+  ///   解析 0~0.12 / 下载 0.12~0.72（真实进度）/ 解包 0.72~0.97 / 完成 1.0。
+  ///   解析、解包无真实进度，用「进入该阶段的时长」做缓慢爬升，
+  ///   蛇头会一直往前蠕动而不是卡死。
+  double get _snakeProgress {
+    switch (_phase) {
+      case InstallPhase.resolving:
+        return 0.04 + _crawl(0.12, 0.08);
+      case InstallPhase.downloading:
+        final p = _progress ?? 0;
+        return 0.12 + p.clamp(0.0, 1.0) * 0.60;
+      case InstallPhase.extracting:
+        return 0.72 + _crawl(0.25, 0.18);
+      case InstallPhase.done:
+        return 1.0;
+      case InstallPhase.idle:
+        return 0.0;
+    }
+  }
+
+  /// 无真实进度阶段：按进入时长在 [start, start+span] 内缓动爬升，
+  /// 到 90% 就停住等阶段结束（不会抢跑）。
+  double _crawl(double start, double span) {
+    final secs = DateTime.now().difference(_phaseStart).inMilliseconds / 1000.0;
+    final t = (1 - math.exp(-secs / 2.5)); // 指数趋近
+    return span * t * 0.9;
+  }
+
+  /// 各阶段颜色：解析蓝 → 下载主色 → 解包紫 → 完成绿。
+  Color get _snakeColor {
+    switch (_phase) {
+      case InstallPhase.resolving:
+        return AColors.teal;
+      case InstallPhase.downloading:
+        return AColors.accent;
+      case InstallPhase.extracting:
+        return AColors.violet;
+      case InstallPhase.done:
+        return AColors.success;
+      case InstallPhase.idle:
+        return AColors.accent;
+    }
   }
 
   String _phaseLabel() {
