@@ -25,6 +25,7 @@ import '../../theme/theme_store.dart';
 class CotStep {
   const CotStep({
     required this.label,
+    this.id,
     this.icon,
     this.extra,
     this.content,
@@ -33,6 +34,23 @@ class CotStep {
     this.onTap,
     this.tintCardColor,
   });
+
+  /// 【稳定身份标识（2026-12-05 修复流式打断展开态）】
+  ///
+  /// 【为什么必须有】
+  ///   时间线容器用 ValueKey(s) 给每个步骤建 State。CotStep 每次流式
+  ///   刷新都是**新建的实例**且没重写 ==，ValueKey 相等性走 identity →
+  ///   每个 chunk 到达时 _StepTileState 整棵重建：
+  ///     · 你刚点开的工具详情自动收起（_open 归 false）
+  ///     · 思考三态机的用户手势（_userTouched）被重置
+  ///     · 长任务时整条时间线闪一下
+  ///   给 id（工具用 toolCallId、思考用时间戳/序号）后 key 稳定，
+  ///   State 跨重建保留，展开态和手势不再丢。
+  ///
+  /// 【为什么不用 == 重写代替】
+  ///   == 要连 label/content 等 Widget 字段一起比，而 Widget 每次重建
+  ///   也是新实例，比不出稳定结果。id 是数据层的身份，最可靠。
+  final String? id;
 
   /// 标题行（通常是一个 Text）。
   final Widget label;
@@ -185,11 +203,14 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final s in visible)
+                    for (var i = 0; i < visible.length; i++)
                       _StepTile(
-                        key: ValueKey(s),
-                        step: s,
-                        cardColor: s.tintCardColor ?? cardColor,
+                        // 【稳定 key】优先用 step.id（toolCallId 等），
+                        //   没有 id 才退回下标。下标在「折叠态只显示尾部」
+                        //   场景下也稳定（尾部切片的下标不随头部增删变化）。
+                        key: ValueKey(visible[i].id ?? 'idx$i'),
+                        step: visible[i],
+                        cardColor: visible[i].tintCardColor ?? cardColor,
                         adaptiveWidth: widget.collapsedAdaptiveWidth,
                       ),
                   ],

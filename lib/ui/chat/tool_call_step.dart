@@ -15,6 +15,8 @@
 //   · write_file / edit_file 额外显示 +N 行数（monospace 11sp）
 //   · 展开后：参数（4 行）+ 结果（4 行）+「查看完整结果」
 //   · 详情弹窗：两框独立滚动、可选中、monospace，带复制
+import 'dart:convert' show jsonDecode;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -52,6 +54,10 @@ CotStep buildToolStep({
   final hasDetail = args.isNotEmpty || result.isNotEmpty;
 
   return CotStep(
+    // 【稳定身份】toolCallId 让流式刷新时 _StepTileState 不被重建，
+    //   用户点开的详情不会自动收起。
+    id: 'tool-${part.toolCallId}',
+
     // ---------------------------------------------------------------
     // 图标：运行中呼吸圆点，结束后扳手
     // ---------------------------------------------------------------
@@ -60,17 +66,36 @@ CotStep buildToolStep({
         : Icon(Icons.build_outlined, size: 14, color: AColors.muted),
 
     // ---------------------------------------------------------------
-    // 标题行
+    // 标题行：胶囊摘要「工具名 · 参数摘要」（流水线风格）
     // ---------------------------------------------------------------
-    label: Text(
-      '调用工具 $name',
+    label: Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: name,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              fontFamily: 'monospace',
+              color: running ? AColors.accent : AColors.muted,
+            ),
+          ),
+          if (_argsSummary(name, args).isNotEmpty) ...[
+            const WidgetSpan(child: SizedBox(width: 6)),
+            TextSpan(
+              text: _argsSummary(name, args),
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontFamily: 'monospace',
+                color: AColors.faint,
+              ),
+            ),
+          ],
+        ],
+      ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontSize: 12.5,
-        fontWeight: FontWeight.w600,
-        color: running ? AColors.accent : AColors.muted,
-      ),
     ),
 
     extra: lineStats.isEmpty
@@ -96,6 +121,40 @@ CotStep buildToolStep({
           )
         : null,
   );
+}
+
+/// 参数摘要：从 argumentsJson 里抽最有信息量的一个值做单行展示。
+///
+/// 【为什么只抽一个】胶囊行高度受限（maxLines:1），塞满 JSON 毫无
+///   可读性。按工具名挑「那个字段」：
+///     terminal/read_file/write_file/edit_file → path/command/file_path
+///     其余 → 第一个字符串值或 key=value 截断
+String _argsSummary(String toolName, String argsJson) {
+  if (argsJson.trim().isEmpty) return '';
+  try {
+    final d = jsonDecode(argsJson);
+    if (d is! Map) return argsJson.length > 40 ? '${argsJson.substring(0, 40)}…' : argsJson;
+    const preferred = [
+      'command', 'path', 'file_path', 'file', 'url', 'query', 'pattern',
+      'old_string', 'new_string', 'content', 'name', 'id',
+    ];
+    for (final k in preferred) {
+      final v = d[k];
+      if (v == null) continue;
+      final s = v.toString().replaceAll('\n', ' ').trim();
+      if (s.isEmpty) continue;
+      return s.length > 48 ? '${s.substring(0, 48)}…' : s;
+    }
+    // 兜底：第一个键值对
+    if (d.isNotEmpty) {
+      final k = d.keys.first;
+      final s = d[k].toString().replaceAll('\n', ' ').trim();
+      return '${k}=${s.length > 32 ? '${s.substring(0, 32)}…' : s}';
+    }
+    return '';
+  } catch (_) {
+    return argsJson.length > 40 ? '${argsJson.substring(0, 40)}…' : argsJson;
+  }
 }
 
 /// 展开后的内容体。
@@ -125,35 +184,47 @@ class _ToolDetailBody extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                   color: AColors.faint)),
           const SizedBox(height: 2),
-          Text(
-            args,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontFamily: 'monospace',
-              height: 1.45,
-              color: AColors.muted,
-            ),
+          _CopyableBlock(
+            text: args,
+            monospace: true,
+            maxHeight: 96,
           ),
         ],
         if (result.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Text(running ? '运行中…' : '结果',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: AColors.faint)),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Text(running ? '运行中…' : '结果',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.faint)),
+              const Spacer(),
+              // 【一键复制结果】长输出时用户最常用的动作
+              GestureDetector(
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: result.trim()));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('结果已复制'),
+                      duration: Duration(milliseconds: 800),
+                    ),
+                  );
+                },
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Icon(Icons.copy_rounded,
+                      size: 13, color: AColors.faint),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 2),
-          Text(
-            result.trim(),
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.45,
-              color: AColors.muted,
-            ),
+          _CopyableBlock(
+            text: result.trim(),
+            monospace: false,
+            maxHeight: 200,
           ),
         ],
         const SizedBox(height: 4),
@@ -264,6 +335,47 @@ class _PayloadBox extends StatelessWidget {
             height: 17 / 12,
             fontFamily: 'monospace',
             color: fg,
+          ),
+        ),
+      ),
+    );
+  }
+}
+/// 【限高滚动 + 可选中 + 单独复制的文本块】
+///
+/// 【为什么不用旧版裸 Text（maxLines:4）】
+///   4 行截断意味着长输出（编译日志、find 结果）用户永远看不全，
+///   只能点「查看完整结果」进弹窗——多一层跳转。流水线风格的原则：
+///   展开即读，限高滚动，复制按钮就近。
+class _CopyableBlock extends StatelessWidget {
+  const _CopyableBlock({
+    required this.text,
+    required this.monospace,
+    required this.maxHeight,
+  });
+
+  final String text;
+  final bool monospace;
+  final double maxHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      decoration: BoxDecoration(
+        color: AColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: SelectableText(
+          text.isEmpty ? '（无）' : text,
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.45,
+            fontFamily: monospace ? 'monospace' : null,
+            color: AColors.muted,
           ),
         ),
       ),

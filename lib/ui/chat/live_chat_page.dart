@@ -854,21 +854,52 @@ class _MessageRow extends StatelessWidget {
         //   并把 isPreview 传给 CotStep 让容器知道别铺满高度。
         if (part.reasoning.trim().isEmpty) continue;
         cot.add(CotStep(
+          // 【稳定身份】思考段没有现成 ID，用 createdAt 时间戳。
+          //   同一段思考跨流式刷新时 createdAt 不变 → key 稳定。
+          id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? cot.length}',
           icon: Icon(
             Icons.lightbulb_outline,
             size: 14,
             color: AColors.violet,
           ),
-          label: Text(
-            _thinkingLabelOf(part),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: AColors.violet,
-            ),
-          ),
+          label: Builder(builder: (_) {
+            // 【照 RikkaHub ChatMessageReasoningStep:201-230 的 label 逻辑】
+            //   · 流式中 && 思考里有 **加粗标题行** → 显示标题
+            //     （模型写「**分析文件结构**」时，卡片显示「分析文件结构」，
+            //      像一个动态的任务名，比秒数信息量大得多）
+            //   · 其余情况 → 「深度思考 X.X 秒」
+            final loading = msg.hasStreamingReasoning;
+            final title = _extractThinkingTitle(part.reasoning);
+            final showTitle = loading && title != null;
+            return Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: showTitle ? title! : _thinkingLabelOf(part),
+                  ),
+                  // 【秒数放 extra 位（RikkaHub 同款）：流式 + 有标题时显示】
+                  if (showTitle && part.finishedAt == null) ...[
+                    const WidgetSpan(child: SizedBox(width: 8)),
+                    TextSpan(
+                      text: _thinkingElapsedOf(part),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w400,
+                        color: AColors.violet.withOpacity(0.7),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: AColors.violet,
+              ),
+            );
+          }),
           // 流式中：进 preview（限高 100dp），不是全量展开
           initiallyExpanded: true,
           isPreview: msg.hasStreamingReasoning,
@@ -903,6 +934,40 @@ class _MessageRow extends StatelessWidget {
     }
     flush();
     return out;
+  }
+
+  /// 【思考标题提取（RikkaHub 3.2.0 extractThinkingTitle 原版移植）】
+  ///
+  /// 【原版真源】rikkahub-3.2.0/.../utils/MarkdownUtils.kt:62-81
+  ///   从后往前找最后一个「独占一整行的加粗文本」：
+  ///     **分析文件结构**   ← 模型常在思考开头/段落写这种标记行
+  ///   提取「分析文件结构」当标题。
+  ///
+  /// 【显示规则（照 RikkaHub ChatMessageReasoningStep:201-230）】
+  ///   · 流式中 && 有标题 → 显示标题（替代秒数），秒数放 extra
+  ///   · 流式中 && 无标题 → 显示「深度思考 X 秒」（shimmer 效果）
+  ///   · 流式结束        → 显示「深度思考 X 秒」
+  String? _extractThinkingTitle(String reasoning) {
+    final lines = reasoning.split('\n');
+    final bold = RegExp(r'^\*\*(.+?)\*\*$');
+    for (var i = lines.length - 1; i >= 0; i--) {
+      final line = lines[i].trim();
+      final m = bold.firstMatch(line);
+      if (m != null) {
+        final t = m.group(1)?.trim();
+        if (t != null && t.isNotEmpty) return t;
+      }
+    }
+    return null;
+  }
+
+  /// 流式思考的实时秒数（标题模式下放 extra 位，RikkaHub 同款）。
+  String _thinkingElapsedOf(ReasoningPart part) {
+    final started = part.createdAt;
+    if (started == null) return '';
+    final end = part.finishedAt ?? DateTime.now();
+    final s = end.difference(started).inMilliseconds / 1000.0;
+    return s < 0.05 ? '' : '${s.toStringAsFixed(1)}s';
   }
 
   /// 「深度思考 X.X 秒」（按单个 ReasoningPart 的时间戳算，比整条消息更准）。
