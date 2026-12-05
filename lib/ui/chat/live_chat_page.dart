@@ -1002,7 +1002,7 @@ class _MessageRow extends StatelessWidget {
         //     上滑加载历史时每条旧思考都会以展开态建 State，一屏全被旧思考占满。
         //     只有「正在流式的这条消息」才进预览。
         if (part.reasoning.trim().isEmpty) continue;
-        out.add(_MsgBlockCot([CotStep(
+        final reasoningStep = CotStep(
           // 【稳定身份】思考段没有现成 ID，用 createdAt 时间戳。
           //   同一段思考跨流式刷新时 createdAt 不变 → key 稳定。
           id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? 0}',
@@ -1077,7 +1077,8 @@ class _MessageRow extends StatelessWidget {
             text: part.reasoning,
             isPreview: msg.hasStreamingReasoning,
           ),
-        )]))
+        );
+        out.add(_MsgBlockCot([reasoningStep]));
       } else if (part is ToolPart) {
         // 落单的工具（不该发生，分组器会把工具收进组）→ 单独成组渲染
         out.add(_MsgBlockThinkTools(
