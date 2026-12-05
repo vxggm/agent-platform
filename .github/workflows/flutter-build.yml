@@ -337,9 +337,10 @@ jobs:
             #   让 loader 内嵌进 proot 本体，产物仍是单文件，
             #   jniLibs 布局和 init-sandbox.sh 都不用动。
             #
-            # 【-static】bionic 静态，自带 libc，不依赖宿主任何 so。
-            #   Android 上 exec 动态 ELF 需要 PT_INTERP 指的解释器存在，
-            #   静态省掉这一步，最省事也最稳。
+            # 【不加 -static】动态链 bionic，靠 /system/bin/linker64。
+            #   bionic 的 TLS 必须由动态链接器预先分配，静态链接会
+            #   在运行期报 "failed to allocate bionic_tls" 然后 SIGABRT。
+            #   细节见下面 LDFLAGS 处的说明。
             # 【不能写 `make ... | tail -8`】
             #   管道的退出码是**最后一个命令**的（tail），make 失败会被吞掉，
             #   然后掉进下面 `if [ ! -f src/proot ]` 报一句含糊的「编译失败」，
@@ -367,6 +368,23 @@ jobs:
             #     OBJDUMP ❌ 现在没用到，但迟早会遇到，一起指对
             #   修法：OBJCOPY/OBJDUMP 都指向 NDK 的 llvm-* —— 它们按 ELF
             #   头自己判断架构，一次指向就通吃三架构。
+            #   ★ 2026-12-05 真机验证推翻「-static」★
+            #   真机报错：
+            #     failed to allocate bionic_tls: Invalid argument
+            #     proot info: vpid 1: terminated with signal 6   (SIGABRT)
+            #
+            #   根因：bionic 的 TLS（线程局部存储）**必须由动态链接器
+            #   （/system/bin/linker64）预先分配**。静态链接的 bionic
+            #   程序要自己 mmap 分配 TLS 区，一旦 proot 拦了 mmap/prctl，
+            #   分配就失败 → SIGABRT。
+            #
+            #   对照真机实测：
+            #     我们的 proot-arm64   e_type=2 EXEC  INTERP=none    ❌ SIGABRT
+            #     一代 liboperit_proot e_type=3 DYN   INTERP=linker64 ✅ 能跑
+            #   一代和 Operit 的 so **全是动态链 bionic**，从不静态。
+            #
+            #   所以 LDFLAGS 必须去掉 -static。
+            #   talloc 仍然用静态 .a（纯分配器，不碰 TLS，无冲突）。
             set +e
             CROSS_COMPILE="" \
               WITHOUT_PYTHON=1 \
@@ -376,7 +394,7 @@ jobs:
               OBJDUMP="$objdump" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
-              LDFLAGS="-static -L$tallocdir" \
+              LDFLAGS="-L$tallocdir" \
               make -B -C src proot \
                 CC="$cc" \
                 STRIP="true" \
@@ -406,13 +424,18 @@ jobs:
             fi
             cp src/proot "/tmp/proot-out/proot-$arch"
             ls -l "/tmp/proot-out/proot-$arch"
-            # 体检：静态二进制绝不能有 PT_INTERP。
-            #   有 INTERP = 动态链接 = 运行期要去找 linker64。
-            if "$NKBIN/llvm-readelf" -l "/tmp/proot-out/proot-$arch" | grep -qi interp; then
-              echo "::error::proot-$arch 不是静态二进制（含 PT_INTERP）"
+
+            # 体检【断言已反转】
+            #   必须**有** PT_INTERP 且指向 /system/bin/linker64：
+            #   动态链 bionic 才能正常初始化 TLS。
+            #   没有 INTERP = 静态 = 会 SIGABRT，绝不能放出去。
+            INTERP=$("$NKBIN/llvm-readelf" -l "/tmp/proot-out/proot-$arch" | grep -i 'interpreter' || true)
+            if [ -z "$INTERP" ]; then
+              echo "::error::proot-$arch 是静态二进制（无 PT_INTERP）→ bionic TLS 必然分配失败"
+              echo "        必须动态链 bionic：LDFLAGS 去掉 -static"
               exit 1
             fi
-            echo "  OK: static, no PT_INTERP"
+            echo "  OK: 动态链接 → $INTERP"
           }
 
           build_one arm64 "$NKBIN/aarch64-linux-android30-clang"    "$NKBIN/llvm-strip" /opt/talloc-android/arm64
