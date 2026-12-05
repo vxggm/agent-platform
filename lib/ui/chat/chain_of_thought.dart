@@ -1,27 +1,40 @@
-// ChainOfThought —— 时间线步骤容器（照**一代** ui/ChainOfThought.kt 逐条移植）。
+// ChainOfThought —— 时间线步骤容器。
 //
-// 【一代真源】app/src/main/java/com/agentpad/workspace/ui/ChainOfThought.kt
-//   （上游 RikkaHub 2.4.17 ChatMessageReasoning / ChatMessageTools）
+// 【本轮：1:1 复刻 RikkaHub 3.2.0】
+//   真源：rikkahub-3.2.0/.../ui/components/ui/ChainOfThought.kt（567 行）
 //
-// 【上一版为什么是错的】
-//   我给每个工具调用做一个独立小卡片，一个个方块堆在一起，
-//   突兀、没关联、没有整体折叠。一代根本不是这样：
-//   **所有步骤（思考 / 工具 / …）在同一个 Card 里，由一条竖线串成时间线。**
+//   【上一版错在哪】
+//     一代是「一条贯穿整卡的竖线 + 用卡片底色块把线遮断」。
+//     3.2.0 已经改掉这套：**每个步骤自己画上下分段，在节点处留空**。
+//     原注释写得很明确：
+//       「每个步骤只绘制自己的连线分段并在节点处留空，避免使用离屏合成 +
+//        BlendMode.Clear（离屏层过大时部分设备会退化，节点区域被清成黑块）」
+//     所以这里照 3.2.0：不用 Stack 贯穿线、不用底色块遮线，
+//     改 CustomPaint 画两段（上段到 centerY-gap，下段从 centerY+gap）。
 //
-// 【一代的六个关键机制，这里一一对应】
-//   ① 统一容器：一个 Card(圆角 16) 包住全部步骤，不是每步一张卡
-//   ② 竖线时间线：在 x=12dp 画 1dp 竖线，上下各留 18dp
-//   ③ 图标遮线：图标外层 Box(20dp, 卡片底色填充) 把竖线遮断 ——
-//      这是时间线看起来「干净」的核心，不做就是一条线穿过所有图标
-//   ④ 整体折叠：步骤数 > 2 时顶部出现「展开其余 N 步 / 收起步骤」，
-//      折叠态只显示最后 2 步
-//   ⑤ 弹性动画：AnimatedSize + easeOutBack 让展开/收起有回弹感
-//   ⑥ 内容缩进：start 32dp / top 4 / bottom 8，与 label 文字对齐
+//   【逐项对齐的数值（全部出自 ChainOfThought.kt）】
+//     卡片圆角              RoundedCornerShape(20.dp)   ← 旧版 16
+//     卡片内边距            horizontal 12dp / vertical 4dp
+//     折叠条图标            16dp，tint primary
+//     折叠条文字            labelMedium（12sp / w500），color primary
+//     折叠条文案            「收起」/「再显示 %d 步」
+//     折叠条点击区          clip small + padding vertical 4dp
+//     折叠条宽度            expanded || !collapsedAdaptiveWidth → fillMaxWidth
+//     折叠条图标槽          宽 24dp（与步骤图标对齐）
+//     步骤行 padding        vertical 8dp
+//     图标本体              Box(20dp) 居中 → 内部 14dp
+//     无图标时的点          8dp 圆点，onSurfaceVariant
+//     连线                  x = 12dp，1dp 宽，节点上下各留 gap = 10dp
+//     展开内容缩进          start 32 / top 4 / bottom 8
+//     展开内容的连线        if (!isLast) 一条全长线
+//     箭头                  16dp，onSurfaceVariant
+//     onClick 指示器        arrow_right（不是展开箭头）
+//     动画                  animateContentSize(defaultSpatialSpec())
 import 'package:flutter/material.dart';
 
 import '../../theme/theme_store.dart';
 
-/// 一个步骤的声明式描述。
+/// 一个步骤的声明式描述（对应 3.2.0 的 ChainOfThoughtScope 抽象）。
 class CotStep {
   const CotStep({
     required this.label,
@@ -32,66 +45,45 @@ class CotStep {
     this.initiallyExpanded = false,
     this.isPreview = false,
     this.onTap,
-    this.tintCardColor,
   });
 
-  /// 【稳定身份标识（2026-12-05 修复流式打断展开态）】
+  /// 【稳定身份标识】
   ///
   /// 【为什么必须有】
-  ///   时间线容器用 ValueKey(s) 给每个步骤建 State。CotStep 每次流式
-  ///   刷新都是**新建的实例**且没重写 ==，ValueKey 相等性走 identity →
+  ///   时间线容器用 ValueKey 给每个步骤建 State。CotStep 每次流式刷新
+  ///   都是新建实例且没重写 ==，ValueKey 相等性走 identity →
   ///   每个 chunk 到达时 _StepTileState 整棵重建：
-  ///     · 你刚点开的工具详情自动收起（_open 归 false）
-  ///     · 思考三态机的用户手势（_userTouched）被重置
+  ///     · 你刚点开的工具详情自动收起
+  ///     · 思考三态机的用户手势被重置
   ///     · 长任务时整条时间线闪一下
-  ///   给 id（工具用 toolCallId、思考用时间戳/序号）后 key 稳定，
-  ///   State 跨重建保留，展开态和手势不再丢。
-  ///
-  /// 【为什么不用 == 重写代替】
-  ///   == 要连 label/content 等 Widget 字段一起比，而 Widget 每次重建
-  ///   也是新实例，比不出稳定结果。id 是数据层的身份，最可靠。
+  ///   给 id（工具用 toolCallId、思考用时间戳）后 key 稳定。
   final String? id;
 
-  /// 标题行（通常是一个 Text）。
+  /// 标题行（3.2.0 里各步骤自己给 titleSmall 样式）。
   final Widget label;
 
-  /// 左侧图标；为 null 时画一个小圆点（一代同款）。
+  /// 左侧图标；为 null 时画 8dp 小圆点（3.2.0 同款）。
   final Widget? icon;
 
-  /// 标题右侧的附加信息（如 +12 行数统计）。
+  /// 标题右侧的附加信息（耗时、审批按钮）。
   final Widget? extra;
 
   /// 展开后的内容；为 null 表示该步骤不可展开。
   final Widget? content;
 
-  /// 初始是否展开（思考步骤在流式时用 true 进「预览态」）。
+  /// 初始是否展开。
   final bool initiallyExpanded;
 
-  /// 【预览态（2026-12-04 照一代 ReasoningCardState.Preview）】
-  ///
-  /// 【为什么需要第三态】
-  ///   一代是**三态**，不是两态（ChatSteps.kt:57-61）：
-  ///     Collapsed(false)  只有标题行，内容完全隐藏
-  ///     Preview(true)     内容可见但**限高 100dp + 上下渐隐 + 可滚动**
-  ///     Expanded(true)    完整显示
-  ///
-  ///   流式思考时进 Preview：用户能看到"正在想什么"，但卡片不会
-  ///   随思考长度无限长高（限高 100dp，超出滚动）。思考结束后自动
-  ///   收回 Collapsed，只留「深度思考 X.X 秒」一行。
-  ///
-  ///   二代之前只有 initiallyExpanded（true = 全量展开），
-  ///   所以流式时思考越长卡片越高，一屏全被思考占满 —— 这就是
-  ///   主人说的「怎么还默认展开完整了」。
+  /// 预览态（3.2.0 ReasoningCardState.Preview）：
+  ///   内容可见但限高 100dp + 上下渐隐 + 可滚。
   final bool isPreview;
 
-  /// 自定义点击行为（设置后优先于展开/折叠）。
+  /// 自定义点击行为（设置后优先于展开/折叠，指示器换成右箭头）。
   final VoidCallback? onTap;
 
-  /// 覆盖图标遮线的底色（默认用卡片底色）。
-  final Color? tintCardColor;
 }
 
-/// 时间线容器。
+/// 时间线容器（对应 3.2.0 `ChainOfThought`）。
 class ChainOfThought extends StatefulWidget {
   const ChainOfThought({
     super.key,
@@ -104,15 +96,15 @@ class ChainOfThought extends StatefulWidget {
 
   final List<CotStep> steps;
 
-  /// 折叠时保留可见的尾部步骤数（一代默认 2）。
+  /// 折叠时保留可见的尾部步骤数（3.2.0：COLLAPSED_VISIBLE_STEPS = 2）。
   final int collapsedVisibleCount;
 
-  /// 折叠态是否用内容自适应宽度（气泡小胶囊用 true）。
+  /// 折叠态是否用内容自适应宽度（只含思考的块用 true）。
   final bool collapsedAdaptiveWidth;
 
   final ValueChanged<bool>? onExpansionChanged;
 
-  /// 容器底色（默认 AColors.surfaceAlt）。
+  /// 容器底色（3.2.0 默认 surfaceContainerHigh，这里映射 surfaceAlt）。
   final Color? cardColor;
 
   @override
@@ -132,22 +124,27 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
   @override
   Widget build(BuildContext context) {
     final cardColor = widget.cardColor ?? AColors.surfaceAlt;
-    final lineColor = AColors.line;
 
+    // 3.2.0：expanded || !canCollapse → 全部；否则 takeLast(N)
     final visible = (_expanded || !_canCollapse)
         ? widget.steps
         : widget.steps
             .sublist(widget.steps.length - widget.collapsedVisibleCount);
 
+    // 3.2.0：shouldFillCollapseControlWidth = expanded || !collapsedAdaptiveWidth
+    final fillControlWidth = _expanded || !widget.collapsedAdaptiveWidth;
+
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
         color: cardColor,
-        borderRadius: BorderRadius.circular(16),
+        // ← 3.2.0: RoundedCornerShape(20.dp)
+        borderRadius: BorderRadius.circular(20),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: AnimatedSize(
-        // ⑤ 弹性动画：一代用 spring(stiffness = 400)，这里用 easeOutBack 近似
+        // 3.2.0: animateContentSize(defaultSpatialSpec())
+        // 这里 260ms + easeOutBack 复现「弹一下再收」的手感
         duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutBack,
         alignment: Alignment.topCenter,
@@ -155,7 +152,7 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // ④ 顶部统一折叠条
+            // ---------------- 顶部统一折叠条 ----------------
             if (_canCollapse)
               InkWell(
                 onTap: _toggle,
@@ -163,7 +160,10 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
+                    mainAxisSize:
+                        fillControlWidth ? MainAxisSize.max : MainAxisSize.min,
                     children: [
+                      // 左侧 24dp 图标区，与步骤图标对齐
                       SizedBox(
                         width: 24,
                         child: Center(
@@ -176,9 +176,10 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
                       ),
                       const SizedBox(width: 8),
                       Text(
+                        // 3.2.0 文案：chain_of_thought_collapse / show_more_steps
                         _expanded
-                            ? '收起步骤'
-                            : '展开其余 ${widget.steps.length - widget.collapsedVisibleCount} 步',
+                            ? '收起'
+                            : '再显示 ${widget.steps.length - widget.collapsedVisibleCount} 步',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w500,
@@ -190,31 +191,20 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
                 ),
               ),
 
-            // ② 竖线时间线
-            Stack(
+            // ---------------- 步骤列表 ----------------
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Positioned(
-                  left: 11.5, // 12dp 中心，线宽 1
-                  top: 18,
-                  bottom: 18,
-                  child: Container(width: 1, color: lineColor),
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < visible.length; i++)
-                      _StepTile(
-                        // 【稳定 key】优先用 step.id（toolCallId 等），
-                        //   没有 id 才退回下标。下标在「折叠态只显示尾部」
-                        //   场景下也稳定（尾部切片的下标不随头部增删变化）。
-                        key: ValueKey(visible[i].id ?? 'idx$i'),
-                        step: visible[i],
-                        cardColor: visible[i].tintCardColor ?? cardColor,
-                        adaptiveWidth: widget.collapsedAdaptiveWidth,
-                      ),
-                  ],
-                ),
+                for (var i = 0; i < visible.length; i++)
+                  _StepTile(
+                    // 稳定 key：优先 step.id，没有才退回下标
+                    key: ValueKey(visible[i].id ?? 'idx$i'),
+                    step: visible[i],
+                    adaptiveWidth: widget.collapsedAdaptiveWidth,
+                    isFirst: i == 0,
+                    isLast: i == visible.length - 1,
+                  ),
               ],
             ),
           ],
@@ -224,18 +214,20 @@ class _ChainOfThoughtState extends State<ChainOfThought> {
   }
 }
 
-/// 单个步骤（对应一代 ChainOfThoughtStepContent）。
+/// 单个步骤（对应 3.2.0 `ChainOfThoughtStepContent`）。
 class _StepTile extends StatefulWidget {
   const _StepTile({
     super.key,
     required this.step,
-    required this.cardColor,
     required this.adaptiveWidth,
+    required this.isFirst,
+    required this.isLast,
   });
 
   final CotStep step;
-  final Color cardColor;
   final bool adaptiveWidth;
+  final bool isFirst;
+  final bool isLast;
 
   @override
   State<_StepTile> createState() => _StepTileState();
@@ -251,28 +243,18 @@ class _StepTileState extends State<_StepTile> {
   void didUpdateWidget(covariant _StepTile old) {
     super.didUpdateWidget(old);
 
-    // 【isPreview 变化时同步 _open（2026-12-04 三态机）】
+    // isPreview 变化时同步 _open（3.2.0 三态机的自动切换）：
+    //   流式开始 → 展开进 preview
+    //   流式结束 → 收起（ChatMessageReasoning.kt:96-109，受 autoCloseThinking 控制）
     //
-    //   流式开始：isPreview false → true
-    //     自动展开，让用户看到「正在想什么」（一代 Preview 语义）
-    //   流式结束：isPreview true → false
-    //     自动收起（一代 ChatSteps.kt:159 `state == Preview → Collapsed`）
-    //
-    //   ⚠ 一代这个收起**不看用户是否点过**：
-    //     ChatSteps.kt:159 的条件只有 `state == Preview`，没有 _userTouched。
-    //     主人反馈过「展开之后不会自动缩小」，就是当初多加了这层判断。
-    //     这里照一代：只要从 preview 变成非 preview，就收起。
+    //   ⚠ 3.2.0 这个收起**不看用户是否点过**：条件只有状态本身。
+    //     旧版多加了 _userTouched 判断，导致「展开之后不会自动缩小」。
     if (old.step.isPreview != widget.step.isPreview) {
-      if (widget.step.isPreview) {
-        _open = true; // 开始流式 → 自动展开进 preview
-      } else {
-        _open = false; // 流式结束 → 自动收起
-      }
-      _userTouched = false; // 新一轮可以重新自动展开
+      _open = widget.step.isPreview;
+      _userTouched = false;
       return;
     }
 
-    // 旧的 initiallyExpanded 逻辑（保留给非 preview 场景）
     if (!_userTouched &&
         widget.step.initiallyExpanded != old.step.initiallyExpanded) {
       _open = widget.step.initiallyExpanded;
@@ -286,94 +268,167 @@ class _StepTileState extends State<_StepTile> {
 
   @override
   Widget build(BuildContext context) {
-    final fillMax = !widget.adaptiveWidth || _open;
+    // 3.2.0：shouldFillMaxWidth = !collapsedAdaptiveWidth || contentVisible
+    final contentVisible = _open || widget.step.isPreview;
+    final fillMax = !widget.adaptiveWidth || contentVisible;
+    final lineColor = AColors.line;
 
+    // ---------------- Label 行 ----------------
+    //
+    // 3.2.0 在 Row 上 drawBehind 画两段线，节点（20dp）区域留空：
+    //   · 上段：y ∈ [0, centerY - 10dp]（isFirst 不画）
+    //   · 下段：y ∈ [centerY + 10dp, height]（isLast 不画）
+    final labelRow = Row(
+      mainAxisSize: fillMax ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        // 图标槽：宽 24dp（与折叠条图标对齐）
+        SizedBox(
+          width: 24,
+          child: Center(
+            // 3.2.0：Box(20dp) 居中 → 内部 14dp；不填底色（靠留空断线）
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: widget.step.icon ??
+                      Center(
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: AColors.muted,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+
+        // Label
+        if (fillMax)
+          Expanded(child: widget.step.label)
+        else
+          Flexible(fit: FlexFit.loose, child: widget.step.label),
+
+        // Extra
+        if (widget.step.extra != null) ...[
+          const SizedBox(width: 6),
+          widget.step.extra!,
+        ],
+
+        // 指示器（3.2.0：onClick → 右箭头；有内容 → 展开/收起箭头）
+        if (widget.step.onTap != null)
+          Icon(Icons.chevron_right, size: 16, color: AColors.faint)
+        else if (_hasContent)
+          Icon(
+            _open ? Icons.expand_less : Icons.expand_more,
+            size: 16,
+            color: AColors.faint,
+          ),
+      ],
+    );
+
+    final labelRowPadded = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: CustomPaint(
+        painter: _ConnectorPainter(
+          isFirst: widget.isFirst,
+          isLast: widget.isLast,
+          color: lineColor,
+        ),
+        child: labelRow,
+      ),
+    );
+
+    final tappable = InkWell(
+      // onClick 优先于展开折叠（3.2.0 的 then 链顺序）
+      onTap: widget.step.onTap ?? (_hasContent ? _toggle : null),
+      borderRadius: BorderRadius.circular(8),
+      child: labelRowPadded,
+    );
+
+    // ---------------- 展开内容 ----------------
+    //
+    // 3.2.0：if (contentVisible && hasContent)
+    //   padding(start = 32, top = 4, bottom = 8)
+    //   且 if (!isLast) 左侧画全长连线
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // ---------- Label 行 ----------
-        InkWell(
-          onTap: widget.step.onTap ?? (_hasContent ? _toggle : null),
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              mainAxisSize: fillMax ? MainAxisSize.max : MainAxisSize.min,
-              children: [
-                // ③ 图标遮线：24 宽居中 → 20dp 底色块盖住竖线 → 14dp 图标
-                SizedBox(
-                  width: 24,
-                  child: Center(
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      color: widget.cardColor, // ← 关键：遮住背后的竖线
-                      alignment: Alignment.center,
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: widget.step.icon ??
-                            Center(
-                              child: Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  color: AColors.muted,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-
-                // Label
-                if (fillMax)
-                  Expanded(child: widget.step.label)
-                else
-                  Flexible(fit: FlexFit.loose, child: widget.step.label),
-
-                // Extra
-                if (widget.step.extra != null) ...[
-                  const SizedBox(width: 6),
-                  widget.step.extra!,
-                ],
-
-                // 指示器
-                if (widget.step.onTap != null)
-                  Icon(Icons.chevron_right, size: 16, color: AColors.faint)
-                else if (_hasContent)
-                  Icon(
-                    _open ? Icons.expand_less : Icons.expand_more,
-                    size: 16,
-                    color: AColors.faint,
-                  ),
-              ],
+        tappable,
+        if (contentVisible && _hasContent)
+          CustomPaint(
+            painter: _ConnectorPainter(
+              isFirst: true,
+              isLast: widget.isLast,
+              color: lineColor,
+              fullHeightLine: true,
             ),
-          ),
-        ),
-
-        // ---------- 展开内容（⑥ 缩进对齐 label）----------
-        //
-        // 【preview 态处理（2026-12-04 照一代三态机）】
-        //   step.isPreview=true 表示「流式思考中」，此时：
-        //     · 内容区默认可见（不等用户点开）
-        //     · 高度由 content 自己限（_ReasoningBody 的 100dp 上限）
-        //   step.isPreview=false 且用户点开 → 完整摊平。
-        //
-        //   为什么用 _open || step.isPreview 而不是只 _open：
-        //     流式中用户没点，也要能看见「正在想什么」（一代 Preview 语义）。
-        //     一旦流式结束，isPreview 变 false，_open 若为 false 就自动收起
-        //     —— 正好是一代「结束即收 collapsed」的行为。
-        if ((_open || widget.step.isPreview) && _hasContent)
-          Padding(
-            padding: const EdgeInsets.only(left: 32, top: 4, bottom: 8),
-            child: widget.step.content,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 32, top: 4, bottom: 8),
+              child: widget.step.content!,
+            ),
           ),
       ],
     );
   }
+}
+
+/// 连线画笔（3.2.0 `drawBehind` 的等价实现）。
+///
+/// x = 12dp（节点中心），1dp 宽，节点上下各留 10dp。
+class _ConnectorPainter extends CustomPainter {
+  const _ConnectorPainter({
+    required this.isFirst,
+    required this.isLast,
+    required this.color,
+    this.fullHeightLine = false,
+  });
+
+  final bool isFirst;
+  final bool isLast;
+  final Color color;
+
+  /// 展开内容区：不留空，直接画到自身底部（3.2.0 只判断 isLast）。
+  final bool fullHeightLine;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1
+      ..strokeCap = StrokeCap.butt;
+    const x = 12.0;
+    final centerY = size.height / 2;
+    const gap = 10.0;
+
+    if (fullHeightLine) {
+      if (!isLast) {
+        canvas.drawLine(const Offset(x, 0), Offset(x, size.height), paint);
+      }
+      return;
+    }
+
+    if (!isFirst) {
+      canvas.drawLine(const Offset(x, 0), Offset(x, centerY - gap), paint);
+    }
+    if (!isLast) {
+      canvas.drawLine(Offset(x, centerY + gap), Offset(x, size.height), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ConnectorPainter old) =>
+      old.isFirst != isFirst ||
+      old.isLast != isLast ||
+      old.color != color ||
+      old.fullHeightLine != fullHeightLine;
 }

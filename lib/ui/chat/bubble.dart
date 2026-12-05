@@ -74,10 +74,15 @@ class BubbleShapeBorder extends ShapeBorder {
       );
 }
 
-/// 消息气泡。参数与 Kotlin RikkaBubble 一一对应。
+/// 消息气泡。参数与 3.2.0 `ChatMessageBubble` 一一对应。
 ///
-/// [isUser] true 为用户侧，决定哪一侧用「尾巴角」。
-/// [onClick] 非空时挂 InkWel​l 水波纹（照 Compose 的 ripple()）。
+/// 【3.2.0 的规格（ChatMessage.kt:560-600）】
+///   BubbleCorner        = 24.dp   常态大圆角
+///   BubbleTailCorner    = 6.dp    靠头像一侧的「尾巴角」
+///   BubblePressedCorner = 12.dp   按下时其余三角收紧到的值
+///   padding             = horizontal 10.dp, vertical 10.dp
+///     （注释原文：MarkdownBlock 自带 4dp 水平内边距）
+///   两侧都是 topStart 收紧，不是按左右镜像。
 class RikkaBubble extends StatefulWidget {
   const RikkaBubble({
     super.key,

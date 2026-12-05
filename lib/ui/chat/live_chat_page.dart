@@ -833,85 +833,93 @@ class _MessageRow extends StatelessWidget {
 
     for (final part in msg.message.parts) {
       if (part is ReasoningPart) {
-        // 思考进当前组（一代 "reasoning" 分支）
+        // 思考进当前组（3.2.0 groupMessageParts 的 ReasoningStep 分支）
         //
-        // 【2026-12-04 关键修复：必须用 _ReasoningBlock 的三态机】
-        //   主人指出「思考过程怎么默认展开完整了」。
-        //   上一版我在重写分组时，把思考拼成了普通 CotStep：
-        //       CotStep(initiallyExpanded: msg.hasStreamingReasoning, ...)
-        //   initiallyExpanded=true 就是**全量展开**，思考越长卡片越高，
-        //   一屏全被占满。
+        // 【三态语义由 CotStep 承载（本轮对齐 3.2.0）】
+        //   3.2.0 的 ChatMessageReasoningStep 用 ControlledChainOfThoughtStep：
+        //     expandState = Collapsed / Preview / Expanded
+        //     contentVisible = expandState != Collapsed
+        //   我们用 CotStep 的 (initiallyExpanded, isPreview) 两个开关等价表达：
+        //     · isPreview = true（流式中）→ 容器自动展开进预览，
+        //       内容由 _ReasoningBody 限高 100dp + 上下 64px 渐隐 + 内部滚动
+        //     · isPreview = false 且用户没点开 → 只剩标题行（Collapsed）
+        //     · 用户点开 → _open = true，内容完整平铺
         //
-        //   但三态机其实一直存在 —— live_chat_page.dart 里的
-        //   _ReasoningBlock / _ReasonState 就是照一代 ChatSteps.kt:57
-        //   ReasoningCardState 实现的：
-        //       collapsed  只有顶栏一行
-        //       preview    流式中：限高 100dp + 内部滚动 + 上下 64px 渐隐
-        //       expanded   用户点开：完整摊平
-        //   流式时自动进 preview（限高），结束后自动收 collapsed。
-        //
-        //   修法：这里直接用 _ReasoningBlock 作为步骤的 content，
-        //   并把 isPreview 传给 CotStep 让容器知道别铺满高度。
+        //   ⚠ initiallyExpanded 不能恒 true：
+        //     上滑加载历史时每条旧思考都会以展开态建 State，一屏全被旧思考占满。
+        //     只有「正在流式的这条消息」才进预览。
         if (part.reasoning.trim().isEmpty) continue;
         cot.add(CotStep(
           // 【稳定身份】思考段没有现成 ID，用 createdAt 时间戳。
           //   同一段思考跨流式刷新时 createdAt 不变 → key 稳定。
           id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? cot.length}',
+          // 【3.2.0 ChatMessageReasoning.kt:209-216】图标 16dp，tint secondary
           icon: Icon(
             Icons.lightbulb_outline,
-            size: 14,
+            size: 16,
             color: AColors.violet,
           ),
           label: Builder(builder: (_) {
-            // 【照 RikkaHub ChatMessageReasoningStep:201-230 的 label 逻辑】
-            //   · 流式中 && 思考里有 **加粗标题行** → 显示标题
-            //     （模型写「**分析文件结构**」时，卡片显示「分析文件结构」，
-            //      像一个动态的任务名，比秒数信息量大得多）
-            //   · 其余情况 → 「深度思考 X.X 秒」
-            final loading = msg.hasStreamingReasoning;
+            // 【照 3.2.0 ChatMessageReasoningStep:201-230】
+            //   · 流式中 && 思考里有 **加粗标题行** → 显示标题（shimmer）
+            //   · 其余 → 「思考了 X.X 秒」，流式中**实时走秒**（3.2.0 每 50ms 刷新）
+            final loading = part.finishedAt == null;
             final title = _extractThinkingTitle(part.reasoning);
             final showTitle = loading && title != null;
-            return Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: showTitle ? title! : _thinkingLabelOf(part),
-                  ),
-                  // 【秒数放 extra 位（RikkaHub 同款）：流式 + 有标题时显示】
-                  if (showTitle && part.finishedAt == null) ...[
-                    const WidgetSpan(child: SizedBox(width: 8)),
-                    TextSpan(
-                      text: _thinkingElapsedOf(part),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w400,
-                        color: AColors.violet.withOpacity(0.7),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            if (showTitle) {
+              return Text(
+                title!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                // 3.2.0：titleSmall = 14sp / w500
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: AColors.violet,
+                ),
+              );
+            }
+            return _ThinkingDurationText(
+              startedAt: part.createdAt,
+              finishedAt: part.finishedAt,
+              // 3.2.0：titleSmall / secondary
               style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
                 color: AColors.violet,
               ),
             );
           }),
+          // extra：只有「流式中 + 有标题」时才显示秒数（3.2.0 :232-241）
+          //
+          //   ⚠ 必须是 null 而不是空 Widget：_StepTile 里有
+          //     `if (extra != null) [SizedBox(width: 6), extra]`，
+          //     塞 SizedBox.shrink 会白留 6dp 空隙。3.2.0 里也是
+          //     `else null`（ChatMessageTools.kt:245-247）。
+          extra: (part.finishedAt == null &&
+                  _extractThinkingTitle(part.reasoning) != null)
+              ? _ThinkingDurationText(
+                  startedAt: part.createdAt,
+                  finishedAt: part.finishedAt,
+                  compact: true,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w400,
+                    color: AColors.violet.withValues(alpha: 0.7),
+                  ),
+                )
+              : null,
           // 流式中：进 preview（限高 100dp），不是全量展开
           // 【2026-12-05 修复】initiallyExpanded 不能恒 true！
           //   旧写法 initiallyExpanded: true → 上滑加载历史区块时，
           //   每条旧思考都以展开态建 State，一屏全被旧思考占满。
           //   正确语义：只有「正在流式的这条消息」进预览，
-          //   历史消息一律折叠（只显示「深度思考 X 秒」标题行）。
+          //   历史消息一律折叠（只显示「思考了 X 秒」标题行）。
           initiallyExpanded: msg.hasStreamingReasoning,
           isPreview: msg.hasStreamingReasoning,
-          // content 用抽出来的 _ReasoningBody：
+          // content 用 _ReasoningBody：
           //   isPreview=true  → 限高 100dp + 内部滚动 + 上下 64px 渐隐
           //   isPreview=false → 完整摊平
-          // 这样既保留三态语义，又不会在时间线里套双层卡片。
           content: _ReasoningBody(
             text: part.reasoning,
             isPreview: msg.hasStreamingReasoning,
@@ -922,7 +930,6 @@ class _MessageRow extends StatelessWidget {
         cot.add(buildToolStep(
           part: part,
           running: part.output.isEmpty && running,
-          cardColorHexHint: '',
         ));
       } else if (part is ImagePart) {
         // 图片独立成块（一代 Media 瓦片）
@@ -966,7 +973,7 @@ class _MessageRow extends StatelessWidget {
     return null;
   }
 
-  /// 流式思考的实时秒数（标题模式下放 extra 位，RikkaHub 同款）。
+  /// 流式思考的实时秒数（标题模式下放 extra 位）。
   String _thinkingElapsedOf(ReasoningPart part) {
     final started = part.createdAt;
     if (started == null) return '';
@@ -975,14 +982,14 @@ class _MessageRow extends StatelessWidget {
     return s < 0.05 ? '' : '${s.toStringAsFixed(1)}s';
   }
 
-  /// 「深度思考 X.X 秒」（按单个 ReasoningPart 的时间戳算，比整条消息更准）。
+  /// 「思考了 X.X 秒」（纯文本版，供非流式静态场景调用）。
   String _thinkingLabelOf(ReasoningPart part) {
     final started = part.createdAt;
     final finished = part.finishedAt;
-    if (started == null || finished == null) return '深度思考';
+    if (started == null || finished == null) return '思考中';
     final ms = finished.difference(started).inMilliseconds;
-    if (ms <= 50) return '深度思考';
-    return '深度思考 ${(ms / 1000).toStringAsFixed(1)} 秒';
+    if (ms <= 50) return '思考了 0.1 秒';
+    return '思考了 ${(ms / 1000).toStringAsFixed(1)} 秒';
   }
 
   /// 「深度思考 X.X 秒」（一代 formatThinkingSeconds 同构）。
@@ -1006,7 +1013,6 @@ class _MessageRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = msg.isUser;
-    final maxWidth = MediaQuery.of(context).size.width * (isUser ? 0.85 : 0.92);
 
     // 正文先剥协议信封，再判断是否有内容可画。
     //
@@ -1035,14 +1041,21 @@ class _MessageRow extends StatelessWidget {
         for (final block in _groupParts(msg, controller)) ...[
           switch (block) {
             _MsgBlockCot(:final steps) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
+                // 3.2.0：各块之间 4dp（Column spacedBy(4.dp)）
+                padding: const EdgeInsets.only(bottom: 4),
                 child: ChainOfThought(
                   steps: steps,
                   collapsedVisibleCount: 2,
+                  // 3.2.0：isReasoningOnlyBlock → collapsedAdaptiveWidth
+                  //   「只含思考的块」折叠态用内容自适应宽度，
+                  //   展开后再铺满（不然一颗思考胶囊横跨整屏很突兀）。
+                  collapsedAdaptiveWidth: steps.every(
+                    (s) => (s.id ?? '').startsWith('think-'),
+                  ),
                 ),
               ),
             _MsgBlockImage(:final part) => Padding(
-                padding: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.only(bottom: 4),
                 child: RikkaImageTile(
                   imageProvider: ChatImageCache.provider(part.url),
                   onTap: () {},
@@ -1153,22 +1166,26 @@ class _MessageRow extends StatelessWidget {
 
     if (!isUser) {
       // ---------------- 助手消息：全宽平铺 ----------------
+      //
+      // 【3.2.0 ChatMessage.kt:160-251 的结构】
+      //   Column(verticalArrangement = spacedBy(4.dp))
+      //     ├─ 头像行（模型图标 28dp + 名字）      ← 有 parts 才显示
+      //     ├─ MessagePartsBlock（思考链 / 正文 / 媒体）
+      //     ├─ 操作按钮行（AnimatedVisibility）
+      //     ├─ EditedFilesList
+      //     └─ NerdLine
+      //   我们照这个顺序，不再手写各种固定 SizedBox。
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 顶部：模型标识行（头像 + 名字），比气泡更轻盈
-            if (!legacyUi && msg.text.trim().isNotEmpty) ...[
+            // 顶部：模型标识行（头像 + 名字）
+            if (!legacyUi && msg.text.trim().isNotEmpty)
               _ModelHeader(model: msg.message.model),
-              const SizedBox(height: 6),
-            ],
             content,
             // ---- 操作栏 + 用量统计（仅成功的助手消息）----
-            //
-            // 【为什么流式中不显示】
-            //   流式回复的 token 数还没定，操作也不该在生成期间被点。
             if (!msg.streaming && msg.errorText == null) ...[
               const SizedBox(height: 4),
               MessageActionRow(
@@ -1178,7 +1195,7 @@ class _MessageRow extends StatelessWidget {
                 onRegenerate: () => controller.regenerate(),
                 branchCount: branchCount,
                 onBranchChange: (i) => controller.selectBranch(msg.id, i),
-                // 助手消息不给编辑（一代同样仅用户消息可编辑）
+                // 助手消息不给编辑（3.2.0 同样仅用户消息可编辑）
                 onDelete: () => controller.deleteMessage(msg.id, withPair: false),
               ),
               if (NerdStats.fromMessage(msg.message).hasAnyData) ...[
@@ -1192,6 +1209,15 @@ class _MessageRow extends StatelessWidget {
     }
 
     // ---------------- 用户消息：右对齐气泡 ----------------
+    //
+    // 【3.2.0 ChatMessage.kt:418-436】
+    //   ChatMessageBubble(
+    //       role = USER,
+    //       color = colorScheme.primaryContainer.copy(alpha = bubbleOpacity),
+    //       onClick = { onUserMessageClick?.invoke() },
+    //       modifier = Modifier.padding(start = 24.dp).animateContentSize(),
+    //   )
+    //   注意：**没有** 宽度百分比限宽，只用 padding start 24dp 把右侧错开。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -1200,8 +1226,9 @@ class _MessageRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Flexible(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
+              child: Padding(
+                // ← 3.2.0：start = 24.dp（不是 85% 限宽）
+                padding: const EdgeInsets.only(left: 24),
                 child: RikkaBubble(
                   isUser: true,
                   color: bubbleColor,
@@ -1211,7 +1238,7 @@ class _MessageRow extends StatelessWidget {
             ),
           ],
         ),
-        // 用户消息操作栏：编辑 / 复制 / 删除（一代同样只在用户消息给编辑）
+        // 用户消息操作栏：编辑 / 复制 / 删除（3.2.0 同样只在用户消息给编辑）
         if (!msg.streaming && msg.errorText == null)
           MessageActionRow(
             onCopy: cleanText.isEmpty
@@ -1228,13 +1255,115 @@ class _MessageRow extends StatelessWidget {
   // 那里带 LRU 缓存 + 实例复用，不再每次 build 重新解码。
 }
 
-/// 助手消息顶部的模型标识行。
+/// 「思考了 X.X 秒」——流式中实时走秒的文本（3.2.0 `deep_thinking_seconds`）。
 ///
-/// 【为什么不做成大气泡的头像】
-///   原版 AI 消息无容器，所以这里只是一行「小图标 + 模型名」，
-///   字号 11.5、颜色 muted，视觉上退到背景里，不抢正文注意力。
-///   图标复用 AutoModelLogo（55 个品牌图标 + 文字头像兜底），
-///   所以 DeepSeek / Gemini / Claude 都能自动显示对应 logo。
+/// 【为什么单独做组件（3.2.0 rememberReasoningState:111-118 原文）】
+///   ```kotlin
+///   LaunchedEffect(loading) {
+///       if (loading) {
+///           while (isActive) {
+///               state.duration = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
+///               delay(50)
+///           }
+///       }
+///   }
+///   ```
+///   时长是组件自身状态，流式中持续重算。这里用 100ms（肉眼连续、
+///   重建次数减半），且只在流式中开 Timer —— 结束后立刻停，
+///   不给历史消息留后台定时器。
+class _ThinkingDurationText extends StatefulWidget {
+  const _ThinkingDurationText({
+    required this.startedAt,
+    required this.finishedAt,
+    required this.style,
+    this.compact = false,
+  });
+
+  final DateTime? startedAt;
+  final DateTime? finishedAt;
+  final TextStyle style;
+
+  /// true = 只输出「X.Xs」（extra 位用），false = 「思考了 X.X 秒」。
+  final bool compact;
+
+  @override
+  State<_ThinkingDurationText> createState() => _ThinkingDurationTextState();
+}
+
+class _ThinkingDurationTextState extends State<_ThinkingDurationText> {
+  Timer? _ticker;
+  int _ms = 0;
+
+  bool get _loading => widget.finishedAt == null;
+
+  @override
+  void initState() {
+    super.initState();
+    _ms = _elapsed();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThinkingDurationText old) {
+    super.didUpdateWidget(old);
+    if (old.finishedAt != widget.finishedAt ||
+        old.startedAt != widget.startedAt) {
+      _syncTicker();
+    }
+  }
+
+  int _elapsed() {
+    final start = widget.startedAt;
+    if (start == null) return 0;
+    final end = widget.finishedAt ?? DateTime.now();
+    final ms = end.difference(start).inMilliseconds;
+    return ms < 0 ? 0 : ms;
+  }
+
+  void _syncTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    if (_loading) {
+      _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (!mounted) return;
+        setState(() => _ms = _elapsed());
+      });
+    } else {
+      _ms = _elapsed();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  String _fmt(int ms) {
+    final s = ms / 1000.0;
+    return s < 0.1 ? '0.1' : s.toStringAsFixed(1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.compact ? '${_fmt(_ms)}s' : '思考了 ${_fmt(_ms)} 秒';
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: widget.style,
+    );
+  }
+}
+
+/// 助手消息顶部的模型标识行（3.2.0 `ChatMessageAssistantAvatar`）。
+///
+/// 【本轮按 3.2.0 校正的数值】
+///   · 图标 28dp（AutoAIIcon 的 size），原来是 15dp
+///   · 图标与名字间距 8dp（Arrangement.spacedBy(8.dp)）
+///   · 名字 labelLargeEmphasized = 14sp / w600，maxLines 2 省略
+///   · 颜色用正文色（onSurface），不再半透明压到背景里
+///   · 整行在消息最顶部（3.2.0 是 content 之前的独立 Row）
 class _ModelHeader extends StatelessWidget {
   const _ModelHeader({this.model});
 
@@ -1246,435 +1375,29 @@ class _ModelHeader extends StatelessWidget {
         ? 'AI'
         : model!.trim();
     return Padding(
-      padding: const EdgeInsets.only(left: 1),
+      padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AutoModelLogo(name: name, size: 15),
-          const SizedBox(width: 5),
-          Text(
-            name,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.2,
-              fontWeight: FontWeight.w500,
-              color: AColors.muted.withValues(alpha: 0.85),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 思考区（小气泡 + 内部滚动 + 可展开）。
-///
-/// 【完全对照一代 Kotlin 原版的真值，不靠猜】
-///   原版真源码在两处：
-///   · ui/ChainOfThought.kt      —— 外层 Card(16dp 圆角) + 顶部可点控制条
-///   · ui/ChatSteps.kt:102-272   —— ReasoningStep 的三态机与内部滚动
-///
-///   三态（ChatSteps.kt:57 ReasoningCardState）：
-///     Collapsed —— 只剩顶栏一行（小气泡）
-///     Preview   —— 流式中：heightIn(max = 100.dp) + verticalScroll + 上下渐隐
-///     Expanded  —— 用户点开：完整摊平，不再限高
-///
-///   ChatSteps.kt:229-232 原文（预览态）：
-///       .heightIn(max = 100.dp)
-///       .verticalScroll(scrollState)
-///   ChatSteps.kt:151-162 原文（跟随滚动，key 是**正文文本 + streaming 两个**）：
-///       LaunchedEffect(part.text, streaming) {
-///           if (streaming) { …; scrollState.animateScrollTo(scrollState.maxValue) }
-///           else if (state == Preview) { state = Collapsed }
-///       }
-///   ⚠ key 里必须带正文文本：只写 streaming 的话它在整个思考期间恒为 true、
-///     从不变化，effect 只跑一次，气泡就卡住不跟内容走了（原版注释专门记了这个回归）。
-///
-///   ChatSteps.kt:164-200 原文（时长）：
-///     标题恒为「深度思考 X 秒」，流式中显示实时秒数，每 50ms 重算。
-///     但 durationMs 的读取被关在 label lambda 里 —— 否则每 50ms 一变就
-///     整个组件重组，等于把下面的 Markdown 子树 3600 次全量重解析。
-///     这里等价做法：时长单独放 ValueNotifier，只有那一个 Text 订阅重建。
-///
-///   ChatSteps.kt:211-233 原文（渐隐）：preview 态套一层 verticalGradient 的
-///     DstIn 遮罩，上下各 64px 渐隐，让「还有内容在下面」看得出来。
-class _ReasoningBlock extends StatefulWidget {
-  const _ReasoningBlock({
-    required this.text,
-    required this.streaming,
-    this.startedAt,
-    this.finishedElapsedMs,
-  });
-
-  final String text;
-  final bool streaming;
-
-  /// 数据层记录的第一段思考开始时刻（ReasoningPart.createdAt）。
-  ///
-  /// 【为什么必须从外面传进来】
-  ///   旧实现在 State 里 `_startAt = DateTime.now()`：
-  ///   切会话时 Widget 复用、streaming 已是 false，
-  ///   initState 不会走「新一轮」分支 → _startAt 永远是此刻
-  ///   → 显示「深度思考 0.0 秒」。真实时间一直在数据里。
-  final DateTime? startedAt;
-
-  /// 已结束时的总耗时（毫秒，由 UIMessage.reasoningElapsedMs 算好）。
-  final int? finishedElapsedMs;
-
-  @override
-  State<_ReasoningBlock> createState() => _ReasoningBlockState();
-}
-
-/// 思考气泡的三种形态（对应原版 ReasoningCardState）。
-enum _ReasonState {
-  /// 收起：只有顶栏，就是那个「小气泡」。
-  collapsed,
-
-  /// 预览：流式中，限高 100dp、内部可滚、上下渐隐、自动跟到底。
-  preview,
-
-  /// 展开：用户手动点开，完整显示。
-  expanded,
-}
-
-class _ReasoningBlockState extends State<_ReasoningBlock> {
-  /// 当前形态。
-  ///
-  /// 【为什么初始给 preview 而不是 collapsed】
-  ///   主人反馈「思考过程明明是默认展开」—— 原版流式期间就是 preview：
-  ///   高度撑到 100dp 把过程摊给用户看，同时正文继续滚。
-  ///   真正「收起」发生在思考结束那一刻（下面的 didUpdateWidget）。
-  late _ReasonState _state =
-      widget.streaming ? _ReasonState.preview : _ReasonState.collapsed;
-
-  /// 用户是否手动干预过。
-  ///   干预过就不再自动改形态，否则会出现「我刚点开它自己又收回去」。
-  bool _userTouched = false;
-
-  /// 预览区的滚动控制器（对应原版 rememberScrollState）。
-  final _inner = ScrollController();
-
-  /// 思考开始/结束时刻（对应原版 createdAt → finishedAt）。
-  ///
-  /// 【为什么不再本地 DateTime.now()】
-  ///   见 widget.startedAt 注释：切会话复用 State 时必然算成 0 秒。
-  ///   现在优先用数据层的真实时间，只有数据缺失才回落到现在。
-  DateTime? _startAt;
-
-  /// 已结束时的总耗时（毫秒）。null 表示仍在计时。
-  int? _finishedMs;
-
-  /// 时长（毫秒），单独用 ValueNotifier 承载。
-  ///   见类注释：这样 50ms 一次的重算只重建那一个 Text，
-  ///   不会连带把下面的 Markdown 子树全量重解析。
-  final _elapsedMs = ValueNotifier<int>(0);
-  Timer? _ticker;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncFromData();
-    if (widget.streaming) {
-      _startTicker();
-    } else {
-      _stopTicker();
-    }
-  }
-
-  /// 从 widget 传入的数据层时间同步本地计时状态。
-  void _syncFromData() {
-    _startAt = widget.startedAt ?? _startAt ?? DateTime.now();
-    _finishedMs = widget.finishedElapsedMs;
-    if (_finishedMs != null) {
-      _elapsedMs.value = _finishedMs!;
-    } else if (widget.streaming) {
-      final ms = DateTime.now().difference(_startAt!).inMilliseconds;
-      _elapsedMs.value = ms < 0 ? 0 : ms;
-    }
-  }
-
-  void _startTicker() {
-    _finishedMs = null;
-    _startAt ??= DateTime.now();
-    final ms = DateTime.now().difference(_startAt!).inMilliseconds;
-    _elapsedMs.value = ms < 0 ? 0 : ms;
-    _ticker?.cancel();
-    // 原版 50ms；这里 100ms 足够肉眼连续，且少一半重建。
-    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (!mounted) return;
-      final start = _startAt;
-      if (start == null) return;
-      _elapsedMs.value = DateTime.now().difference(start).inMilliseconds;
-    });
-  }
-
-  void _stopTicker() {
-    _ticker?.cancel();
-    _ticker = null;
-    // 优先用数据层算好的总时长；没有就用 startAt 和此刻差
-    final fixed = widget.finishedElapsedMs ?? _finishedMs;
-    if (fixed != null) {
-      _finishedMs = fixed;
-      _elapsedMs.value = fixed;
-      return;
-    }
-    final start = _startAt;
-    if (start == null) {
-      _elapsedMs.value = 0;
-      return;
-    }
-    final ms = DateTime.now().difference(start).inMilliseconds;
-    _finishedMs = ms < 0 ? 0 : ms;
-    _elapsedMs.value = _finishedMs!;
-  }
-
-  @override
-  void didUpdateWidget(covariant _ReasoningBlock oldWidget) {
-    super.didUpdateWidget(oldWidget);
-
-    // 数据层时间变了（换消息 / 新一段思考）→ 同步
-    if (oldWidget.startedAt != widget.startedAt ||
-        oldWidget.finishedElapsedMs != widget.finishedElapsedMs) {
-      _syncFromData();
-    }
-
-    // ① 思考结束 → 自动收起。
-    //
-    // 【为什么这里必须无视 _userTouched】
-    //   主人反馈「展开之后不会自动缩小」。旧代码是：
-    //       if (!_userTouched && _state == preview) → collapsed
-    //   用户一旦点开过（_userTouched=true），思考结束后就永远停在
-    //   展开态，气泡占满整屏。
-    //   一代 ChatSteps.kt:159 的条件只有 `state == Preview → Collapsed`，
-    //   **没有 _userTouched 这一层**。用户的干预只该影响「是否自动进
-    //   Preview」（流式中），不该阻止「结束后收起来」。
-    //
-    //   现在的规则：
-    //     · expanded（用户点开的）→ 结束后也收起
-    //     · preview（自动的）      → 结束后收起
-    //     · collapsed（已收起）    → 不动
-    if (oldWidget.streaming && !widget.streaming) {
-      _stopTicker();
-      if (_state != _ReasonState.collapsed) {
-        setState(() => _state = _ReasonState.collapsed);
-      }
-      // 新的一轮到来时可以重新自动展开
-      _userTouched = false;
-      return;
-    }
-
-    // ② 新一轮思考开始 → 重置回 preview（用户干预标记也重置）
-    if (!oldWidget.streaming && widget.streaming) {
-      _startAt = widget.startedAt ?? DateTime.now();
-      _userTouched = false;
-      _startTicker();
-      setState(() => _state = _ReasonState.preview);
-      _followLatest();
-      return;
-    }
-
-    // ③ 正文变长 → 跟着滚到底
-    //    原版 LaunchedEffect 的 key 是 (part.text, streaming)，
-    //    文本一变 effect 就重启并 animateScrollTo(maxValue)。
-    if (widget.streaming && widget.text != oldWidget.text) {
-      // 流式中：除非用户手动展开，否则保持 preview
-      if (!_userTouched && _state != _ReasonState.expanded) {
-        if (_state != _ReasonState.preview) {
-          setState(() => _state = _ReasonState.preview);
-        }
-      }
-      _followLatest();
-    }
-  }
-
-  /// 把预览区滚到最底（下一帧执行，避免布局还没完成）。
-  void _followLatest() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_inner.hasClients) return;
-      _inner.jumpTo(_inner.position.maxScrollExtent);
-    });
-  }
-
-  /// 顶栏点击：展开 / 收起。
-  ///
-  /// 对应原版 ChainOfThoughtStepContent 的 onExpandedChange：
-  ///   collapsed → expanded（流式中也直接给 expanded，不再限高）
-  ///   其它      → collapsed
-  void _toggle() {
-    setState(() {
-      _userTouched = true;
-      if (_state == _ReasonState.collapsed) {
-        _state = _ReasonState.expanded;
-      } else {
-        _state = _ReasonState.collapsed;
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    _elapsedMs.dispose();
-    _inner.dispose();
-    super.dispose();
-  }
-
-  String _fmt(int ms) {
-    final s = (ms / 1000);
-    return s < 10 ? s.toStringAsFixed(1) : s.round().toString();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final expandedOrPreview = _state != _ReasonState.collapsed;
-    final preview = _state == _ReasonState.preview;
-
-    // 【小气泡】
-    //   收起态只用内容宽度（Row 是 min），看上去就是一颗小胶囊；
-    //   展开/预览态才铺满，否则长文本会被挤成一条竖排细线。
-    final bubble = Container(
-      decoration: BoxDecoration(
-        // 原版 Card containerColor = surfaceContainerHigh；这里用我们的 surfaceAlt。
-        color: AColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: AnimatedSize(
-        // 【这是原版 animateContentSize(spring(stiffness = 400f)) 的等价物】
-        //   ChainOfThought.kt:88 原文：
-        //     .animateContentSize(animationSpec = spring(stiffness = 400f))
-        //
-        //   Flutter 没有 spring(DampingRatio…) 的直给版本，但
-        //   AnimatedSize + Curves.easeOutBack 能复现同样的"弹一下再收"的手感：
-        //     · easeOutBack 尾部轻微过冲，正是 stiffness 400 的观感
-        //     · 260ms 与原版 spring 的视觉时长接近（太快显得生硬，太慢拖沓）
-        //
-        //   ⚠ 必须包在 Column **外面**：AnimatedSize 动画的是"自身尺寸变化"，
-        //     如果只包内容区，高度变化时外壳（圆角/底色）不会跟着长，
-        //     会出现内容溢出圆角的裂痕。包最外层才让整颗气泡一起长大/收缩。
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutBack,
-        alignment: Alignment.topCenter,
-        child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // ---------------- 顶栏（可点） ----------------
-          InkWell(
-            onTap: _toggle,
-            borderRadius: BorderRadius.circular(16),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                mainAxisSize:
-                    expandedOrPreview ? MainAxisSize.max : MainAxisSize.min,
-                children: [
-                  // 左侧图标区（原版 24dp 区 + 16dp 图标）
-                  SizedBox(
-                    width: 18,
-                    child: widget.streaming
-                        ? ReasoningBreathingDot(
-                            size: 6,
-                            color: AColors.violet,
-                          )
-                        : Icon(
-                            Icons.lightbulb_outline,
-                            size: 15,
-                            color: AColors.violet,
-                          ),
-                  ),
-                  const SizedBox(width: 6),
-                  // 标题：流式中「思考中 3.2 秒」，结束后「深度思考 12 秒」
-                  // ⚠ 时长走 ValueListenableBuilder，只有这一个 Text 重建。
-                  ValueListenableBuilder<int>(
-                    valueListenable: _elapsedMs,
-                    builder: (_, ms, __) {
-                      final label = widget.streaming
-                          ? '思考中 ${_fmt(ms)} 秒'
-                          : '深度思考 ${_fmt(ms)} 秒';
-                      return Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.2,
-                          fontWeight: FontWeight.w500,
-                          color: AColors.violet,
-                        ),
-                      );
-                    },
-                  ),
-                  if (expandedOrPreview)
-                    const Spacer()
-                  else
-                    const SizedBox(width: 4),
-                  // 右侧箭头（原版 ExpandLess / ExpandMore，16dp）
-                  Icon(
-                    expandedOrPreview ? Icons.expand_less : Icons.expand_more,
-                    size: 16,
-                    color: AColors.muted,
-                  ),
-                ],
+          // 3.2.0：AutoAIIcon(modifier = Modifier.size(28.dp))
+          AutoModelLogo(name: name, size: 28),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              // 3.2.0：labelLargeEmphasized
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.25,
+                fontWeight: FontWeight.w600,
+                color: AColors.inkSoft,
               ),
             ),
           ),
-
-          // ---------------- 内容 ----------------
-          if (expandedOrPreview)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-              child: preview
-                  // Preview：限高 100dp（原版 ChatSteps.kt:230）+ 内部滚动
-                  //          + 上下 64px 渐隐（原版 :214-228）
-                  ? ShaderMask(
-                      blendMode: BlendMode.dstIn,
-                      shaderCallback: (rect) {
-                        const fade = 64.0;
-                        final h = rect.height <= 0 ? 1.0 : rect.height;
-                        return LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: const [
-                            Color(0x00000000),
-                            Color(0xFF000000),
-                            Color(0xFF000000),
-                            Color(0x00000000),
-                          ],
-                          stops: [
-                            0.0,
-                            (fade / h).clamp(0.0, 1.0),
-                            (1.0 - fade / h).clamp(0.0, 1.0),
-                            1.0,
-                          ],
-                        ).createShader(rect);
-                      },
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 100),
-                        child: SingleChildScrollView(
-                          controller: _inner,
-                          physics: const ClampingScrollPhysics(),
-                          child: _body(selectable: false),
-                        ),
-                      ),
-                    )
-                  // Expanded：完整摊平，随外层列表一起滚
-                   : _body(selectable: true),
-             ),
         ],
-        ),
       ),
-    );
-
-    // 收起态（小气泡）靠 Align 让它贴左而不是拉满整行。
-    return Align(alignment: Alignment.centerLeft, child: bubble);
-  }
-
-  /// 正文。思考内容也是 markdown（原版走 AgentMarkdownBlock），
-  /// 这里复用同一个 MarkdownBody，字体略小、颜色偏 muted。
-  Widget _body({required bool selectable}) {
-    return DefaultTextStyle.merge(
-      style: TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
-      child: MarkdownBody(data: widget.text.trim(), selectable: selectable),
     );
   }
 }
@@ -1860,22 +1583,20 @@ class _ReasoningBreathingDotState extends State<ReasoningBreathingDot>
   }
 }
 
-/// 思考内容体（可单独放进 CotStep.content）。
+/// 思考内容体（放进 CotStep.content）。
 ///
-/// 【为什么抽出来（2026-12-04 主人指出的缺陷）】
-///   三态机一直在 _ReasoningBlock 里，但它是**完整卡片**
-///   （自带顶栏 + 圆角16 + 内边距）。而 ChainOfThought 的时间线
-///   已经提供了卡片和 label 行，再塞一个完整卡片就是双层卡片。
+/// 【为什么独立成一个组件】
+///   ChainOfThought 的时间线已经提供卡片外壳和 label 行，
+///   这里只负责「内容怎么画」，不再自带第二层卡片。
 ///
-///   所以把「preview / expanded 的内容渲染」单独抽出来：
-///     · preview   限高 100dp + 内部滚动 + 上下 64px 渐隐（照 ChatSteps.kt:229）
-///     · expanded  完整摊平，随外层列表滚
-///   CotStep 只需要把本组件放进 content，三态语义就回来了。
+///   所以：
+///     · isPreview = true  限高 100dp + 内部滚动 + 上下 64px 渐隐
+///                         （3.2.0 ChatMessageReasoning.kt:132-172）
+///     · isPreview = false 完整平铺，随外层列表滚
 ///
 /// 【状态由谁管】
-///   本组件只管「按传入的 isPreview 渲染」。
-///   什么时候 preview / expanded 由 CotStep 的展开状态决定 ——
-///   用户点开 = expanded，流式中自动 = preview。
+///   本组件只按传入的 isPreview 渲染。
+///   preview / expanded 的切换权在 CotStep 的 _open（_StepTileState）。
 class _ReasoningBody extends StatefulWidget {
   const _ReasoningBody({
     required this.text,
@@ -1917,8 +1638,16 @@ class _ReasoningBodyState extends State<_ReasoningBody> {
   }
 
   Widget _body() => DefaultTextStyle.merge(
-        style: TextStyle(fontSize: 12, height: 1.55, color: AColors.muted),
-        child: MarkdownBody(data: widget.text.trim(), selectable: false),
+        // 3.2.0：ReasoningContent 用 bodySmall × fontSizeRatio
+        //   bodySmall = 12sp / lineHeight 16sp = 1.33
+        style: TextStyle(fontSize: 12, height: 1.33, color: AColors.muted),
+        // 【3.2.0 ChatMessageReasoning.kt:175】思考内容走 MarkdownBlock，
+        //   streaming = loading，所以流式中不补全的语法也不闪。
+        child: MarkdownBody(
+          data: widget.text.trim(),
+          selectable: false,
+          streaming: widget.isPreview,
+        ),
       );
 
   @override

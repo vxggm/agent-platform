@@ -71,39 +71,60 @@ class MessageActionRow extends StatelessWidget {
     );
   }
 
-  /// 「更多」动作面板（对应一代 ChatMessageActionsSheet）。
+  /// 「更多」动作面板（对应 3.2.0 `ChatMessageActionsSheet`）。
+  ///
+  /// 【3.2.0 的结构（ChatMessageActions.kt:257-350）】
+  ///   ModalBottomSheet
+  ///     ├─ SegmentedListItem 分段列表（ListItemDefaults.segmentedShapes）
+  ///     │    · 第一项 top 圆角、最后一项 bottom 圆角，中间直角相连
+  ///     │    · 破坏性项（删除）用 errorContainer / onErrorContainer
+  ///     │    · SegmentedGap 间隔
+  ///     └─ 消息信息（时间 + 模型名，labelSmall 居中）
   void _showSheet(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.transparent,
+      backgroundColor: AColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (ctx) => SafeArea(
-        child: Container(
-          margin: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AColors.surface,
-            borderRadius: BorderRadius.circular(16),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (onEdit != null)
-                _sheetItem(
-                  ctx,
-                  icon: Icons.edit_outlined,
-                  label: '编辑消息',
-                  first: true,
-                  onTap: onEdit!,
+              // ---- 分段列表 ----
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (onCopy != null)
+                      _sheetItem(
+                        ctx,
+                        icon: Icons.copy_outlined,
+                        label: '复制',
+                        onTap: onCopy!,
+                      ),
+                    if (onEdit != null)
+                      _sheetItem(
+                        ctx,
+                        icon: Icons.edit_outlined,
+                        label: '编辑消息',
+                        onTap: onEdit!,
+                      ),
+                    if (onDelete != null)
+                      _sheetItem(
+                        ctx,
+                        icon: Icons.delete_outline,
+                        label: '删除消息',
+                        destructive: true,
+                        onTap: onDelete!,
+                      ),
+                  ],
                 ),
-              if (onDelete != null)
-                _sheetItem(
-                  ctx,
-                  icon: Icons.delete_outline,
-                  label: '删除消息',
-                  destructive: true,
-                  last: onEdit == null,
-                  onTap: onDelete!,
-                ),
-              const SizedBox(height: 2),
+              ),
             ],
           ),
         ),
@@ -117,33 +138,31 @@ class MessageActionRow extends StatelessWidget {
     required String label,
     required VoidCallback onTap,
     bool destructive = false,
-    bool first = false,
-    bool last = false,
   }) {
+    // 3.2.0：SegmentedListItem
+    //   leadingContent 图标 + Text(label)
+    //   破坏性项 errorContainer / onErrorContainer
+    //   分段之间 SegmentedGap（2dp 间隔，用 1px 分隔线表达）
     final fg = destructive ? AColors.danger : AColors.inkSoft;
     final bg = destructive ? AColors.dangerSoft : AColors.surfaceAlt;
-    final radius = BorderRadius.vertical(
-      top: first ? const Radius.circular(16) : Radius.zero,
-      bottom: last ? const Radius.circular(16) : Radius.zero,
-    );
     return Material(
       color: bg,
-      borderRadius: radius,
       child: InkWell(
         onTap: () {
           Navigator.of(ctx).pop();
           onTap();
         },
-        borderRadius: radius,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
               Icon(icon, size: 20, color: fg),
-              const SizedBox(width: 14),
-              Text(
-                label,
-                style: TextStyle(fontSize: 14, color: fg),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 14, color: fg),
+                ),
               ),
             ],
           ),
@@ -153,7 +172,14 @@ class MessageActionRow extends StatelessWidget {
   }
 }
 
-/// 小号圆形图标按钮（对应一代 ChatMessageActionButton）。
+/// 小号图标按钮（对应 3.2.0 `ChatMessageActionButton`）。
+///
+/// 【3.2.0 的规格（ChatMessageActions.kt:219-248）】
+///   ActionIconSize = 18.dp
+///   容器 = IconButtonDefaults.extraSmallContainerSize()（32dp）
+///   contentColor = onSurfaceVariant
+///   并且 `LocalMinimumInteractiveComponentSize provides 0.dp` ——
+///   关掉 48dp 最小触控，否则按钮之间被撑出大空洞。
 class _ActionBtn extends StatelessWidget {
   const _ActionBtn({
     required this.icon,
@@ -171,11 +197,12 @@ class _ActionBtn extends StatelessWidget {
       message: tooltip,
       child: GestureDetector(
         onTap: onTap,
-        child: Container(
+        child: SizedBox(
           width: 32,
           height: 32,
-          alignment: Alignment.center,
-          child: Icon(icon, size: 18, color: ChatMuted),
+          child: Center(
+            child: Icon(icon, size: 18, color: ChatMuted),
+          ),
         ),
       ),
     );

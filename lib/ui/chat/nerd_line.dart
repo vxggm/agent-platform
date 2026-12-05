@@ -132,16 +132,20 @@ class NerdLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!stats.hasAnyData) return const SizedBox.shrink();
+    // 3.2.0：labelSmall + secondary.copy(alpha = 0.5f)
     final fg = color ?? AColors.faint;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _showDetails(context),
       child: Container(
+        // 3.2.0：clip(RoundedCornerShape(8.dp)) + padding(horizontal 4, vertical 2)
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: Wrap(
-          spacing: 8,
+          // 3.2.0：horizontalArrangement = spacedBy(6.dp)
+          spacing: 6,
           runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             // 状态：中断 / 截断，让用户分清「我自己停的」和「上游断了」
             if (stats.interrupted) _item(fg, Icons.stop_circle_outlined, '已中断'),
@@ -177,22 +181,24 @@ class NerdLine extends StatelessWidget {
   }) {
     return Row(
       mainAxisSize: MainAxisSize.min,
+      // 3.2.0：StatsItem horizontalArrangement = spacedBy(1.dp)，图标 12dp
       children: [
-        Icon(icon, size: 11, color: color),
-        const SizedBox(width: 2),
+        Icon(icon, size: 12, color: color),
+        const SizedBox(width: 1),
         Text(
           text,
-          style: TextStyle(fontSize: 10.5, color: color),
+          // 3.2.0：labelSmall
+          style: TextStyle(fontSize: 11, color: color),
         ),
         if (suffix != null)
           Text(
             suffix,
-            style: TextStyle(fontSize: 10.5, color: color),
+            style: TextStyle(fontSize: 11, color: color),
           ),
         if (trailing != null)
           Text(
             trailing,
-            style: TextStyle(fontSize: 10.5, color: color),
+            style: TextStyle(fontSize: 11, color: color),
           ),
       ],
     );

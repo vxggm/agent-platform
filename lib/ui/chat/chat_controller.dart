@@ -919,6 +919,9 @@ class ChatController extends ChangeNotifier {
               toolCallId: call.id,
               toolName: call.name,
               input: call.argumentsJson,
+              // 【耗时统计】startedAt 供胶囊行实时计时（RikkaHub
+              //   rememberToolDuration 同款），End 时写 finishedAt。
+              startedAt: DateTime.now(),
             ));
             placeholder.errorText = null; // 重试成功，清掉提示
             _notifyThrottled();
@@ -933,6 +936,9 @@ class ChatController extends ChangeNotifier {
                 toolName: tp.toolName,
                 input: tp.input,
                 output: [TextPart(result.content)],
+                // 保留 Start 时的时间戳，End 补 finishedAt
+                startedAt: tp.startedAt,
+                finishedAt: DateTime.now(),
               );
             }
             _notifyThrottled();
