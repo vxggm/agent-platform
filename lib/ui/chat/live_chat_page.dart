@@ -40,6 +40,9 @@ import 'message_search_sheet.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
 import 'md/md_view.dart';
+import 'md/md_parser.dart';
+import 'md/md_node.dart';
+import 'message_bubble.dart';
 import 'message_actions.dart';
 import 'nerd_line.dart';
 import 'protocol_clean.dart';
@@ -1218,113 +1221,94 @@ class _MessageRow extends StatelessWidget {
       ],
     );
 
-    final bubbleColor = msg.errorText != null
-        ? AColors.dangerSoft
-        : AColors.accent;
-
+// ============================================================
+    // 【气泡已整体换成 Operit2 的实现（message_bubble.dart）】
+    //   旧：AI 无容器全宽平铺 + User RikkaBubble(24/6 尾巴角)
+    //   新：两边都是 16 圆角气泡，宽度 86%（有代码块/表格时撑满）
+    //     AI   → surfaceAlt 底 + 左对齐 + 左侧模型 LOGO
+    //     User → accentSoft 底 + 右对齐
     // ============================================================
-    // 【为什么 AI 消息不套气泡】
-    //   原版（RikkaHub / 一代 Kotlin）里，助手回复是「无容器」的：
-    //   正文直接在页面底色上全宽平铺，只有用户消息才是右侧气泡。
-    //   原因很实际：
-    //     · AI 会输出表格/代码块/公式，这些自带底色容器，
-    //       再套一层气泡 → 双层底色 + 双层圆角，观感脏且挤压宽度；
-    //     · 气泡限宽 92% 会让表格横向滚动区变窄，列一多体验崩；
-    //     · 长回答被「一张大气泡」包住，视觉上像一大块色块，很闷。
-    //   所以这里按原版：AI = 无容器平铺，User = 右对齐气泡。
-    // ============================================================
-
     if (!isUser) {
-      // ---------------- 助手消息：全宽平铺 ----------------
-      //
-      // 【3.2.0 ChatMessage.kt:160-251 的结构】
-      //   Column(verticalArrangement = spacedBy(4.dp))
-      //     ├─ 头像行（模型图标 28dp + 名字）      ← 有 parts 才显示
-      //     ├─ MessagePartsBlock（思考链 / 正文 / 媒体）
-      //     ├─ 操作按钮行（AnimatedVisibility）
-      //     ├─ EditedFilesList
-      //     └─ NerdLine
-      //   我们照这个顺序，不再手写各种固定 SizedBox。
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 顶部：模型标识行（头像 + 名字）
-            if (!legacyUi && msg.text.trim().isNotEmpty)
-              _ModelHeader(model: msg.message.model),
-            content,
-            // ---- 操作栏 + 用量统计（仅成功的助手消息）----
-            if (!msg.streaming && msg.errorText == null) ...[
-              const SizedBox(height: 4),
-              MessageActionRow(
+      // ---------------- 助手消息：AI 气泡 ----------------
+      final modelName = (msg.message.model ?? '').trim();
+      final stats = NerdStats.fromMessage(msg.message);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AiBubble(
+            avatar: AutoModelLogo(
+              name: modelName.isEmpty ? 'AI' : modelName,
+              size: BubbleMetrics.avatarSize,
+            ),
+            header: modelName.isEmpty ? null : Text(modelName),
+            body: content,
+            metadata: stats.hasAnyData ? NerdLine(stats: stats) : null,
+            // 有代码块/表格/图片/公式时撑满宽度（照抄真源）
+            needsFullWidth: messageNeedsFullWidth(_lastMdNodes(msg)),
+          ),
+          // 操作栏（仅成功的助手消息），左边对齐到气泡起点
+          if (!msg.streaming && msg.errorText == null)
+            Padding(
+              padding: const EdgeInsets.only(
+                left: BubbleMetrics.avatarSize + BubbleMetrics.avatarGap,
+              ),
+              child: MessageActionRow(
                 onCopy: cleanText.isEmpty
                     ? null
                     : () => Clipboard.setData(ClipboardData(text: cleanText)),
                 onRegenerate: () => controller.regenerate(),
                 branchCount: branchCount,
                 onBranchChange: (i) => controller.selectBranch(msg.id, i),
-                // 助手消息不给编辑（3.2.0 同样仅用户消息可编辑）
-                onDelete: () => controller.deleteMessage(msg.id, withPair: false),
+                onDelete: () =>
+                    controller.deleteMessage(msg.id, withPair: false),
               ),
-              if (NerdStats.fromMessage(msg.message).hasAnyData) ...[
-                const SizedBox(height: 2),
-                NerdLine(stats: NerdStats.fromMessage(msg.message)),
-              ],
-            ],
-          ],
-        ),
+            ),
+        ],
       );
     }
 
-    // ---------------- 用户消息：右对齐气泡 ----------------
-    //
-    // 【3.2.0 ChatMessage.kt:418-436】
-    //   ChatMessageBubble(
-    //       role = USER,
-    //       color = colorScheme.primaryContainer.copy(alpha = bubbleOpacity),
-    //       onClick = { onUserMessageClick?.invoke() },
-    //       modifier = Modifier.padding(start = 24.dp).animateContentSize(),
-    //   )
-    //   注意：**没有** 宽度百分比限宽，只用 padding start 24dp 把右侧错开。
+    // ---------------- 用户消息：用户气泡 ----------------
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Flexible(
-              child: Padding(
-                // ← 3.2.0：start = 24.dp（不是 85% 限宽）
-                padding: const EdgeInsets.only(left: 24),
-                child: RikkaBubble(
-                  isUser: true,
-                  color: bubbleColor,
-                  child: content,
-                ),
-              ),
-            ),
-          ],
+        UserBubble(
+          body: content,
+          // 用户气泡不放头像（照抄真源默认 bubbleShowAvatar = false）
+          needsFullWidth: messageNeedsFullWidth(_lastMdNodes(msg)),
         ),
-        // 用户消息操作栏：编辑 / 复制 / 删除（3.2.0 同样只在用户消息给编辑）
         if (!msg.streaming && msg.errorText == null)
-          MessageActionRow(
-            onCopy: cleanText.isEmpty
-                ? null
-                : () => Clipboard.setData(ClipboardData(text: cleanText)),
-            onEdit: onEditMessage == null ? null : () => onEditMessage!(msg),
-            onDelete: () => controller.deleteMessage(msg.id),
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: MessageActionRow(
+              onCopy: cleanText.isEmpty
+                  ? null
+                  : () => Clipboard.setData(ClipboardData(text: cleanText)),
+              onEdit: onEditMessage == null ? null : () => onEditMessage!(msg),
+              onDelete: () => controller.deleteMessage(msg.id),
+            ),
           ),
       ],
     );
   }
 
-  // _decodeBase64 已移除：图片解码统一走 ChatImageCache.bytesOf()，
-  // 那里带 LRU 缓存 + 实例复用，不再每次 build 重新解码。
-}
+  /// 取本消息的 Markdown 节点树（用于判断是否需要撑满宽度）。
+  ///
+  /// 【为什么需要这个】
+  ///   气泡宽度策略要看「消息里有没有代码块/表格」，
+  ///   而那信息只在解析后的节点树里。
+  List<MarkdownNodeStable> _lastMdNodes(ChatMessage msg) {
+    final text = msg.text;
+    if (text.trim().isEmpty) return const [];
+    try {
+      return parseMarkdownNodes(text, isStreaming: msg.streaming);
+    } catch (_) {
+      return const [];
+    }
+  }
 
+}
 /// 「思考了 X.X 秒」——流式中实时走秒的文本（3.2.0 `deep_thinking_seconds`）。
 ///
 /// 【为什么单独做组件（3.2.0 rememberReasoningState:111-118 原文）】
