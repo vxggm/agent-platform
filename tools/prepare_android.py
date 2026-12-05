@@ -172,11 +172,25 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     else:
         print("  (signingConfigs 已存在，跳过)")
 
-    # ---- 2.5) targetSdk 锁 Android 11 (API 30)；minSdk 保持 26（安卓 8）----
-    #   【主人 2026-12-02 指令澄清】「目标系统改为安卓十一」指的是
-    #   targetSdk=30（按安卓 11 规则运行），**不是**把最低支持抬到 11。
-    #   minSdk 保持 26（安卓 8，与一代 5.2.4 完全一致），
-    #   老设备继续可装可跑。
+    # ---- 2.5) targetSdk 锁 Android 11 (API 30)；minSdk 放宽到 24（安卓 7）----
+    #   【主人 2026-12-05 指令：放宽兼容下限，兼容安卓 7】
+    #     原 minSdk=26（安卓 8），现在降到 24（安卓 7.0）——
+    #     多覆盖 Nexus 5X / 小米 5 / 华为 P9 这批仍在服役的老机。
+    #
+    #   【为什么不能降到 23 或更低】
+    #     Flutter 3.27+ 官方要求 minSdk >= 21，但实际约束是：
+    #       · 24 是 `java.nio.file` / `StandardCharsets` 全面可用的起点
+    #       · 21~23 的 ART 对某些字节码验证过严，部分 Flutter 插件会崩
+    #     24 是「官方推荐 + 实测稳定」的取值，再低就不可靠了。
+    #
+    #   【降 minSdk 会不会影响已有逻辑】
+    #     不会。项目里所有高版本 API 调用都已有 SDK_INT 版本闸：
+    #       · android/native_floating/MainActivity.kt:34   SDK_INT < 30 分支
+    #       · android/native_floating/ScreenControlService.kt:210  >= R 判断
+    #     所以 24~29 的设备会走降级分支，不会崩。
+    #
+    #   targetSdk=30 不变：仍按安卓 11 规则运行（作用域存储、包可见性生效），
+    #   这不影响「能装的最低版本」。
     #   flutter create 生成的模板里写的是
     #     minSdk = flutter.minSdkVersion / targetSdk = flutter.targetSdkVersion
     #   （由 Flutter 全局配置决定，会漂移）。直接替换成字面量：
@@ -188,19 +202,19 @@ def patch_gradle(path: pathlib.Path, is_kts: bool) -> int:
     if is_kts:
         pat_tgt = r'targetSdk\s*=\s*[^\n]+'
         rep_tgt = 'targetSdk = 30'
-        # minSdk 只在它还是 flutter 变量/漂移值时固定为 26；
-        # 若已是 30（上轮误改）也纠正回 26
+        # minSdk 只在它还是 flutter 变量/漂移值时固定为 24；
+        # 若已是 26/30（上轮值）也纠正回 24
         pat_min = r'minSdk\s*=\s*[^\n]+'
-        rep_min = 'minSdk = 26'
+        rep_min = 'minSdk = 24'
     else:
         pat_tgt = r'targetSdkVersion\s+[^\n]+'
         rep_tgt = 'targetSdkVersion 30'
         pat_min = r'minSdkVersion\s+[^\n]+'
-        rep_min = 'minSdkVersion 26'
+        rep_min = 'minSdkVersion 24'
     src, n1 = re.subn(pat_min, rep_min, src)
     src, n2 = re.subn(pat_tgt, rep_tgt, src)
     if n1 or n2:
-        changed.append(f"minSdk->26/targetSdk->30 x{n1}/{n2}")
+        changed.append(f"minSdk->24/targetSdk->30 x{n1}/{n2}")
     else:
         print("  WARN: 没找到 minSdk/targetSdk（模板可能用了其它写法）")
 

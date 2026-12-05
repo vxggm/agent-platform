@@ -58,7 +58,22 @@ class ProotTerminal implements TerminalExecutor {
     required this.prootPath,
     required this.rootfsPath,
     this.ptySoPath,
+    this.projectDir,
   });
+
+  /// 【会话工作区（主人 2026-12-05 定案）】
+  ///
+  /// 実现方式：作为 init-sandbox.sh 的 PROJECT_DIR 参数传进去，
+  /// 脚本会：
+  ///   · proot -b 把它 bind 进容器（路径不变）
+  ///   · START_CWD 设为它 → 终端一进来就在工作区
+  ///
+  /// 为 null（未绑定会话）时回退到旧行为（PROJECT_DIR = rootfs 同级）。
+  final String? projectDir;
+
+  /// 实际传给脚本的工作目录（含回退）。
+  String get _projectDirOrDefault =>
+      (projectDir != null && projectDir!.isNotEmpty) ? projectDir! : _base;
 
   final String prootPath;
   final String rootfsPath;
@@ -212,7 +227,7 @@ class ProotTerminal implements TerminalExecutor {
         _prefixDir,        // PREFIX：可写临时区
         resolvedRootfs,    // ROOTFS_DIR
         nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
-        _base,             // PROJECT_DIR（工作区，bind 进容器）
+        _projectDirOrDefault, // PROJECT_DIR（会话工作区，bind 进容器）
         command,           // 有 cmd = 命令模式；无 = 交互 shell
       ],
       cwd: '/',

@@ -24,6 +24,7 @@ import '../../ai/message_accumulator.dart';
 import '../../ai/title_generator.dart';
 import '../../ai/models.dart';
 import '../../data/session_store.dart';
+import '../../data/workspace_store.dart';
 
 /// 对话状态。
 enum ChatPhase { idle, streaming, error }
@@ -71,6 +72,89 @@ class ChatController extends ChangeNotifier {
         sessionId = sessionId ??
             's${DateTime.now().microsecondsSinceEpoch}',
         sessionTitle = title ?? '新对话';
+
+  /// 【会话工作区（主人 2026-12-05 定案）】
+  ///
+  /// 每个对话绑定一个默认工作目录，用于：
+  ///   · 终端启动时的初始 cwd
+  ///   · 写入 system prompt，让模型知道“我在哪”
+  ///
+  /// 【为什么是可变的】
+  ///   构造时还拿不到 path_provider（异步），
+  ///   所以先为空，由 [ensureWorkspace] 首次进入会话时异步计算并缓存。
+  String? _workspacePath;
+
+  /// 当前会话工作区的绝对路径（null = 尚未初始化）。
+  String? get workspacePath => _workspacePath;
+
+  /// 确保工作区目录存在并缓存路径（幂等，可重复调）。
+  ///
+  /// 【为什么要幂等并缓存】
+  ///   send() 每次都会调它（拿最新路径拼提示词），
+  ///   如果每次都重新 await path_provider + mkdir，
+  ///   首字节延迟会变可见。缓存后只算一次。
+  Future<String> ensureWorkspace() async {
+    final cached = _workspacePath;
+    if (cached != null && cached.isNotEmpty) return cached;
+    // 【复用现有 WorkspaceStore】
+    //   项目已有会话级工作区管理（lib/data/workspace_store.dart），
+    //   每会话一个目录、可重命名、可列表人手切换，
+    //   没必要另写一套。不存在时 forSession 会自动创建。
+    final ws = await WorkspaceStore.instance.forSession(sessionId);
+    _workspacePath = ws.path;
+    return ws.path;
+  }
+
+  /// 本会话的完整 system prompt（用户配置 + 工作区说明）。
+  ///
+  /// 【为什么不直接改 config.systemPrompt】
+  ///   config 是全局配置，改它会污染所有会话；
+  ///   而工作区是每会话不同的。
+  ///   所以这里只在发请求时拼一份带工作区的临时配置。
+  ProviderConfig buildConfigWithWorkspace() {
+    final section = _workspacePromptSection(_workspacePath ?? '');
+    if (section.isEmpty) return config;
+    final base = config.systemPrompt ?? '';
+    final merged = base.isEmpty ? section : '$base\n\n$section';
+    return config.copyWith(systemPrompt: merged);
+  }
+
+  /// 生成注入到 system prompt 的工作区说明段。
+  ///
+  /// 【为什么要写进提示词】
+  ///   模型不知道自己在这台设备的哪个目录。不给它这段，
+  ///   它会在终端里反复 pwd/ls 去探路，或者直接猜一个不存在的路径。
+  ///   写清楚之后：
+  ///     · 它知道所有相对路径都相对这里
+  ///     · 它知道写这里的文件用户能看到
+  ///     · 它不会跑去改 /system、/data 这些系统目录
+  ///
+  /// 【为什么中英双语】
+  ///   英文段让非中文模型稳定理解约束；
+  ///   中文段保证中文模型不会漏掉重点。两段都短，token 成本可接受。
+  String _workspacePromptSection(String workspacePath) {
+    if (workspacePath.trim().isEmpty) return '';
+    final p = workspacePath.trim();
+    return '''
+## 会话工作区（Session Workspace）
+
+当前对话绑定的工作区目录是：
+
+```
+$p
+```
+
+规则：
+1. 所有相对路径都相对这个目录解析；写文件默认写在这里。
+2. 终端命令的初始 cwd 就是这个目录，不需要再 cd。
+3. 不要修改工作区之外的系统目录（如 /system、/data）。
+4. 需要给用户看产物时，放在工作区内即可。
+
+The current session workspace is `$p`.
+Resolve all relative paths against it, and do not modify system directories
+outside the workspace.
+''';
+  }
 
   /// 本会话的稳定 id（持久化文件名用它）。
   ///
@@ -597,6 +681,16 @@ class ChatController extends ChangeNotifier {
     // 只有图片没有文字也算合法消息
     if ((trimmed.isEmpty && dataUrls.isEmpty) || isBusy) return;
 
+    // 【工作区就绪】发消息前确保本会话工作区已存在，
+    //   否则 buildConfigWithWorkspace() 拿不到路径，
+    //   提示词里的「会话工作区」段落就不会出现。
+    //   幂等且缓存，重复调代价只是一次字段读。
+    try {
+      await ensureWorkspace();
+    } catch (_) {
+      // 工作区建不出来不能阻断发消息
+    }
+
     // 照原版 floatingSend / send()：发新消息前重置分页窗口
     //   userPagedBack = false + windowStartIndex = -1，
     //   否则用户在翻历史时发消息，新消息会被裁出窗口。
@@ -819,7 +913,8 @@ class ChatController extends ChangeNotifier {
           .toList();
 
       // 4. 订阅流
-      final stream = _client.stream(history, config);
+      // 同样注入工作区提示词
+      final stream = _client.stream(history, buildConfigWithWorkspace());
       // 提到字段层，让 stop() 也能完成它（否则中断后 send 永远不返回）
       final completer = Completer<void>();
       _completer = completer;
@@ -978,7 +1073,12 @@ class ChatController extends ChangeNotifier {
         try {
           _measureWire(msgs);
         } catch (_) {}
-        final resp = await _client.completeWithTools(msgs, wireTools, config,
+        // 【工作区提示词注入】
+        //   用 buildConfigWithWorkspace() 而不是裸 config：
+        //   只在发请求时拼上本会话的工作区路径，
+        //   不污染全局 config（否则切会话会串路径）。
+        final resp = await _client.completeWithTools(
+            msgs, wireTools, buildConfigWithWorkspace(),
             onChunk: onChunk);
         // 用量统计：usage 由流式 chunk 收集，估算兜底照 _subtitleWithUsage
         return resp;

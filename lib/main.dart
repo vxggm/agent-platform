@@ -718,6 +718,9 @@ class _RootHostState extends State<_RootHost> {
             prootPath: d.prootPath,
             rootfsPath: rootfs,       // ← 全局共享
             ptySoPath: d.ptySoPath,
+            // 【会话工作区】终端一进来 cwd 就在这里，
+            //   与写进提示词的工作区路径保持一致。
+            projectDir: workspaceRoot,
           ),
         )..registerScreenControl(ScreenControlTool.create()));
         appLog.i('agent',
