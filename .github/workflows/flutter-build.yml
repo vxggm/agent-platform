@@ -106,7 +106,11 @@ jobs:
         run: |
           set -euo pipefail
           PB=native/prebuilt
-          NEED="proot-arm64 proot-arm32 proot-x64 libshxpty-arm64.so libshxpty-arm32.so libshxpty-x64.so"
+          # 【2026-12-05 加 loader】PROOT_UNBUNDLE_LOADER 后 loader 是独立文件，
+          #   不在快通道里拷 → APK 缺 libprootloader.so → 真机报
+          #   "Could not find a PHDR: broken executable?" + SIGSEGV
+          #   （run#153 产出的 APK 就是这么坏的，主人实测踩坑）
+          NEED="proot-arm64 proot-arm32 proot-x64 loader-arm64/loader loader-arm64/loader32 loader-arm32/loader loader-x64/loader libshxpty-arm64.so libshxpty-arm32.so libshxpty-x64.so"
           MISSING=""
           for f in $NEED; do
             [ -f "$PB/$f" ] || MISSING="$MISSING $f"
@@ -117,19 +121,17 @@ jobs:
           else
             ( cd "$PB" && sha256sum -c SHA256SUMS --quiet )
             mkdir -p /tmp/proot-out
-            # 【不能写 cp $PB/* 】
-            #   上一轮（run 46887234044）实测：cd "$PB" 之后
-            #   $PB（相对路径 native/prebuilt）在本目录下不存在
-            #   → cp native/prebuilt/* 报 cannot stat → job 死。
-            #   glob 没展开成文件列表时 cp 收到字面量 '*'
-            #   并把目录当源——cd 换目录后相对路径全部失效。
-            #   正解：拷贝用绝对定位（cd 回去或用 ./*），
-            #   并且每次拷贝显式列文件，禁止裸 glob。
+            # 【拷贝必须保留 loader 的目录层级】
+            #   loader-arm64/loader 等带子目录，artifact 里就是
+            #   loader-arm64/loader 结构，fetch_native.sh 按这个路径找。
+            #   另：不能裸 glob（run 46887234044 踩过 cannot stat）。
             for f in $NEED; do
-              cp "$PB/$f" /tmp/proot-out/
+              mkdir -p "/tmp/proot-out/$(dirname "$f")"
+              cp "$PB/$f" "/tmp/proot-out/$f"
             done
-            chmod +x /tmp/proot-out/proot-* /tmp/proot-out/*.so
-            echo "✅ 6 个 native 二进制已从仓库恢复（跳过编译）"
+            chmod +x /tmp/proot-out/proot-* /tmp/proot-out/*.so \
+                     /tmp/proot-out/loader-*/loader*
+            echo "✅ 10 个 native 文件已从仓库恢复（跳过编译）"
             echo "PREBUILT_OK=true" >> "$GITHUB_ENV"
           fi
 
