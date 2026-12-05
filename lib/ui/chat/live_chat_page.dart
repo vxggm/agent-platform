@@ -1077,7 +1077,7 @@ class _MessageRow extends StatelessWidget {
             text: part.reasoning,
             isPreview: msg.hasStreamingReasoning,
           ),
-        ])));
+        )]))
       } else if (part is ToolPart) {
         // 落单的工具（不该发生，分组器会把工具收进组）→ 单独成组渲染
         out.add(_MsgBlockThinkTools(

@@ -202,7 +202,10 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
         if (part.reasoning.trim().isEmpty) continue;
         pieces.add(_GroupReasoningRow(part: part));
       } else if (part is ToolPart) {
-        pieces.add(buildToolStep(part: part, running: part.isRunning));
+        // buildToolStep 返回 CotStep（声明式描述），这里取它的 content
+        // （即 ToolCallRow）直接当 Widget 渲染 —— 49 版组内每项都是裸工具行。
+        final step = buildToolStep(part: part, running: part.isRunning);
+        if (step.content != null) pieces.add(step.content!);
       }
     }
 
