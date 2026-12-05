@@ -318,6 +318,13 @@ jobs:
 
           build_one() {
             arch=$1; cc=$2; strip=$3; tallocdir=$4
+            # 【objcopy/objdump 从全局 $NKBIN 取，不进函数签名】
+            #   build_one 已经 4 个参数，再加两个会让调用行过长易错。
+            #   NKBIN 是 job 级环境变量（Setup Android NDK 那步写进
+            #   $GITHUB_ENV 的），函数体内直接读最稳。
+            local objcopy="$NKBIN/llvm-objcopy"
+            local objdump="$NKBIN/llvm-objdump"
+            test -x "$objcopy" || { echo "::error::llvm-objcopy 不存在"; exit 1; }
             cd /tmp/tp-src
             # 三架构共用一个 build 目录，必须彻底清干净：
             #   make clean 只清 makefile 认得的目录，且换 CC 不改文件时间戳，
@@ -343,30 +350,38 @@ jobs:
             #     strip: Unable to recognise the architecture of the
             #            input file `loader.exe'
             #     make: *** [GNUmakefile:240: loader.exe] Error 1
-            #   根因：GNUmakefile:16 是 `STRIP ?= $(CROSS_COMPILE)strip`。
-            #   CROSS_COMPILE 我们留空 → STRIP 展开成**裸 strip**
-            #   = 宿主 x86_64 的 GNU strip，去处理 arm64 的 loader.exe，
-            #   自然认不出架构。
+            #   run#142 又前进一格，死在下一步：
+            #     GEN  loader/loader-wrapped.o
+            #     objcopy: architecture UNKNOWN! unknown
+            #     make: *** [GNUmakefile:239: loader/loader-wrapped.o] Error 1
             #
-            #   修法：STRIP=true —— 让 makefile 内部那次 strip 变成空操作。
-            #   为什么不用 llvm-strip：
-            #     · loader 是 `-nostdlib -ffreestanding` 编的裸二进制，
-            #       本来就极小（一代 liboperit_loader.so 才 1,632 B），
-            #       strip 它没有收益，反而可能破坏它精心布局的段结构。
-            #     · proot 本体（真正大的那个）在下面 build_one 末尾
-            #       由我们显式调用 "$strip" src/proot 处理，不依赖 make。
-            #   这样两处 strip 各归各位，互不干扰。
+            #   两个错是同一个病根：GNUmakefile:11-15 全是
+            #     XXX ?= $(CROSS_COMPILE)xxx
+            #   我们把 CROSS_COMPILE 留空 → 全部退化成**宿主 x86_64 的
+            #   GNU 工具**，去处理 arm64 目标文件，当然认不出架构。
+            #   五个变量里：
+            #     CC      已用命令行覆盖 ✅
+            #     LD      跟随 CC，自动正确 ✅
+            #     STRIP   用 STRIP=true 让它空操作 ✅（loader 不需要 strip）
+            #     OBJCOPY ❌ 必须真干活（把 loader.exe 转成 .o 嵌进 proot）
+            #     OBJDUMP ❌ 现在没用到，但迟早会遇到，一起指对
+            #   修法：OBJCOPY/OBJDUMP 都指向 NDK 的 llvm-* —— 它们按 ELF
+            #   头自己判断架构，一次指向就通吃三架构。
             set +e
             CROSS_COMPILE="" \
               WITHOUT_PYTHON=1 \
               CC="$cc" \
               STRIP="true" \
+              OBJCOPY="$objcopy" \
+              OBJDUMP="$objdump" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
               make -B -C src proot \
                 CC="$cc" \
                 STRIP="true" \
+                OBJCOPY="$objcopy" \
+                OBJDUMP="$objdump" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
                 > /tmp/build-$arch.log 2>&1
