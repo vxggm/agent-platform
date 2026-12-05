@@ -242,21 +242,56 @@ class ProotTerminal implements TerminalExecutor {
   /// 【什么时候调】
   ///   run() / runStructured() 入口都调一次。已存在就跳过（幂等），
   ///   代价只是一次 existsSync。
+  ///
+  /// 【版本哨兵（一代 INIT_SCRIPT_VERSION 规矩的移植，主人 2026-12-05 踩坑后补）】
+  ///   脚本从 assets 释放到 App 私有目录后**长期缓存**，App 升级时
+  ///   如果只改了 assets 里的脚本而代码逻辑不变，磁盘上依旧是旧版。
+  ///   2026-12-05 实战案例：脚本里 PROOT_LOADER 从「自指错误」改成
+  ///   「独立 libprootloader.so」，但用户手机上的缓存还是旧版 →
+  ///   proot 拿自己当 loader 加载 guest → 每次都报
+  ///     Could not find a PHDR: broken executable?  + vpid 1 SIGSEGV
+  ///   新 APK 四件套全对也救不回来。
+  ///
+  ///   【规矩（照一代）】每次改 assets/sandbox/init-sandbox.sh，
+  ///   必须同步 +1 下面的 INIT_SCRIPT_VERSION。版本不一致时覆盖重释放。
+  static const int INIT_SCRIPT_VERSION = 2;
+
+  /// 【把 init-sandbox.sh 从 assets 释放到磁盘（幂等 + 版本感知）】
+  ///
+  /// 【为什么必须释放而不是直接跑 assets 里的】
+  ///   assets 在 APK 内部，/system/bin/sh 无法直接 exec 一个 APK 内的
+  ///   路径。必须先落到真实文件系统。
+  ///
+  /// 【为什么放 $_prefixDir 而不是 filesDir 根】
+  ///   脚本里 PREFIX 参数也指向同一目录：tmp/ 和 public/ 都建在这下面，
+  ///   脚本和它的运行时目录在一起，清理时一起删，不会散落。
+  ///
+  /// 【什么时候调】
+  ///   run() / runStructured() 入口都调一次。
   Future<void> _ensureSandboxScript() async {
     try {
       final dir = Directory(_prefixDir);
       if (!dir.existsSync()) await dir.create(recursive: true);
 
       final f = File(_sandboxScriptPath);
-      // 已存在且非空 → 直接用（避免每次覆盖导致时间戳变化）
-      if (f.existsSync() && f.lengthSync() > 1000) return;
+      // 版本哨兵文件：记录磁盘上脚本对应的 INIT_SCRIPT_VERSION。
+      //   ① 哨兵存在且版本一致 + 脚本非空 → 直接用（不重写，避免时间戳变化）
+      //   ② 否则（首次 / 旧版无哨兵 / 版本变更）→ 覆盖重释放
+      final sentinel = File('$_prefixDir/init-script.version');
+      if (f.existsSync() && f.lengthSync() > 1000 && sentinel.existsSync()) {
+        final cached = int.tryParse(sentinel.readAsStringSync().trim()) ?? -1;
+        if (cached == INIT_SCRIPT_VERSION) return;
+        appLog.i('agent',
+            'init-sandbox.sh 版本过期（磁盘=$cached < assets=$INIT_SCRIPT_VERSION），重新释放');
+      }
 
       final data = await rootBundle.load('assets/sandbox/init-sandbox.sh');
       await f.writeAsBytes(
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         flush: true,
       );
-      appLog.i('agent', 'init-sandbox.sh 已释放 → ${f.path} (${f.lengthSync()} B)');
+      await sentinel.writeAsStringSync('$INIT_SCRIPT_VERSION', flush: true);
+      appLog.i('agent', 'init-sandbox.sh 已释放 → ${f.path} (${f.lengthSync()} B, v$INIT_SCRIPT_VERSION)');
     } catch (e) {
       appLog.w('agent', '释放 init-sandbox.sh 失败：$e');
     }
