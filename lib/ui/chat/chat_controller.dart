@@ -224,6 +224,72 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ============================================================
+  // 消息搜索 + 跳转（方案 C：先分页把目标拉进窗口，再定位）
+  // ============================================================
+
+  /// 搜索命中结果（供搜索面板展示）。
+  List<ChatSearchHit> searchMessages(String query) {
+    final q = normalizeSearchText(query);
+    if (q.isEmpty) return const <ChatSearchHit>[];
+    final lower = q.toLowerCase();
+    final hits = <ChatSearchHit>[];
+    for (var i = 0; i < _messages.length; i++) {
+      final m = _messages[i];
+      // 只搜正文和思考，不搜工具 JSON（噪声太大，命中率低）
+      final body = normalizeSearchText(m.text);
+      if (body.isEmpty) continue;
+      final idx = body.toLowerCase().indexOf(lower);
+      if (idx < 0) continue;
+      hits.add(ChatSearchHit(
+        index: i,
+        messageId: m.id,
+        isUser: m.isUser,
+        preview: buildSearchPreview(body, idx, q.length),
+      ));
+    }
+    return hits;
+  }
+
+  /// 【方案 C 核心】跳到指定消息：先把窗口扩到包含它，再返回窗口内下标。
+  ///
+  /// 【为什么要扩窗口而不是直接算偏移】
+  ///   分页机制下，窗口外的消息**根本没在 UI 里挂载**，
+  ///   拿不到它的实际高度，也就无法算出准确的滚动偏移。
+  ///   唯一正确的做法：把窗口起点一直往前推到包含目标消息，
+  ///   让它真正被渲染出来，再让 UI 去定位。
+  ///
+  /// 【为什么不一次扩到底】
+  ///   逐页扩（每次 loadOlderMessages 一页）能保持「每页 5 次提问」
+  ///   的分页语义；一次性扩到底会让超长会话瞬间挂载几千行，直接卡死。
+  ///   所以这里循环调用分页，最多 [maxPages] 页，防止极端情况死循环。
+  ///
+  /// 返回：目标消息在 visibleMessages 里的下标（-1 = 没找到）。
+  int revealMessage(String messageId, {int maxPages = 200}) {
+    _recalcWindow();
+    var targetIndex = _messages.indexWhere((m) => m.id == messageId);
+    if (targetIndex < 0) return -1;
+
+    // 已经在窗口内 → 直接算相对下标
+    if (targetIndex >= _windowStart) {
+      return targetIndex - _windowStart;
+    }
+
+    // 在窗口外（更早）→ 逐页往前扩，直到把它包进窗口
+    var pages = 0;
+    while (_windowStart > 0 && targetIndex < _windowStart && pages < maxPages) {
+      final before = _windowStart;
+      loadOlderMessages();
+      pages++;
+      // 分页没进展说明到头了，避免死循环
+      if (_windowStart >= before) break;
+    }
+
+    _recalcWindow();
+    if (targetIndex < _windowStart) return -1; // 仍然没进来（异常兜底）
+    return targetIndex - _windowStart;
+  }
+
   /// 重锚到最新（照原版 onReturnToLatest / floatingSend / 清记录）：
   ///   userPagedBack = false + windowStartIndex = -1 → 下次刷新自动落最新 2 页。
   void reanchorWindow() {
@@ -1536,4 +1602,79 @@ class ChatController extends ChangeNotifier {
     _client.close();
     super.dispose();
   }
+}
+
+// ============================================================
+// 消息搜索辅助（移植自 Operit2 ChatMessageLocatorContent）
+// ============================================================
+
+/// 一条搜索命中。
+class ChatSearchHit {
+  const ChatSearchHit({
+    required this.index,
+    required this.messageId,
+    required this.isUser,
+    required this.preview,
+  });
+
+  /// 在 _messages 里的绝对下标。
+  final int index;
+  final String messageId;
+  final bool isUser;
+
+  /// 命中片段（前后各带一点上下文，命中词在中间）。
+  final String preview;
+}
+
+/// 归一化搜索文本：换行/制表/连续空格统一成单个空格。
+///
+/// 【真源】Operit2 ChatMessageLocatorContent.normalizeMessageSearchText
+///   为什么不直接搜原文：消息里有大量换行和代码缩进，
+///   直接搜「foo bar」会匹配不到「foo\n    bar」。
+String normalizeSearchText(String text) {
+  if (text.isEmpty) return '';
+  final buffer = StringBuffer();
+  var pendingWhitespace = false;
+  for (final codePoint in text.runes) {
+    final char = String.fromCharCode(codePoint);
+    final normalizedChar =
+        char == '\n' || char == '\r' || char == '\t' ? ' ' : char;
+    if (normalizedChar.trim().isEmpty) {
+      pendingWhitespace = buffer.isNotEmpty;
+      continue;
+    }
+    if (pendingWhitespace) {
+      buffer.write(' ');
+      pendingWhitespace = false;
+    }
+    buffer.write(normalizedChar);
+  }
+  return buffer.toString().trim();
+}
+
+/// 生成命中预览片段：命中词居中，前后各留一点上下文。
+///
+/// 【真源】Operit2 ChatMessageLocatorContent.buildMessagePreview
+const int _previewLength = 72;
+const int _previewLeadContext = 18;
+
+String buildSearchPreview(String content, int matchIndex, int matchLength) {
+  if (content.isEmpty) return '';
+  var preferredStart = matchIndex - _previewLeadContext;
+  if (preferredStart < 0) preferredStart = 0;
+  var start = preferredStart;
+  final maxStart = content.length - _previewLength;
+  if (maxStart > 0 && start > maxStart) start = maxStart;
+  if (start < 0) start = 0;
+  var end = start + _previewLength;
+  if (end > content.length) end = content.length;
+  if (end < start) end = start;
+
+  final prefix = start > 0 ? '...' : '';
+  final suffix = end < content.length ? '...' : '';
+  final snippet = content.substring(start, end).trim();
+  if (snippet.isEmpty) return content.length > _previewLength
+      ? '${content.substring(0, _previewLength)}...'
+      : content;
+  return '$prefix$snippet$suffix';
 }

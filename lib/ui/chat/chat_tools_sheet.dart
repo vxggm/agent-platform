@@ -34,12 +34,16 @@ class ChatToolsActions {
     this.onOpenTerminal,
     this.onOpenPlan,
     this.onClearChat,
+    this.onSearchMessages,
   });
 
   final VoidCallback? onPickImages;
   final VoidCallback? onPickFiles;
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
+
+  /// 搜索本会话的消息（手机端侧边跳转轨道隐藏后的入口）。
+  final VoidCallback? onSearchMessages;
   // 对话小窗已移除（2026-12-03 主人定案：二代悬浮窗体验不达标，砍掉）
   final VoidCallback? onClearChat;
 }
@@ -153,6 +157,12 @@ class _ToolsSheet extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 children: [
+                  _Row(
+                    icon: Icons.search,
+                    label: '搜索消息',
+                    subtitle: '按关键词查找历史消息并跳转',
+                    onTap: actions.onSearchMessages,
+                  ),
                   _Row(
                     icon: Icons.checklist_outlined,
                     label: '任务规划',

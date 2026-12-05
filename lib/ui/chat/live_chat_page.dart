@@ -36,6 +36,7 @@ import '../design/q_design.dart';
 import 'bubble.dart';
 import 'chat_controller.dart';
 import 'chat_tools_sheet.dart';
+import 'message_search_sheet.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
 import 'md/md_view.dart';
@@ -372,6 +373,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
+        // 搜索消息：手机端侧边轨道隐藏后的唯一入口
+        onSearchMessages: () {
+          Navigator.of(context).pop(); // 先关工具面板
+          _openMessageSearch(c);
+        },
         onClearChat: () {
           Navigator.of(context).pop();
           c.clear();
@@ -385,6 +391,49 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 【现在能做什么】
   ///   选中的文件读出来以文本形式附进消息（DocumentPart 走通后
   ///   升级为独立 part）。50MB 上限照论坛附件规格。
+  /// 打开消息搜索面板，命中后跳转到那条消息。
+  ///
+  /// 【为什么要用方案 C（先分页再跳）】
+  ///   分页机制下，窗口外的消息没挂载、拿不到真实高度，
+  ///   算不出准确偏移。所以先让 controller 逐页把窗口
+  ///   往前扩到包含目标（revealMessage），
+  ///   目标真正挂载后再滚动定位。
+  Future<void> _openMessageSearch(ChatController c) async {
+    await showMessageSearchSheet(
+      context,
+      controller: c,
+      onJump: (index, messageId) {
+        // 延一帧等面板关闭动画结束
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _jumpToMessageIndex(index);
+        });
+      },
+    );
+  }
+
+  /// 滚动到 visibleMessages 里的第 index 条消息。
+  ///
+  /// 【为什么用估算偏移而不是精确偏移】
+  ///   ListView.builder 只挂载可见行，未挂载行的高度只能估。
+  ///   但“大致滚到那附近”已经足够 —— 用户看到自己搜的内容在屏上，
+  ///   就算差几十 px 也不影响。硬要精确反而会引入
+  ///   “等所有行渲染完再算”的复杂与闪烁。
+  void _jumpToMessageIndex(int index) {
+    if (!_scroll.hasClients) return;
+    final visibleCount = widget.controller.visibleMessages.length;
+    if (visibleCount <= 0) return;
+    final safeIndex = index.clamp(0, visibleCount - 1);
+    // 按“平均行高 × 下标”估算偏移
+    final maxExtent = _scroll.position.maxScrollExtent;
+    final estimate = maxExtent <= 0
+        ? 0.0
+        : (maxExtent * safeIndex / (visibleCount <= 1 ? 1 : visibleCount - 1))
+            .clamp(0.0, maxExtent);
+    _scroll.jumpTo(estimate);
+    setState(() => _stickBottom = false);
+  }
+
   Future<void> _pickFile() async {
     try {
       final f = await openFile();
