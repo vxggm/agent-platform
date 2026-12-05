@@ -961,20 +961,23 @@ class ChatController extends ChangeNotifier {
             final hasStreamedText =
                 streamed.parts.whereType<TextPart>().any((p) => p.text.trim().isNotEmpty);
             if (!hasStreamedText && finalText.trim().isNotEmpty) {
-              // 一个 chunk 都没流过：只补最终文本，附在现有 parts 之后
+              // 一个 chunk 都没流过：只补最终文本，append（不重排）
               placeholder.message.parts.add(TextPart(finalText));
             } else {
-              // 有流式产出：保留工具等结构化 part（顺序不变），
-              // 把流式的思考/正文接在它们后面 —— 与时间顺序一致。
-              final keep = placeholder.message.parts
-                  .where((p) => p is! TextPart && p is! ReasoningPart)
-                  .toList();
+              // 有流式产出：【2026-12-05 追加式】与 chunk 处理同一语义——
+              //   已完成区（第一个 Text/Reasoning 前）不动，末尾快照区
+              //   整体替换。历史轮次的正文/思考不再被 where 丢掉。
+              final cur = placeholder.message.parts;
+              final tailStart = cur
+                  .indexWhere((p) => p is TextPart || p is ReasoningPart);
+              final head = tailStart < 0
+                  ? List<UIMessagePart>.from(cur)
+                  : cur.sublist(0, tailStart);
               placeholder.message = UIMessage(
                 role: MessageRole.assistant,
                 parts: [
-                  ...keep,
-                  ...streamed.parts.whereType<ReasoningPart>(),
-                  ...streamed.parts.whereType<TextPart>(),
+                  ...head,
+                  ...streamed.parts,
                 ],
               );
             }
@@ -983,6 +986,15 @@ class ChatController extends ChangeNotifier {
             notifyListeners();
             flush();
             if (!completer.isCompleted) completer.complete();
+          case AgentRoundEndEvent(:final round):
+            // 【轮次边界：固化本轮快照 + 重置累加器】
+            //   本轮的思考/正文已在 parts 尾部（快照区），现在把
+            //   「尾巴起点」后移 —— 实现方式：acc.clear() 后下一轮
+            //   的快照自然接在本轮之后（已完成区扩大了）。
+            //   没有 clear 的话 acc 里旧轮文本还在，下一轮快照会
+            //   带上旧内容 → 重复。
+            acc.clear();
+            _notifyThrottled();
           case AgentChunkEvent(:final chunk):
             // 【流式透传】照 rikkahub streamText：工具轮的正文/思考
             //   增量实时喂累加器，气泡逐字渲染（不再等 Done 一次性蹦）
@@ -998,23 +1010,40 @@ class ChatController extends ChangeNotifier {
             //   「工具在最上、思考在最下、正文被包围」的第二个元凶。
             //
             //   正确做法：工具等结构化 part 保留，只把「本轮流式产生的
-            //   文本/思考」替换进去，且位置保持在末尾（模型是边说边调的，
-            //   最新产出本来就该在最后）。
+            //   文本/思考」替换进去，且位置保持在末尾。
+            //
+            // 【2026-12-05 重构：追加式，不再「keep + 重拼」】
+            //   旧做法每来一个 chunk 就重建整个 parts：
+            //     keep = 非 Text/Reasoning 的 part（工具等）
+            //     parts = [...keep, ...acc的reasoning, ...acc的text]
+            //   三个致命伤：
+            //     ① 历史轮次的正文/思考被 where 丢掉 → 多轮后
+            //        全部思考+工具挤前面、正文堆后面（主人看到的）
+            //     ② 每次重建 = 全量重排 → key 稳定性白做了
+            //     ③ acc 跨轮共用，文本越积越多
+            //
+            //   新做法：**追加不重拼**。
+            //     · 已完成区（第一个 Text/Reasoning 之前的东西）不动
+            //     · 从那里到末尾视为「本轮 acc 快照区」，整体替换
+            //     · AgentRoundEndEvent 到达时快照区固化（新轮文本
+            //       自然接在旧轮后面，时间顺序保持真实）
             acc.apply(chunk as dynamic);
             {
               final snapped = acc.snapshot();
-              // 保留所有非文本/非思考的 part（ToolPart 等），顺序不变
-              final keep = placeholder.message.parts
-                  .where((p) => p is! TextPart && p is! ReasoningPart)
-                  .toList();
+              final cur = placeholder.message.parts;
+              // 尾巴起点 = 第一个非结构化 part 的位置（本轮快照区）
+              final tailStart = cur
+                  .indexWhere((p) => p is TextPart || p is ReasoningPart);
+              final head = tailStart < 0
+                  ? List<UIMessagePart>.from(cur)
+                  : cur.sublist(0, tailStart);
               placeholder.message = UIMessage(
                 role: MessageRole.assistant,
-                // 【顺序】已有结构化 part 在前，本轮流式的思考/正文在后
-                //   —— 与 parts 的真实时间追加顺序一致，绝不重排。
+                // 【顺序】已完成区在前（时间顺序真实），
+                //   本轮流式快照接在后面 —— 永远 append，绝不重排。
                 parts: [
-                  ...keep,
-                  ...snapped.parts.whereType<ReasoningPart>(),
-                  ...snapped.parts.whereType<TextPart>(),
+                  ...head,
+                  ...snapped.parts,
                 ],
               );
             }

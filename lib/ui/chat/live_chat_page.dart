@@ -901,7 +901,12 @@ class _MessageRow extends StatelessWidget {
             );
           }),
           // 流式中：进 preview（限高 100dp），不是全量展开
-          initiallyExpanded: true,
+          // 【2026-12-05 修复】initiallyExpanded 不能恒 true！
+          //   旧写法 initiallyExpanded: true → 上滑加载历史区块时，
+          //   每条旧思考都以展开态建 State，一屏全被旧思考占满。
+          //   正确语义：只有「正在流式的这条消息」进预览，
+          //   历史消息一律折叠（只显示「深度思考 X 秒」标题行）。
+          initiallyExpanded: msg.hasStreamingReasoning,
           isPreview: msg.hasStreamingReasoning,
           // content 用抽出来的 _ReasoningBody：
           //   isPreview=true  → 限高 100dp + 内部滚动 + 上下 64px 渐隐

@@ -66,6 +66,27 @@ class AgentChunkEvent extends AgentEvent {
   final dynamic chunk; // StreamChunk（ai 层类型，避免循环 import 用 dynamic）
 }
 
+/// 【轮次边界标记（2026-12-05 修复「思考/工具挤一块、正文堆底」）】
+///
+/// 【为什么必须有】
+///   AgentLoop 多轮循环：每轮 = 请求（流式吐思考/正文）→ 执行工具。
+///   Controller 的累加器 acc 是**跨轮共用**的，它只有 text/reasoning
+///   的 id 分组，不知道「这一轮结束了」。于是 Controller 拼 parts 时
+///   只能「保留工具、把流式文本堆末尾」——多轮之后就是：
+///     [所有思考+工具堆在前面] ... [所有正文堆在后面]
+///   这正是主人看到的「思考过程和工具都往上折叠挤一堆，正文全在底下」。
+///
+/// 【修法（照一代 allParts 语义）】
+///   每轮的**流式阶段结束时**（拿到 tool_calls 之前）发本事件，
+///   Controller 把 acc 里本轮攒下的思考/正文 **append 进已完成区**，
+///   然后重置 acc 开始下一轮。parts 因此保持真实时间顺序：
+///     [思考1][工具1][正文1][思考2][工具2][正文2]...
+class AgentRoundEndEvent extends AgentEvent {
+  AgentRoundEndEvent(this.round);
+  /// 刚结束的轮次（1 起）。
+  final int round;
+}
+
 /// 正在自动重试（照一代 notifyRetrying：顶栏显示「重试 n/5…」）。
 class AgentRetryingEvent extends AgentEvent {
   AgentRetryingEvent(this.attempt, this.max, this.error);
@@ -193,6 +214,11 @@ class AgentLoop {
 
       final content = resp['content'] as String?;
       final calls = resp['tool_calls'] as List<ToolCall>? ?? const <ToolCall>[];
+
+      // 【轮次边界】流式阶段到此结束。不管接下来是纯文本收尾还是
+      //   执行工具，都要通知 Controller「把本轮攒的思考/正文落袋」，
+      //   否则多轮的文本全堆在 acc 里，parts 顺序就乱了。
+      onEvent?.call(AgentRoundEndEvent(rounds));
 
       // 纯文本回复 → 本轮结束
       if (calls.isEmpty) {

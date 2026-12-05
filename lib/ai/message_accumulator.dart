@@ -291,6 +291,27 @@ class StreamMessageAccumulator {
     );
   }
 
+  /// 清空累积状态（Agent 多轮循环的轮次边界用）。
+  ///
+  /// 【为什么 Controller 不能直接 new 一个 acc】
+  ///   _acc 字段被 stop()/finally 引用，换实例会丢正在进行的
+  ///   引用一致性。clear() 保留实例、只重置内容。
+  void clear() {
+    _texts.clear();
+    _reasonings.clear();
+    _reasoningStarts.clear();
+    _reasoningEnds.clear();
+    _tools.clear();
+    _images.clear();
+    _order.clear();
+    _kinds.clear();
+    _annotations.clear();
+    _usage = null;
+    _finishReason = null;
+    _done = false;
+    _notify();
+  }
+
   void dispose() {
     _changeCtrl.close();
   }
