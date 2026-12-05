@@ -516,10 +516,7 @@ jobs:
           #   forkpty/openpty 放进 libc，所以只链 libc 就够，
           #   显式 -lutil 反而链接失败。
           $NKBIN/aarch64-linux-android30-clang -shared -fPIC -O2 \
-            -o /tmp/proot-out/loader-arm64
-            /tmp/proot-out/loader-arm32
-            /tmp/proot-out/loader-x64
-            /tmp/proot-out/libshxpty-arm64.so "$SRC"
+            -o /tmp/proot-out/libshxpty-arm64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm64.so
           # 【arm32 也用 android30】主人 2026-12-02 指令：目标系统 Android 11。
           #   之前 arm32 用 android21 是为了兼容老机，现在 minSdk=30，
@@ -542,6 +539,12 @@ jobs:
             /tmp/proot-out/proot-arm64
             /tmp/proot-out/proot-arm32
             /tmp/proot-out/proot-x64
+            # PROOT_UNBUNDLE_LOADER 产出的独立 loader（每架构一个目录）
+            #   loader-<arch>/loader     64 位 loader
+            #   loader-<arch>/loader32   32 位 loader（arm64 跑 arm32 程序时用）
+            /tmp/proot-out/loader-arm64
+            /tmp/proot-out/loader-arm32
+            /tmp/proot-out/loader-x64
             /tmp/proot-out/libshxpty-arm64.so
             /tmp/proot-out/libshxpty-arm32.so
             /tmp/proot-out/libshxpty-x64.so
