@@ -240,12 +240,11 @@ class AiBubble extends StatelessWidget {
           ],
 
           // ---- 气泡本体 ----
+          // 【主人定案 2026-12-05】去掉头像后 AI 消息全宽平铺：
+          //   旧逻辑用 Align + maxWidth=86% 让正文收缩到内容宽，右侧空一截，
+          //   视觉上像「没铺满」。现在没有头像/气泡壳，直接占满内容区。
           LayoutBuilder(
             builder: (context, constraints) {
-              final limit = maxWidth ??
-                  bubbleMaxWidth(constraints.maxWidth);
-              // 【49 版机制】bubbleAiBubbleColor 默认 null = 不套容器，
-              // 直接 contentPadding 平铺；只有显式指定底色才画气泡。
               final bubble = backgroundColor == null
                   ? Padding(
                       padding: BubbleMetrics.contentPadding,
@@ -257,24 +256,25 @@ class AiBubble extends StatelessWidget {
                       child: body,
                     );
 
-              if (needsFullWidth) {
-                // 代码块/表格：撑满可用宽度，不做 Align 收缩
-                return ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: BubbleMetrics.minHeight,
+              // 只有外部显式传了 maxWidth 才左对齐限宽（当前无调用方传）。
+              if (maxWidth != null) {
+                return Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: maxWidth!,
+                      minHeight: BubbleMetrics.minHeight,
+                    ),
+                    child: bubble,
                   ),
-                  child: bubble,
                 );
               }
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: limit,
-                    minHeight: BubbleMetrics.minHeight,
-                  ),
-                  child: bubble,
+              // 全宽平铺：Column 的 stretch 让这里拿到 tight 宽度约束。
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: BubbleMetrics.minHeight,
                 ),
+                child: bubble,
               );
             },
           ),
