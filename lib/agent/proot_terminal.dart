@@ -254,7 +254,7 @@ class ProotTerminal implements TerminalExecutor {
   ///
   ///   【规矩（照一代）】每次改 assets/sandbox/init-sandbox.sh，
   ///   必须同步 +1 下面的 INIT_SCRIPT_VERSION。版本不一致时覆盖重释放。
-  static const int INIT_SCRIPT_VERSION = 2;
+  static const int INIT_SCRIPT_VERSION = 3; // 12-05: exec "$@" → eval "$@"
 
   /// 【把 init-sandbox.sh 从 assets 释放到磁盘（幂等 + 版本感知）】
   ///

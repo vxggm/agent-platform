@@ -323,5 +323,15 @@ if [ $# -eq 0 ]; then
 else
   # 命令执行：同样带上 applet 名。busybox 下 = `busybox sh -c '<命令>' sh <命令>`，
   # 非 busybox（dash/bash）下 SHELL_APP 为空串，行为与原来完全一致。
-  "$PROOT" $ARGS "$ROOTFS_SHELL" $SHELL_APP -c 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export HOME=/root; export TERM=xterm-256color; [ -f /root/.agentpad_rc ] && . /root/.agentpad_rc; [ -n "'"$JRE_LIB"'" ] && export LD_LIBRARY_PATH="'"$JRE_LIB"':${LD_LIBRARY_PATH:-}"; exec "$@"' sh "$@"
+  #
+  # 【2026-12-05 修复：exec "$@" → eval "$@"】
+  #   调用方（Dart prootArgs）把整条命令作为**单个 argv** 传入：
+  #     terminal("echo hello") → $@ = "echo hello"（一个带空格的整体）
+  #   旧写法 exec "$@" 会去 exec 一个字面名叫 "echo hello" 的程序：
+  #     echo hello  → not found ❌      echo      → OK
+  #     ls -la      → not found ❌      /bin/ls   → OK
+  #   规律就是「带空格全挂、不带的正常」。
+  #   eval 把整串当 shell 代码执行，管道/引号/&&/重定向全部保留，
+  #   且调用方若传的是已拆分的 argv（如 sh -c cmd）也一样正确。
+  "$PROOT" $ARGS "$ROOTFS_SHELL" $SHELL_APP -c 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export HOME=/root; export TERM=xterm-256color; [ -f /root/.agentpad_rc ] && . /root/.agentpad_rc; [ -n "'"$JRE_LIB"'" ] && export LD_LIBRARY_PATH="'"$JRE_LIB"':${LD_LIBRARY_PATH:-}"; eval "$@"' sh "$@"
 fi
