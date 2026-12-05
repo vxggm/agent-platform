@@ -194,8 +194,14 @@ CotStep buildToolStep({
 
     extra: _durationExtra(part, running, lineStats),
 
-    // ---------------- 默认展开（3.2.0: mutableStateOf(true)）----------------
-    initiallyExpanded: true,
+    // ---------------- 默认折叠 ----------------
+    //
+    // 【为什么不照抄 3.2.0 的 mutableStateOf(true)】
+    //   3.2.0 里每个工具卡片展开后只有一行摘要（Summary），
+    //   高度很小；而我们的 Summary 直接摆参数 + 结果预览块，
+    //   默认展开一串工具就会堆满整屏（主人报的就是这个）。
+    //   改为默认折叠：只显示标题行 + 耗时，点开才看详情。
+    initiallyExpanded: false,
 
     // ---------------- 展开内容 = Summary ----------------
     content: hasDetail

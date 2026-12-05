@@ -273,6 +273,26 @@ class ChatController extends ChangeNotifier {
   StreamMessageAccumulator? _acc;
   ChatMessage? _streamingMessage;
 
+  /// 【已固化前缀（2026-12-05 三修，照 3.2.0 单一有序 parts）】
+  ///
+  /// 语义：一条助手消息的 parts = `_settled + 本轮 acc 快照`。
+  ///
+  /// 【为什么要有它】
+  ///   Agent 多轮循环里，每一轮的正文/思考/工具要按**真实时间序**拼进
+  ///   同一条消息。之前两版都在「从 parts 里反推哪一段是本轮快照」：
+  ///     · keep 非文本 → 历史正文被丢弃
+  ///     · indexWhere(第一个 Text) 当边界 → 第 2 轮时 head 变空，
+  ///       前轮内容整段被吞（主人报的「正文夹在工具流中间就被吞」）
+  ///   反推边界必然出错。现在改为**由事件明确告知边界**：
+  ///     AgentRoundEndEvent → 本轮快照并入 _settled，acc.clear()
+  ///   之后每个 chunk 只重画 `_settled + 本轮快照`，
+  ///   既不会吞、也不会重复。
+  ///
+  /// 【生命周期】
+  ///   每次 send() / regenerate() 新建消息时清空；
+  ///   stop() 时把当前 acc 快照也并入（中断也要保留已产出内容）。
+  List<UIMessagePart> _settled = <UIMessagePart>[];
+
   /// 进行中那次 send() 的完成信号。
   ///
   /// 【为什么提到字段层】
@@ -716,6 +736,7 @@ class ChatController extends ChangeNotifier {
 
     final acc = StreamMessageAccumulator(model: config.model);
     _acc = acc;
+    _settled = <UIMessagePart>[]; // 新消息：清空已固化前缀
     _phase = ChatPhase.streaming;
     _lastError = null;
     notifyListeners();
@@ -833,6 +854,7 @@ class ChatController extends ChangeNotifier {
     _streamingMessage = placeholder;
     final acc = StreamMessageAccumulator(model: config.model);
     _acc = acc;
+    _settled = <UIMessagePart>[]; // 新消息：清空已固化前缀
     _phase = ChatPhase.streaming;
     _lastError = null;
     notifyListeners();
@@ -915,144 +937,140 @@ class ChatController extends ChangeNotifier {
             placeholder.errorText = '重试 $attempt/$max…';
             notifyListeners();
           case AgentToolStartEvent(:final call):
-            placeholder.message.parts.add(ToolPart(
-              toolCallId: call.id,
-              toolName: call.name,
-              input: call.argumentsJson,
-              // 【耗时统计】startedAt 供胶囊行实时计时（RikkaHub
-              //   rememberToolDuration 同款），End 时写 finishedAt。
-              startedAt: DateTime.now(),
-            ));
-            placeholder.errorText = null; // 重试成功，清掉提示
+            // 【工具 part 追加进 _settled（三修关键）】
+            //
+            // 【为什么必须进 _settled 而不是直接 parts.add】
+            //   chunk 处理用「_settled + 本轮 acc 快照」重建 parts，
+            //   而 acc 只累加文本/思考，没有 ToolPart。
+            //   工具若只 add 到 parts，下一个 chunk 到来就被冲掉 ——
+            //   这就是「工具卡片一闪就没」。
+            _settled = <UIMessagePart>[
+              ..._settled,
+              ToolPart(
+                toolCallId: call.id,
+                toolName: call.name,
+                input: call.argumentsJson,
+                // startedAt 供胶囊行实时计时，End 时补 finishedAt
+                startedAt: DateTime.now(),
+              ),
+            ];
+            placeholder.message = UIMessage(
+              role: MessageRole.assistant,
+              parts: <UIMessagePart>[
+                ..._settled,
+                ...acc.snapshot().parts,
+              ],
+            );
+            placeholder.errorText = null;
             _notifyThrottled();
           case AgentToolEndEvent(:final result):
-            // 回填输出：找同 id 的 ToolPart
-            final idx = placeholder.message.parts
-                .indexWhere((p) => p is ToolPart && p.toolCallId == result.id);
-            if (idx >= 0) {
-              final tp = placeholder.message.parts[idx] as ToolPart;
-              placeholder.message.parts[idx] = ToolPart(
-                toolCallId: tp.toolCallId,
-                toolName: tp.toolName,
-                input: tp.input,
-                output: [TextPart(result.content)],
-                // 保留 Start 时的时间戳，End 补 finishedAt
-                startedAt: tp.startedAt,
-                finishedAt: DateTime.now(),
-              );
+            // 【回填输出：在 _settled 里按 toolCallId 找】
+            //   parts 是每次重建的派生视图，按下标改 parts 改不到真身。
+            final si = _settled.indexWhere(
+                (p) => p is ToolPart && p.toolCallId == result.id);
+            if (si >= 0) {
+              final tp = _settled[si] as ToolPart;
+              _settled = <UIMessagePart>[
+                ..._settled.sublist(0, si),
+                ToolPart(
+                  toolCallId: tp.toolCallId,
+                  toolName: tp.toolName,
+                  input: tp.input,
+                  output: [TextPart(result.content)],
+                  // 保留 Start 的时间戳，End 补 finishedAt
+                  startedAt: tp.startedAt,
+                  finishedAt: DateTime.now(),
+                ),
+                ..._settled.sublist(si + 1),
+              ];
             }
+            placeholder.message = UIMessage(
+              role: MessageRole.assistant,
+              parts: <UIMessagePart>[
+                ..._settled,
+                ...acc.snapshot().parts,
+              ],
+            );
             _notifyThrottled();
             _schedulePersist();
+
           case AgentDoneEvent(:final finalText):
+            // 【整轮收尾：拼接 _settled + 本轮最终快照】
+            //
             // 【绝不能把 finalText 整段 append】
-            //   2026-12-04 真机复现「AI 一句话说两遍」：
-            //     流式阶段 AgentChunkEvent 已经 acc.apply(chunk) 累加了全文，
-            //     placeholder.message = acc.snapshot() 里已是完整正文；
-            //     这里再 parts.add(TextPart(finalText)) → 同一段文字出现两次。
-            //   正确做法：只在「一个字都没流过」时兜底补上
+            //   流式阶段 AgentChunkEvent 已把全文累加进 acc，
+            //   这里再 add(TextPart(finalText)) → 同一段文字出现两次。
+            //   只在「一个字都没流过」时用 finalText 兜底
             //   （服务端只给整包、不给 chunk 的情形）。
             //
-            // 【2026-12-04 第二处修复：绝对不能按类型重排 parts】
-            //   旧代码：
-            //       parts: [
-            //         ...parts.whereType<ToolPart>(),        // 工具全放最前
-            //         ...streamed.parts.whereType<TextPart>(),      // 正文居中
-            //         ...streamed.parts.whereType<ReasoningPart>(), // 思考最后
-            //       ]
-            //   这是**按类型分组重排**，把真实交错顺序（思考→工具→正文→
-            //   工具→正文）彻底打乱。主人看到的「工具全在最上面、思考
-            //   全在最下面、正文被包围」就是这个。
-            //   一代的 parts 是单一有序列表，永远 append，从不重排。
+            // 【绝不能按类型重排 parts】
+            //   旧代码 parts: [...Tool, ...Text, ...Reasoning] 是
+            //   **按类型分组重排**，把真实交错顺序彻底打乱——
+            //   主人看到的「工具全在上、思考全在下、正文被包围」就是它。
+            //
+            // 【边界来源（三修）】
+            //   不再从 parts 里 indexWhere 反推（那样第 2 轮会把前轮吞掉），
+            //   而是用事件维护的 _settled 前缀 + 当前 acc 快照：
+            //     parts = _settled + acc.parts（没流式产出时补 finalText）
             final streamed = acc.snapshot();
-            final hasStreamedText =
-                streamed.parts.whereType<TextPart>().any((p) => p.text.trim().isNotEmpty);
-            if (!hasStreamedText && finalText.trim().isNotEmpty) {
-              // 一个 chunk 都没流过：只补最终文本，append（不重排）
-              placeholder.message.parts.add(TextPart(finalText));
-            } else {
-              // 有流式产出：【2026-12-05 追加式】与 chunk 处理同一语义——
-              //   已完成区（第一个 Text/Reasoning 前）不动，末尾快照区
-              //   整体替换。历史轮次的正文/思考不再被 where 丢掉。
-              final cur = placeholder.message.parts;
-              final tailStart = cur
-                  .indexWhere((p) => p is TextPart || p is ReasoningPart);
-              final head = tailStart < 0
-                  ? List<UIMessagePart>.from(cur)
-                  : cur.sublist(0, tailStart);
-              placeholder.message = UIMessage(
-                role: MessageRole.assistant,
-                parts: [
-                  ...head,
-                  ...streamed.parts,
-                ],
-              );
-            }
+            final hasStreamedText = streamed.parts
+                .whereType<TextPart>()
+                .any((p) => p.text.trim().isNotEmpty);
+            final tailParts = <UIMessagePart>[
+              ...streamed.parts,
+              if (!hasStreamedText && finalText.trim().isNotEmpty)
+                TextPart(finalText),
+            ];
+            placeholder.message = UIMessage(
+              role: MessageRole.assistant,
+              parts: <UIMessagePart>[
+                ..._settled,
+                ...tailParts,
+              ],
+            );
+            // Done 之后不再变动，清空前缀（下次 send 重新开始）
+            _settled = <UIMessagePart>[];
             placeholder.streaming = false;
             if (_phase != ChatPhase.error) _phase = ChatPhase.idle;
             notifyListeners();
             flush();
             if (!completer.isCompleted) completer.complete();
           case AgentRoundEndEvent(:final round):
-            // 【轮次边界：固化本轮快照 + 重置累加器】
-            //   本轮的思考/正文已在 parts 尾部（快照区），现在把
-            //   「尾巴起点」后移 —— 实现方式：acc.clear() 后下一轮
-            //   的快照自然接在本轮之后（已完成区扩大了）。
-            //   没有 clear 的话 acc 里旧轮文本还在，下一轮快照会
-            //   带上旧内容 → 重复。
+            // 【轮次边界：把本轮快照固化进前缀】
+            //   3.2.0 的语义是 parts **单一有序列表、只 append**。
+            //   等价实现：
+            //     parts = [已固化前缀 _settled] + [本轮 acc 快照]
+            //   每轮结束时把本轮快照并入前缀，然后 acc.clear()，
+            //   下一轮空着重新累积 —— 顺序天然是真实时间序。
+            _settled = <UIMessagePart>[
+              ..._settled,
+              ...acc.snapshot().parts,
+            ];
             acc.clear();
             _notifyThrottled();
           case AgentChunkEvent(:final chunk):
-            // 【流式透传】照 rikkahub streamText：工具轮的正文/思考
-            //   增量实时喂累加器，气泡逐字渲染（不再等 Done 一次性蹦）
+            // 【流式透传：只 append 不重拼】
             //
-            // 【2026-12-04 关键修复：不能整体覆盖 message】
-            //   旧代码：
-            //       acc.apply(chunk);
-            //       placeholder.message = acc.snapshot();   // ← 灾难
-            //   acc 只是**流式文本累加器**，它的 snapshot() 里只有
-            //   TextPart / ReasoningPart，**没有 ToolPart**。
-            //   每来一个 chunk 就整体替换，已追加的工具卡片全被冲掉，
-            //   布局退化成「正文 + 思考」两块 —— 这就是主人看到的
-            //   「工具在最上、思考在最下、正文被包围」的第二个元凶。
+            // 【2026-12-05 三修：彻底放弃「切割尾部」】
+            //   前两版都在猜「哪一段是尾部的本轮快照」：
+            //     旧 A: keep = 非 Text/Reasoning → 历史正文被 where 丢掉
+            //     旧 B: indexWhere(第一个 Text/Reasoning) 当尾巴起点 →
+            //          第 2 轮开始时 tailStart 命中第 1 轮的思考，
+            //          head 变成空列表 → **前轮全部内容被吞**
+            //   两种都是「猜边界」，必然出错。
             //
-            //   正确做法：工具等结构化 part 保留，只把「本轮流式产生的
-            //   文本/思考」替换进去，且位置保持在末尾。
-            //
-            // 【2026-12-05 重构：追加式，不再「keep + 重拼」】
-            //   旧做法每来一个 chunk 就重建整个 parts：
-            //     keep = 非 Text/Reasoning 的 part（工具等）
-            //     parts = [...keep, ...acc的reasoning, ...acc的text]
-            //   三个致命伤：
-            //     ① 历史轮次的正文/思考被 where 丢掉 → 多轮后
-            //        全部思考+工具挤前面、正文堆后面（主人看到的）
-            //     ② 每次重建 = 全量重排 → key 稳定性白做了
-            //     ③ acc 跨轮共用，文本越积越多
-            //
-            //   新做法：**追加不重拼**。
-            //     · 已完成区（第一个 Text/Reasoning 之前的东西）不动
-            //     · 从那里到末尾视为「本轮 acc 快照区」，整体替换
-            //     · AgentRoundEndEvent 到达时快照区固化（新轮文本
-            //       自然接在旧轮后面，时间顺序保持真实）
+            //   正确做法（照 3.2.0）：边界由事件明确告诉你 ——
+            //     · AgentRoundEndEvent 到达 = 本轮结束 → 固化进 _settled
+            //     · 之后每个 chunk = 重画「_settled + 本轮快照」
+            //   不再从 parts 反推边界，因此永远不吞、也永远不重复。
             acc.apply(chunk as dynamic);
-            {
-              final snapped = acc.snapshot();
-              final cur = placeholder.message.parts;
-              // 尾巴起点 = 第一个非结构化 part 的位置（本轮快照区）
-              final tailStart = cur
-                  .indexWhere((p) => p is TextPart || p is ReasoningPart);
-              final head = tailStart < 0
-                  ? List<UIMessagePart>.from(cur)
-                  : cur.sublist(0, tailStart);
-              placeholder.message = UIMessage(
-                role: MessageRole.assistant,
-                // 【顺序】已完成区在前（时间顺序真实），
-                //   本轮流式快照接在后面 —— 永远 append，绝不重排。
-                parts: [
-                  ...head,
-                  ...snapped.parts,
-                ],
-              );
-            }
+            placeholder.message = UIMessage(
+              role: MessageRole.assistant,
+              parts: <UIMessagePart>[
+                ..._settled,
+                ...acc.snapshot().parts,
+              ],
+            );
             if (chunk is Finish) {
               _lastUsage = acc.usage;
             }
@@ -1145,9 +1163,21 @@ class ChatController extends ChangeNotifier {
     final msg = _streamingMessage;
     final acc = _acc;
     if (msg != null && acc != null) {
-      msg.message = acc.snapshot();
+      // 【中断也要保完整（三修）】
+      //   parts = _settled + 本轮 acc 快照。
+      //   只写 acc.snapshot() 会把前几轮已固化的内容全丢掉——
+      //   中止时用户应看到「已产出的全部内容」，而不是只剩最后一段。
+      msg.message = UIMessage(
+        role: MessageRole.assistant,
+        parts: <UIMessagePart>[
+          ..._settled,
+          ...acc.snapshot().parts,
+        ],
+      );
       msg.streaming = false;
     }
+    _settled = <UIMessagePart>[];
+    final sub = _sub;
     final sub = _sub;
     _sub = null;
     _acc = null;

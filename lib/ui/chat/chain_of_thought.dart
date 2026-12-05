@@ -250,8 +250,14 @@ class _StepTileState extends State<_StepTile> {
     //   ⚠ 3.2.0 这个收起**不看用户是否点过**：条件只有状态本身。
     //     旧版多加了 _userTouched 判断，导致「展开之后不会自动缩小」。
     if (old.step.isPreview != widget.step.isPreview) {
-      _open = widget.step.isPreview;
-      _userTouched = false;
+      // 【修正：不能无条件清 _userTouched】
+      //   旧写法每次 isPreview 变化都把 _userTouched 置 false，
+      //   流式中 isPreview 反复抖动，用户刚点的「收起」被抹掉
+      //   → 表现为「收不回去」。
+      //   现在：用户点过就完全尊重用户；没点过才跟随 isPreview。
+      if (!_userTouched) {
+        _open = widget.step.isPreview;
+      }
       return;
     }
 
@@ -269,7 +275,14 @@ class _StepTileState extends State<_StepTile> {
   @override
   Widget build(BuildContext context) {
     // 3.2.0：shouldFillMaxWidth = !collapsedAdaptiveWidth || contentVisible
-    final contentVisible = _open || widget.step.isPreview;
+    // 【contentVisible 修正】
+    //   旧写法 = _open || isPreview：流式中 isPreview 恒 true，
+    //   用户点「收起」把 _open 置 false，还是被 isPreview 拉开
+    //   → **流式期间永远收不掉**（主人报的就是这个）。
+    //   改为：用户点过（_userTouched）就完全以 _open 为准；
+    //   没点过才让 isPreview 自动展开。
+    final contentVisible =
+        _userTouched ? _open : (_open || widget.step.isPreview);
     final fillMax = !widget.adaptiveWidth || contentVisible;
     final lineColor = AColors.line;
 

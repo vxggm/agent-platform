@@ -38,6 +38,7 @@ import 'chat_controller.dart';
 import 'chat_tools_sheet.dart';
 import 'composer.dart';
 import 'markdown_body.dart';
+import 'md/md_view.dart';
 import 'message_actions.dart';
 import 'nerd_line.dart';
 import 'protocol_clean.dart';
@@ -1044,6 +1045,23 @@ class _MessageRow extends StatelessWidget {
                 // 3.2.0：各块之间 4dp（Column spacedBy(4.dp)）
                 padding: const EdgeInsets.only(bottom: 4),
                 child: ChainOfThought(
+                  // 【稳定 key —— 修「展开了就折叠不回去」】
+                  //
+                  // ChainOfThought 是 StatefulWidget，展开态 _expanded
+                  // 存在 State 里。而本循环是 for-in 生成的
+                  // 位置索引型 children：流式时前面可能插入
+                  // 新块 → 位置变 → Flutter 视为不同 widget
+                  // → State 重建 → _expanded 复位 false。
+                  // 后果：点「收起」时 _toggle 把 false 变 true，
+                  // 永远是展开 → **怎么点都收不起来**。
+                  // 【key 取法】用「块内第一个步骤的 id」。
+                  //   不能用 steps.length：流式中步骤从 1 增到 N，
+                  //   长度变化 → key 变化 → State 重建 → 展开态又丢。
+                  //   第一个步骤的 id（工具 toolCallId / 思考时间戳）
+                  //   在整个轮次内恒定，才是真正稳定的身份。
+                  key: ValueKey(
+                    'cot-${steps.isEmpty ? "empty" : (steps.first.id ?? "fallback")}',
+                  ),
                   steps: steps,
                   collapsedVisibleCount: 2,
                   // 3.2.0：isReasoningOnlyBlock → collapsedAdaptiveWidth
@@ -1068,7 +1086,10 @@ class _MessageRow extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
                   clipBehavior: Clip.none,
-                  child: MarkdownBody(
+                  // 【渲染层换成 Operit2 节点树渲染（解析仍是我们的）】
+                  //   好处：树形节点支持嵌套（列表套列表、引用套代码块）、
+                  //   节点级缓存让流式不再整棵重建。
+                  child: MdView(
                     data: text,
                     streaming: msg.streaming,
                   ),
@@ -1643,7 +1664,7 @@ class _ReasoningBodyState extends State<_ReasoningBody> {
         style: TextStyle(fontSize: 12, height: 1.33, color: AColors.muted),
         // 【3.2.0 ChatMessageReasoning.kt:175】思考内容走 MarkdownBlock，
         //   streaming = loading，所以流式中不补全的语法也不闪。
-        child: MarkdownBody(
+        child: MdView(
           data: widget.text.trim(),
           selectable: false,
           streaming: widget.isPreview,
