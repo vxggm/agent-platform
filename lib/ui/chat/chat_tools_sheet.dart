@@ -35,6 +35,8 @@ class ChatToolsActions {
     this.onOpenPlan,
     this.onClearChat,
     this.onSearchMessages,
+    this.showTimestamp,
+    this.onShowTimestampChanged,
   });
 
   final VoidCallback? onPickImages;
@@ -44,6 +46,11 @@ class ChatToolsActions {
 
   /// 搜索本会话的消息（手机端侧边跳转轨道隐藏后的入口）。
   final VoidCallback? onSearchMessages;
+
+  /// 【时间戳开关】候选项与回调。
+  ///   为 null 时面板不显示该开关（保持向后兼容）。
+  final bool? showTimestamp;
+  final ValueChanged<bool>? onShowTimestampChanged;
   // 对话小窗已移除（2026-12-03 主人定案：二代悬浮窗体验不达标，砍掉）
   final VoidCallback? onClearChat;
 }
@@ -180,6 +187,19 @@ class _ToolsSheet extends StatelessWidget {
                     enabled: terminalAvailable,
                     onTap: actions.onOpenTerminal,
                   ),
+                  if (actions.showTimestamp != null)
+                    _Row(
+                      icon: Icons.schedule,
+                      label: '显示消息时间戳',
+                      subtitle: actions.showTimestamp! ? '已开启' : '已关闭',
+                      onTap: () => actions.onShowTimestampChanged
+                          ?.call(!actions.showTimestamp!),
+                      trailing: Switch(
+                        value: actions.showTimestamp!,
+                        onChanged: (v) =>
+                            actions.onShowTimestampChanged?.call(v),
+                      ),
+                    ),
                   _Row(
                     icon: Icons.delete_outline,
                     label: '清除聊天记录',
@@ -197,7 +217,12 @@ class _ToolsSheet extends StatelessWidget {
   }
 }
 
-/// 功能行（一代 SidebarRow 等价物：图标 + 标题 + 副标题）。
+/// 功能行（SidebarRow 等价物：图标 + 标题 + 副标题 + 可选尾部控件）。
+///
+/// 【为什么支持 trailing】
+///   加号面板里既有「点了就执行」的动作行（搜索消息/任务规划/终端控制），
+///   也有「就地切换状态」的设置行（显示消息时间戳）。
+///   后者不需要跳转，只需要右侧一个 Switch —— trailing 就是给它用的。
 class _Row extends StatelessWidget {
   const _Row({
     required this.icon,
@@ -206,6 +231,7 @@ class _Row extends StatelessWidget {
     this.enabled = true,
     this.danger = false,
     this.onTap,
+    this.trailing,
   });
 
   final IconData icon;
@@ -214,6 +240,13 @@ class _Row extends StatelessWidget {
   final bool enabled;
   final bool danger;
   final VoidCallback? onTap;
+
+  /// 右侧尾部（开关 / 值 / 箭头）。
+  ///
+  /// 【注意】有 trailing 时整行的 onTap 仍然可用（点整行也能切换），
+  /// 但 Switch 自己的点击不会被行吞掉 —— Switch 是独立手势识别器，
+  /// 会优先拿到点击。
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -226,9 +259,11 @@ class _Row extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           child: Row(
             children: [
-              Icon(icon,
-                  size: 20,
-                  color: danger ? AColors.danger : AColors.muted),
+              Icon(
+                icon,
+                size: 20,
+                color: danger ? AColors.danger : AColors.muted,
+              ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -250,11 +285,15 @@ class _Row extends StatelessWidget {
                           fontSize: 11,
                           color: AColors.muted,
                         ),
-                      ),
+                        ),
                     ],
                   ],
                 ),
               ),
+              if (trailing != null) ...[
+                const SizedBox(width: 12),
+                trailing!,
+              ],
             ],
           ),
         ),

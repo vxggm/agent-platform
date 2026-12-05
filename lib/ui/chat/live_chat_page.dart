@@ -127,6 +127,12 @@ class _LiveChatPageState extends State<LiveChatPage> {
 
   @override
   void initState() {
+    // 读取界面偏好（异步，到了再 setState）
+    ChatDisplayPrefs.loadShowTimestamp().then((v) {
+      if (mounted && v != _showTimestamp) {
+        setState(() => _showTimestamp = v);
+      }
+    });
     super.initState();
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
@@ -401,6 +407,12 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
+        // 【显示时间戳开关】
+        showTimestamp: _showTimestamp,
+        onShowTimestampChanged: (v) {
+          setState(() => _showTimestamp = v);
+          ChatDisplayPrefs.saveShowTimestamp(v);
+        },
         // 搜索消息：手机端侧边轨道隐藏后的唯一入口
         onSearchMessages: () {
           Navigator.of(context).pop(); // 先关工具面板
@@ -680,6 +692,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
                               child: _MessageRow(
                                 msg: messages[msgIndex],
                                 legacyUi: widget.legacyUi,
+                                showTimestamp: _showTimestamp,
                                 controller: c,
                                 onRetry: c.phase == ChatPhase.error
                                     ? c.retry
@@ -878,6 +891,7 @@ class _MessageRow extends StatelessWidget {
   const _MessageRow({
     required this.msg,
     required this.legacyUi,
+    required this.showTimestamp,
     required this.controller,
     this.onRetry,
     this.onEditMessage,
@@ -885,6 +899,9 @@ class _MessageRow extends StatelessWidget {
 
   final ChatMessage msg;
   final bool legacyUi;
+
+  /// 是否在气泡下方显示消息时间戳（加号面板开关）。
+  final bool showTimestamp;
   final ChatController controller;
   final VoidCallback? onRetry;
 
@@ -1358,7 +1375,7 @@ class _MessageRow extends StatelessWidget {
 
     // ② 智能时间戳（今天只结尾时分）
     final createdAt = msg.message.createdAt;
-    if (createdAt != null) {
+    if (showTimestamp && createdAt != null) {
       parts.add(
         Text(
           formatSmartMessageTimestamp(createdAt),
