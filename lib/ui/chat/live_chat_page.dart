@@ -31,6 +31,8 @@ import '../../theme/theme_store.dart';
 import 'chain_of_thought.dart';
 import 'chat_image_cache.dart';
 import 'tool_call_step.dart';
+import 'tool_group_grouper.dart';
+import 'tool_group_view.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
@@ -881,6 +883,22 @@ class _MsgBlockCot extends _MsgBlock {
   final List<CotStep> steps;
 }
 
+/// 【49 版机制】一段连续工具/思考活动（渲染成 ThinkToolsGroup）。
+///
+/// 与 _MsgBlockCot 的区别：本类型走 preview.49 的单一状态机
+/// （执行中自动展开+秒表、完成自动折叠、用户点开永久保持），
+/// 而不是 3.2.0 的「最后 2 步 + 折叠条」。
+class _MsgBlockThinkTools extends _MsgBlock {
+  const _MsgBlockThinkTools({
+    required this.parts,
+    required this.stableKey,
+    required this.isLast,
+  });
+  final List<UIMessagePart> parts;
+  final String stableKey;
+  final bool isLast;
+}
+
 /// 一段正文（Markdown）。
 class _MsgBlockText extends _MsgBlock {
   const _MsgBlockText(this.text);
@@ -947,17 +965,26 @@ class _MessageRow extends StatelessWidget {
   ///   不塞进思考链（否则缩略图会缩在时间线里，看不见）。
   List<_MsgBlock> _groupParts(ChatMessage msg, ChatController controller) {
     final out = <_MsgBlock>[];
-    final cot = <CotStep>[];
-    final running = msg.hasStreamingReasoning || controller.isBusy;
+    final parts = msg.message.parts;
 
-    void flush() {
-      if (cot.isNotEmpty) {
-        out.add(_MsgBlockCot(List<CotStep>.from(cot)));
-        cot.clear();
+    // 【49 版机制】用 ThinkToolsPartGrouper 把 parts 切成单项 + 活动组。
+    // 含工具的活动区间 → _MsgBlockThinkTools（单一状态机 + 秒表）；
+    // 纯思考 / 正文 / 图片 → 走原来的单项富渲染。
+    final grouped = const ThinkToolsPartGrouper().group(parts);
+
+    for (final item in grouped) {
+      // ---- 49 版工具活动组 ----
+      if (item is PartGroupRange) {
+        out.add(_MsgBlockThinkTools(
+          parts: List<UIMessagePart>.from(
+              parts.sublist(item.start, item.endInclusive + 1)),
+          stableKey: item.stableKey,
+          isLast: item.endInclusive == parts.length - 1,
+        ));
+        continue;
       }
-    }
 
-    for (final part in msg.message.parts) {
+      final part = parts[(item as PartSingleItem).index];
       if (part is ReasoningPart) {
         // 思考进当前组（3.2.0 groupMessageParts 的 ReasoningStep 分支）
         //
@@ -975,10 +1002,10 @@ class _MessageRow extends StatelessWidget {
         //     上滑加载历史时每条旧思考都会以展开态建 State，一屏全被旧思考占满。
         //     只有「正在流式的这条消息」才进预览。
         if (part.reasoning.trim().isEmpty) continue;
-        cot.add(CotStep(
+        out.add(_MsgBlockCot([CotStep(
           // 【稳定身份】思考段没有现成 ID，用 createdAt 时间戳。
           //   同一段思考跨流式刷新时 createdAt 不变 → key 稳定。
-          id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? cot.length}',
+          id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? 0}',
           // 【3.2.0 ChatMessageReasoning.kt:209-216】图标 16dp，tint secondary
           icon: Icon(
             Icons.lightbulb_outline,
@@ -1050,27 +1077,25 @@ class _MessageRow extends StatelessWidget {
             text: part.reasoning,
             isPreview: msg.hasStreamingReasoning,
           ),
-        ));
+        ])));
       } else if (part is ToolPart) {
-        // 工具进当前组（一代 "tool" 分支）
-        cot.add(buildToolStep(
-          part: part,
-          running: part.output.isEmpty && running,
+        // 落单的工具（不该发生，分组器会把工具收进组）→ 单独成组渲染
+        out.add(_MsgBlockThinkTools(
+          parts: [part],
+          stableKey: 'think-tools-single-${part.toolCallId}',
+          isLast: true,
         ));
       } else if (part is ImagePart) {
         // 图片独立成块（一代 Media 瓦片）
-        flush();
         out.add(_MsgBlockImage(part));
       } else if (part is TextPart) {
-        // 文本：先收组，再单独成块（一代 else 分支）
+        // 文本：单独成块（一代 else 分支）
         final cleaned = stripProtocolWrappers(part.text);
         if (cleaned.trim().isEmpty) continue;
-        flush();
         out.add(_MsgBlockText(cleaned));
       }
       // 其它 part（DocumentPart 等）暂不渲染，保持与旧行为一致
     }
-    flush();
     return out;
   }
 
@@ -1166,6 +1191,19 @@ class _MessageRow extends StatelessWidget {
         //   本循环直接消费 _groupParts() 的产物，不做任何重排。
         for (final block in _groupParts(msg, controller)) ...[
           switch (block) {
+            // 【49 版机制】工具活动组：单一状态机 + 秒表 + 动态标题
+            _MsgBlockThinkTools(
+              :final parts,
+              :final stableKey,
+              :final isLast
+            ) =>
+              ThinkToolsGroup(
+                key: ValueKey('ttg-$stableKey'),
+                parts: parts,
+                stableKey: stableKey,
+                isLast: isLast,
+                isVisible: true,
+              ),
             _MsgBlockCot(:final steps) => Padding(
                 // 3.2.0：各块之间 4dp（Column spacedBy(4.dp)）
                 padding: const EdgeInsets.only(bottom: 4),

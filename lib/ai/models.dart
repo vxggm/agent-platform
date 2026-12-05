@@ -234,15 +234,29 @@ enum ToolApprovalState {
       this == ToolApprovalState.answered;
 }
 
+/// 消息部件种类（对应 Operit2 preview.49 的 MessagePart.kind）。
+///
+/// 分组器靠 kind 判断「连续的 tool/reasoning 属于同一轮活动」，
+/// 不再靠字符串匹配或 output 是否为空来猜。
+enum PartKind { text, reasoning, tool, image, document }
+
+/// 工具执行状态（派生态，无需持久化）。
+enum ToolStatus { running, completed }
+
 /// 消息部件基类。对应 Kotlin sealed class UIMessagePart。
 sealed class UIMessagePart {
   const UIMessagePart();
+
+  /// 部件种类。每个子类静态返回，分组器据此判断分组边界。
+  PartKind get kind;
 }
 
 /// 纯文本。
 class TextPart extends UIMessagePart {
   const TextPart(this.text);
   final String text;
+  @override
+  PartKind get kind => PartKind.text;
 }
 
 /// 思考过程。
@@ -261,6 +275,9 @@ class ReasoningPart extends UIMessagePart {
 
   /// 是否还在流式输出中（没有结束时间）。
   bool get isStreaming => finishedAt == null;
+
+  @override
+  PartKind get kind => PartKind.reasoning;
 
   ReasoningPart finish() => ReasoningPart(
         reasoning,
@@ -293,6 +310,19 @@ class ToolPart extends UIMessagePart {
   final ToolApprovalState approvalState;
   final DateTime? startedAt;
   final DateTime? finishedAt;
+
+  @override
+  PartKind get kind => PartKind.tool;
+
+  /// 执行状态（派生态：没有结束时间就是运行中）。
+  ///
+  /// 【对应 49 版】ThinkToolsXmlNodeGrouper 的 isExecutionActive 判定：
+  /// 分组靠这个区分「执行中自动展开 + 秒表」和「完成自动折叠」。
+  ToolStatus get status =>
+      finishedAt == null ? ToolStatus.running : ToolStatus.completed;
+
+  /// 是否在流式执行中（status 的布尔别名，UI 层用得更多）。
+  bool get isRunning => status == ToolStatus.running;
 
   /// 是否已经执行完（有输出）。
   bool get isExecuted => output.isNotEmpty;
@@ -329,6 +359,8 @@ class ToolPart extends UIMessagePart {
 class ImagePart extends UIMessagePart {
   const ImagePart(this.url);
   final String url;
+  @override
+  PartKind get kind => PartKind.image;
 }
 
 /// 文档附件。
@@ -341,6 +373,8 @@ class DocumentPart extends UIMessagePart {
   final String url;
   final String fileName;
   final String mime;
+  @override
+  PartKind get kind => PartKind.document;
 }
 
 /// 一条完整的消息。
@@ -352,6 +386,8 @@ class UIMessage {
     this.usage,
     this.model,
     this.createdAt,
+    this.waitDurationMs = 0,
+    this.outputDurationMs = 0,
   });
 
   final MessageRole role;
@@ -360,6 +396,12 @@ class UIMessage {
   final TokenUsage? usage;
   final String? model;
   final DateTime? createdAt;
+
+  /// 首 token 等待耗时（消息级，对应 49 版 waitDurationMs）。
+  final int waitDurationMs;
+
+  /// 生成输出耗时（消息级，对应 49 版 outputDurationMs）。
+  final int outputDurationMs;
 
   /// 把所有 TextPart 拼成纯文本（UI 气泡正文用）。
   String get textContent => parts

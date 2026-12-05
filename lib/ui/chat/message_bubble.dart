@@ -170,6 +170,7 @@ class AiBubble extends StatelessWidget {
     this.metadata,
     this.needsFullWidth = false,
     this.maxWidth,
+    this.backgroundColor,
   });
 
   /// 消息主体（Markdown / 思考链 / 工具行）。
@@ -189,6 +190,15 @@ class AiBubble extends StatelessWidget {
 
   /// 外部指定的最大宽度（不传则按可用宽度 × 0.86 算）。
   final double? maxWidth;
+
+  /// AI 气泡底色。
+  ///
+  /// 【对应 49 版 ThemedChatMessage.dart:139-141】
+  ///   bubbleAiBubbleColor 默认为 null → fallback 到 surfaceContainerHighest
+  ///   （深色主题里几乎等于背景色）→ 视觉上就是无容器平铺。
+  ///   只有用户在主题里主动指定气泡色时才显示容器。
+  ///   所以这里默认 null = 不套 BubbleShell，直接带 contentPadding 平铺。
+  final Color? backgroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -234,11 +244,18 @@ class AiBubble extends StatelessWidget {
             builder: (context, constraints) {
               final limit = maxWidth ??
                   bubbleMaxWidth(constraints.maxWidth);
-              final bubble = BubbleShell(
-                color: AColors.surfaceAlt,
-                radius: BubbleMetrics.cornerRadius,
-                child: body,
-              );
+              // 【49 版机制】bubbleAiBubbleColor 默认 null = 不套容器，
+              // 直接 contentPadding 平铺；只有显式指定底色才画气泡。
+              final bubble = backgroundColor == null
+                  ? Padding(
+                      padding: BubbleMetrics.contentPadding,
+                      child: body,
+                    )
+                  : BubbleShell(
+                      color: backgroundColor!,
+                      radius: BubbleMetrics.cornerRadius,
+                      child: body,
+                    );
 
               if (needsFullWidth) {
                 // 代码块/表格：撑满可用宽度，不做 Align 收缩
