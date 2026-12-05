@@ -1195,12 +1195,21 @@ Rules:
             //   而是用事件维护的 _settled 前缀 + 当前 acc 快照：
             //     parts = _settled + acc.parts（没流式产出时补 finalText）
             final streamed = acc.snapshot();
-            final hasStreamedText = streamed.parts
-                .whereType<TextPart>()
-                .any((p) => p.text.trim().isNotEmpty);
+            // 【2026-12-05 修「AI 话重复两遍」】
+            //   AgentRoundEndEvent 会在 Done 之前把**最后一轮**的流式文本
+            //   固化进 _settled 并 acc.clear()。所以 Done 时 acc 一定是空的，
+            //   旧代码 hasStreamedText 恒 false → 又补一份 TextPart(finalText)，
+            //   _settled 里一份 + tailParts 一份 = 同一段话显示两遍。
+            //   修法：看整条消息（_settled + 本轮快照）有没有任何正文，
+            //   有就不再补 finalText；只有纯整包（服务端不给 chunk、RoundEnd
+            //   固化的是空）的极端情况才补，避免丢文本。
+            final hasAnyText = <UIMessagePart>[
+              ..._settled,
+              ...streamed.parts,
+            ].whereType<TextPart>().any((p) => p.text.trim().isNotEmpty);
             final tailParts = <UIMessagePart>[
               ...streamed.parts,
-              if (!hasStreamedText && finalText.trim().isNotEmpty)
+              if (!hasAnyText && finalText.trim().isNotEmpty)
                 TextPart(finalText),
             ];
             placeholder.message = UIMessage(
