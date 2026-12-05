@@ -43,6 +43,7 @@ import 'md/md_view.dart';
 import 'md/md_parser.dart';
 import 'md/md_node.dart';
 import 'message_bubble.dart';
+import '../../data/chat_display_prefs.dart';
 import 'message_scroll_rail.dart';
 import 'message_meta_format.dart';
 import 'message_actions.dart';
@@ -89,6 +90,12 @@ class LiveChatPage extends StatefulWidget {
 
 class _LiveChatPageState extends State<LiveChatPage> {
   final _inputCtrl = TextEditingController();
+
+  /// 是否在气泡下方显示消息时间戳。
+  ///
+  /// 默认 false（照抄 Operit2 的默认值）：连续对话每条挂 14:32 是纯噪声。
+  /// 开关在加号面板，值持久化在 SharedPreferences。
+  bool _showTimestamp = false;
   final _scroll = ScrollController();
   int _lastCount = 0;
 
