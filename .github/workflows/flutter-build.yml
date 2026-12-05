@@ -365,9 +365,36 @@ jobs:
             #     LD      跟随 CC，自动正确 ✅
             #     STRIP   用 STRIP=true 让它空操作 ✅（loader 不需要 strip）
             #     OBJCOPY ❌ 必须真干活（把 loader.exe 转成 .o 嵌进 proot）
-            #     OBJDUMP ❌ 现在没用到，但迟早会遇到，一起指对
-            #   修法：OBJCOPY/OBJDUMP 都指向 NDK 的 llvm-* —— 它们按 ELF
-            #   头自己判断架构，一次指向就通吃三架构。
+            #     OBJDUMP ❌ 曾经也换成 llvm-objdump，**这是错的**，已回退！
+            #       GNUmakefile:183-190 的 OBJIFY 用 objdump 的输出做参数：
+            #         objdump -f cli/cli.o | grep 'file format' | awk '{print $4}'
+            #         objdump -f cli/cli.o | grep architecture | cut -f1 -d, | awk '{print $2}'
+            #       GNU objdump 会打两行：
+            #         cli/cli.o:     file format elf64-littleaarch64
+            #         architecture: aarch64, flags 0x00000011:
+            #       llvm-objdump 只打第一行，**没有 architecture 行** →
+            #       --binary-architecture 的参数变成空 → objcopy 产出坏 .o
+            #       → loader 嵌进 proot 后 Program Header 解析失败 →
+            #       guest 报 "Could not find a PHDR: broken executable?"
+            #       然后 vpid 1 SIGSEGV（signal 11）。
+            #     （2026-12-05 真机实测，就是这个原因。）
+            #   所以：OBJCOPY 必须用 llvm 版（嵌 .o 是真干活，宿主版认不出 arm64），
+            #         OBJDUMP 必须留给宿主 GNU 版（它只是被拿来**读文本**判断架构，
+            #         输出格式才是关键，与实际架构无关）。
+            set +e
+            CROSS_COMPILE="" \
+              WITHOUT_PYTHON=1 \
+              CC="$cc" \
+              STRIP="true" \
+              OBJCOPY="$objcopy" \
+              PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
+              CPPFLAGS="-I$tallocdir" \
+              LDFLAGS="-L$tallocdir" \
+              make -B -C src proot \
+                CC="$cc" \
+                STRIP="true" \
+                OBJCOPY="$objcopy" \
+                PKG_CONFIG=pkg-config \
             #   ★ 2026-12-05 真机验证推翻「-static」★
             #   真机报错：
             #     failed to allocate bionic_tls: Invalid argument
@@ -391,7 +418,6 @@ jobs:
               CC="$cc" \
               STRIP="true" \
               OBJCOPY="$objcopy" \
-              OBJDUMP="$objdump" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-L$tallocdir" \
@@ -399,7 +425,6 @@ jobs:
                 CC="$cc" \
                 STRIP="true" \
                 OBJCOPY="$objcopy" \
-                OBJDUMP="$objdump" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
                 > /tmp/build-$arch.log 2>&1
