@@ -37,8 +37,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../theme/theme_store.dart';
-import '../scroll/chained_scroll.dart';
+import '../../theme/theme_store.dart';
+import 'scroll/chained_scroll.dart';
 
 /// 工具活动行的共用度量（对应 ChatActivityRowStyle）。
 abstract final class ToolRowStyle {

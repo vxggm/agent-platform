@@ -47,7 +47,7 @@
 //   onSurface                  → AColors.ink
 import 'package:flutter/material.dart';
 
-import '../../../theme/theme_store.dart';
+import '../../theme/theme_store.dart';
 import 'md/md_node.dart';
 
 /// 消息发送者类型（对应真源的 sender 字段）。

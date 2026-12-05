@@ -22,7 +22,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../../theme/theme_store.dart';
+import '../../theme/theme_store.dart';
 import 'chat_controller.dart';
 
 /// 打开消息搜索面板。
