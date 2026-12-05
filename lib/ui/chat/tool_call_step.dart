@@ -84,7 +84,6 @@ CotStep buildToolStep({
             const WidgetSpan(child: SizedBox(width: 6)),
             TextSpan(
               text: _argsSummary(name, args),
-              maxLines: 1,
               style: TextStyle(
                 fontSize: 11.5,
                 fontFamily: 'monospace',
