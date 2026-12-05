@@ -13,13 +13,15 @@
 //        libxz.so -dc <tar.xz> | toybox tar -xf - -C <base>
 //   2) 系统自带 xz（少数 ROM 有）
 //        xz -dc <tar.xz> | toybox tar -xf - -C <base>
-//   3) 包本身就是 tar.gz
-//        toybox tar -xzf <tar.gz> -C <base>
+//   3) 包本身就是 tar.gz（2026-12-05 改：内置 gzip 解压）
+//        dart:io GZipCodec 解成裸 tar → toybox tar -xf <tar> -C <base>
+//        —— 不再用 tar -xzf：-z 会 fork gunzip，32 位安卓 7 的 /data
+//           noexec 下 gunzip 执行被拒（Permission denied）。
 //   4) 包是裸 tar
 //        toybox tar -xf <tar> -C <base>
-//   —— 全部走 toybox，零第三方依赖；toybox 的 z（gzip）一定在。
+//   —— 全部走 toybox tar -xf（不带 z/J），gzip/xz 都在进 tar 之前解好。
 //   注意 toybox tar **没有 J**（实测 0.8.0-android：只有 c x t j z h m v O），
-//   所以绝不写 -xJf。
+//   所以绝不写 -xJf；z 也不用（会 fork gunzip）。
 //
 // 【路径约定】
 //   rootfs 目录 = <workspace>/rootfs
@@ -361,12 +363,34 @@ class RootfsInstaller {
     }
   }
 
+  /// 【内置 gzip 解压（2026-12-05，32 位安卓 7 实测修复）】
+  ///   `tar -xzf` 的 -z 让 toybox tar fork 外部 gunzip，
+  ///   而 gunzip 落在 /data 分区（noexec）→ "exec gunzip: Permission denied"。
+  ///   32 位老机/system 无内置 gunzip 时必现。
+  ///   修法：用 dart:io 的 GZipCodec（纯 Dart 字节流，不 fork 进程）把
+  ///   .tar.gz 解压成裸 .tar，再让 tar -xf（不带 -z）解包。
+  ///   全程只执行 /system/bin 的 toybox tar，不碰 /data exec。
+  static Future<String> _gunzipToTar(String gzPath) async {
+    final outPath = '${gzPath.substring(0, gzPath.length - 3)}.tar';
+    final out = File(outPath);
+    // 断点复用：已解压过且够大就直接用（和下载包复用同思路）
+    if (out.existsSync() && out.lengthSync() > 1048576) return outPath;
+    final src = File(gzPath).openRead();
+    final sink = out.openWrite();
+    await src.transform(gzip.decoder).pipe(sink);
+    return outPath;
+  }
+
   /// isolate 入口（必须是静态/顶层函数）。
   static Future<void> _extractWorker(List<Object?> args) async {
     final send = args[0] as SendPort;
     final tarPath = args[1] as String;
     final base = args[2] as String;
     final xzTool = args[3] as String;
+
+    // gzip 源会先用 Dart 解压成裸 tar，这里的 effectiveTar 指向真正要解的包。
+    // xz / 裸 tar 源就直接用 tarPath。
+    var effectiveTar = tarPath;
 
     const sh = '/system/bin/sh';
     const pathEnv =
@@ -419,10 +443,13 @@ class RootfsInstaller {
         'xz -dc "$tarPath" | toybox tar $own -xf - -C "$base" $skipDev',
       ]);
     } else if (isGz) {
+      // 【内置解压】先 Dart GZipCodec 解成裸 tar，再用 -xf（不带 -z，
+      // 不 fork gunzip —— 32 位安卓 7 的 /data noexec 下 gunzip 执行被拒）。
+      effectiveTar = await _gunzipToTar(tarPath);
       attempts.add(<String>[
         sh,
         '-c',
-        'toybox tar $own -xzf "$tarPath" -C "$base" $skipDev'
+        'toybox tar $own -xf "$effectiveTar" -C "$base" $skipDev'
       ]);
     } else {
       attempts.add(<String>[
@@ -434,10 +461,11 @@ class RootfsInstaller {
 
     // 兜底：极老设备没有 toybox 命令（有 tar 直连）
     if (isGz) {
+      // 同样用已解压的裸 tar，绝不再 -xzf fork gunzip
       attempts.add(<String>[
         sh,
         '-c',
-        'tar $own -xzf "$tarPath" -C "$base" $skipDev'
+        'tar $own -xf "$effectiveTar" -C "$base" $skipDev'
       ]);
     } else if (!isXz) {
       attempts.add(<String>[
