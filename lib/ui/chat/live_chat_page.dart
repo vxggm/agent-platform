@@ -43,6 +43,8 @@ import 'md/md_view.dart';
 import 'md/md_parser.dart';
 import 'md/md_node.dart';
 import 'message_bubble.dart';
+import 'message_scroll_rail.dart';
+import 'message_meta_format.dart';
 import 'message_actions.dart';
 import 'nerd_line.dart';
 import 'protocol_clean.dart';
@@ -258,6 +260,29 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 【照一代 onReturnToLatest 的顺序】
   ///   先让 controller 把分页窗口重锚到最新（不然最新消息还在
   ///   窗口外，滚到最后也看不到），再贴底。
+  /// 当前滚动进度（0.0 = 顶部，1.0 = 底部），供轨道高亮。
+  double get _scrollProgress {
+    if (!_scroll.hasClients) return 0;
+    final pos = _scroll.position;
+    final max = pos.maxScrollExtent;
+    if (max <= 0) return 0;
+    return (pos.pixels / max).clamp(0.0, 1.0);
+  }
+
+  /// 轨道拖动：按进度直接跳到对应位置。
+  ///
+  /// 【为什么用 jumpTo 而不是 animateTo】
+  ///   拖动时每帧都会调用，用动画会堆积无数个动画互相抢位，
+  ///   表现为「拖了不动」。jumpTo 是瞬时定位，拖得快反而跟手。
+  void _seekToProgress(double progress) {
+    if (!_scroll.hasClients) return;
+    final max = _scroll.position.maxScrollExtent;
+    if (max <= 0) return;
+    _scroll.jumpTo((progress * max).clamp(0.0, max));
+    // 用户主动跳转就不该被自动跟随拉回
+    if (_stickBottom) setState(() => _stickBottom = false);
+  }
+
   void _jumpToBottom() {
     _stickBottom = true;
     widget.controller.reanchorWindow();
@@ -694,6 +719,30 @@ class _LiveChatPageState extends State<LiveChatPage> {
               ),
             ],
           ),
+          // 【消息跳转轨道（仅宽屏）】
+          //   主人定案：手机上隐藏（侧边影响操作），
+          //   宽屏（>= 840dp）保留，因为鼠标滑轨道比滚滑轮快得多。
+          //   手机侧用「+ → 搜索消息」代替。
+          if (messages.isNotEmpty && MediaQuery.of(context).size.width >= 840)
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              child: MessageScrollRail(
+                messageCount: messages.length,
+                scrollProgress: _scrollProgress,
+                onSeek: _seekToProgress,
+                onSeekEnd: () {
+                  // 松手后如果已在底部，恢复自动跟随
+                  if (_scroll.hasClients &&
+                      _scroll.position.pixels >=
+                          _scroll.position.maxScrollExtent - 24) {
+                    setState(() => _stickBottom = true);
+                  }
+                },
+              ),
+            ),
+
           // 「回到底部」浮动按钮。
           // 【为什么需要】
           //   上滑之后我们暂停了自动跟随，用户可能离底部很远；
@@ -1243,7 +1292,7 @@ class _MessageRow extends StatelessWidget {
             ),
             header: modelName.isEmpty ? null : Text(modelName),
             body: content,
-            metadata: stats.hasAnyData ? NerdLine(stats: stats) : null,
+            metadata: _buildMetaRow(msg, stats),
             // 有代码块/表格/图片/公式时撑满宽度（照抄真源）
             needsFullWidth: messageNeedsFullWidth(_lastMdNodes(msg)),
           ),
@@ -1291,6 +1340,53 @@ class _MessageRow extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  /// 构建气泡下方的元数据行：用量统计 + 智能时间戳。
+  ///
+  /// 【为什么要合在一行】
+  ///   真源 formatMessageStatsText 就是把 token / 耗时 / 时间戳
+  ///   用 「 · 」拼成一串。拆成两行会多占一行高度，
+  ///   而且视觉上两行小字叠在一起很乱。
+  Widget? _buildMetaRow(ChatMessage msg, NerdStats stats) {
+    final parts = <Widget>[];
+
+    // ① 用量统计（步数/速度/上下文）
+    if (stats.hasAnyData) {
+      parts.add(NerdLine(stats: stats));
+    }
+
+    // ② 智能时间戳（今天只结尾时分）
+    final createdAt = msg.message.createdAt;
+    if (createdAt != null) {
+      parts.add(
+        Text(
+          formatSmartMessageTimestamp(createdAt),
+          style: TextStyle(fontSize: 10.5, color: AColors.faint),
+        ),
+      );
+    }
+
+    if (parts.isEmpty) return null;
+    if (parts.length == 1) return parts.first;
+
+    // 用 「 · 」 连接（与真源 join(' · ') 对齐）
+    final children = <Widget>[];
+    for (var i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              '·',
+              style: TextStyle(fontSize: 10.5, color: AColors.faint),
+            ),
+          ),
+        );
+      }
+      children.add(parts[i]);
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: children);
   }
 
   /// 取本消息的 Markdown 节点树（用于判断是否需要撑满宽度）。
