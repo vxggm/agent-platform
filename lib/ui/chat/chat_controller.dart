@@ -1344,7 +1344,6 @@ outside the workspace.
     }
     _settled = <UIMessagePart>[];
     final sub = _sub;
-    final sub = _sub;
     _sub = null;
     _acc = null;
     _streamingMessage = null;
