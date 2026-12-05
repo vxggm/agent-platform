@@ -146,16 +146,26 @@ ARGS="$ARGS --cwd=$START_CWD"
 #     PROOT_LOADER=$NATIVE_LIB_DIR/libproot.so
 #     PROOT=$NATIVE_LIB_DIR/libproot-xed.so
 #
-#   二代 jniLibs/arm64-v8a/ 只有 2 个：
-#     libproot.so   = proot 主程序（**全静态**，CI 用 LDFLAGS=-static 编的）
-#     libshxpty.so  = pty
-#   静态版自带 loader 逻辑，不需要单独的 LOADER 文件，也不需要 libtalloc。
-#   所以这里必须指向 libproot.so 本身 —— 照抄一代的 -xed 会直接报
-#   「No such file or directory」，那就是「进不去系统包」的表象之一。
+#   二代 jniLibs/arm64-v8a/ 现在 3 个（2026-12-05 改成 UNBUNDLE）：
+#     libproot.so          = proot 主程序（动态链 bionic，ET_DYN + linker64）
+#     libprootloader.so    = 独立 loader（PROOT_UNBUNDLE_LOADER 产出）
+#     libprootloader32.so  = 32 位 loader（arm64 跑 arm32 程序时需要）
+#     libshxpty.so         = pty
+#
+#   【为什么必须两个文件，不能内嵌】
+#     内嵌 loader 要走 GNUmakefile 的 OBJIFY（objcopy 把裸二进制转 .o），
+#     而 GNU/LLVM 两套 objcopy 的格式名不通用，三种组合全失败：
+#       llvm-objcopy + llvm-objdump → architecture UNKNOWN
+#       llvm-objcopy + GNU  objdump → invalid output format 'elf64-little'
+#       GNU  objcopy + GNU  objdump → 宿主版不认 arm64
+#       （真机后果：Could not find a PHDR → vpid 1 SIGSEGV）
+#     所以改用 PROOT_UNBUNDLE_LOADER，loader 独立成文件。
 export PROOT="$NATIVE_LIB_DIR/libproot.so"
-# 静态 proot 不需要 PROOT_LOADER；若某些机型上它仍尝试找 loader，
-# 指到自身即可（proot 会检测到是静态二进制并跳过 loader 注入）。
-export PROOT_LOADER="$NATIVE_LIB_DIR/libproot.so"
+export PROOT_LOADER="$NATIVE_LIB_DIR/libprootloader.so"
+# 32 位 guest 用的 loader（arm64 设备跑 arm32 rootfs / arm32 程序）
+if [ -f "$NATIVE_LIB_DIR/libprootloader32.so" ]; then
+  export PROOT_LOADER_32="$NATIVE_LIB_DIR/libprootloader32.so"
+fi
 export PROOT_LIB_PATH="$PREFIX:$NATIVE_LIB_DIR"
 export LD_LIBRARY_PATH="$PROOT_LIB_PATH:${LD_LIBRARY_PATH:-}"
 

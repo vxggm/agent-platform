@@ -40,6 +40,31 @@ copy libshxpty-arm32.so "$JL/armeabi-v7a/libshxpty.so"
 copy proot-x64          "$JL/x86_64/libproot.so"
 copy libshxpty-x64.so   "$JL/x86_64/libshxpty.so"
 
+# 【PROOT_UNBUNDLE_LOADER：独立 loader 必须一起打进去】
+#   2026-12-05 改成不内嵌 loader —— 内嵌要过 OBJIFY（objcopy 把裸二进制
+#   转成 .o），而 GNU/LLVM 两套 objcopy 的格式名不通用，三种组合全失败：
+#     llvm-objcopy + llvm-objdump → architecture UNKNOWN
+#     llvm-objcopy + GNU  objdump → invalid output format 'elf64-little'
+#     GNU  objcopy + GNU  objdump → 宿主版不认 arm64
+#   （真机后果：Could not find a PHDR → vpid 1 SIGSEGV）
+#   所以改走 PROOT_UNBUNDLE_LOADER，loader 变成独立文件，
+#   运行时由 init-sandbox.sh 的 PROOT_LOADER 环境变量指向它。
+#   ⚠ 命名必须 lib*.so 才能进 jniLibs：
+#     loader   → libprootloader.so
+#     loader32 → libprootloader32.so
+copy_loader() { # srcFile dst
+  if [ -f "$PN_DIR/$1" ]; then
+    cp "$PN_DIR/$1" "$2"
+    echo "ok: $2 ($(stat -c%s "$2") B)"
+  else
+    echo "WARN: $PN_DIR/$1 不存在（loader 未产出，终端可能无法启动）"
+  fi
+}
+copy_loader "loader-arm64/loader"   "$JL/arm64-v8a/libprootloader.so"
+copy_loader "loader-arm64/loader32" "$JL/arm64-v8a/libprootloader32.so"
+copy_loader "loader-arm32/loader"   "$JL/armeabi-v7a/libprootloader.so"
+copy_loader "loader-x64/loader"     "$JL/x86_64/libprootloader.so"
+
 # 【硬断言】三架构 libproot.so 必须齐（入仓版兜底，artifact 缺失会保留仓库版本）
 for d in arm64-v8a armeabi-v7a x86_64; do
   if [ ! -f "$JL/$d/libproot.so" ]; then

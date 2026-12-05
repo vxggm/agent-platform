@@ -381,20 +381,6 @@ jobs:
             #   所以：OBJCOPY 必须用 llvm 版（嵌 .o 是真干活，宿主版认不出 arm64），
             #         OBJDUMP 必须留给宿主 GNU 版（它只是被拿来**读文本**判断架构，
             #         输出格式才是关键，与实际架构无关）。
-            set +e
-            CROSS_COMPILE="" \
-              WITHOUT_PYTHON=1 \
-              CC="$cc" \
-              STRIP="true" \
-              OBJCOPY="$objcopy" \
-              PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
-              CPPFLAGS="-I$tallocdir" \
-              LDFLAGS="-L$tallocdir" \
-              make -B -C src proot \
-                CC="$cc" \
-                STRIP="true" \
-                OBJCOPY="$objcopy" \
-                PKG_CONFIG=pkg-config \
             #   ★ 2026-12-05 真机验证推翻「-static」★
             #   真机报错：
             #     failed to allocate bionic_tls: Invalid argument
@@ -412,12 +398,34 @@ jobs:
             #
             #   所以 LDFLAGS 必须去掉 -static。
             #   talloc 仍然用静态 .a（纯分配器，不碰 TLS，无冲突）。
+            # 【必须用 PROOT_UNBUNDLE_LOADER，不能用内嵌 loader】
+            #   run#148 实测报错：
+            #     llvm-objcopy: error: invalid output format: 'elf64-little'
+            #   根因：GNUmakefile:183-190 的 OBJIFY 拿 GNU objdump 的文本
+            #   输出当 objcopy 参数：
+            #     --output-target=`objdump -f cli/cli.o | grep 'file format' | awk '{print $4}'`
+            #   GNU objdump 吐的是 `elf64-littleaarch64`，
+            #   而 llvm-objcopy 只认 LLVM 那套名（`elf64-aarch64` 等）——
+            #   两套工具链的名字根本不通用。三种组合全试过：
+            #     组合1 llvm-objcopy + llvm-objdump → architecture UNKNOWN
+            #     组合2 llvm-objcopy + GNU  objdump → invalid output format
+            #     组合3 GNU  objcopy + GNU  objdump → 宿主版不认 arm64
+            #   结论：**OBJIFY 这个机制天生不兼容 llvm 工具链**。
+            #
+            #   正解：设 PROOT_UNBUNDLE_LOADER，让 makefile 走
+            #   GNUmakefile:100-105 的 ifdef 分支 ——
+            #     · 不再把 loader 转成 .o 嵌进 proot（彻底跳过 OBJIFY）
+            #     · 只独立生成 loader/loader（和 32 位用 loader/loader-m32）
+            #     · 运行时由 enter.c:571 用 PROOT_LOADER 环境变量找它
+            #   这正是一代的架构：
+            #     libproot.so(loader) + libproot-xed.so(主程序)，两份独立文件。
             set +e
             CROSS_COMPILE="" \
               WITHOUT_PYTHON=1 \
               CC="$cc" \
               STRIP="true" \
               OBJCOPY="$objcopy" \
+              PROOT_UNBUNDLE_LOADER="/tmp/proot-out/loader-$arch" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-L$tallocdir" \
@@ -425,6 +433,7 @@ jobs:
                 CC="$cc" \
                 STRIP="true" \
                 OBJCOPY="$objcopy" \
+                PROOT_UNBUNDLE_LOADER="/tmp/proot-out/loader-$arch" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
                 > /tmp/build-$arch.log 2>&1
@@ -449,6 +458,21 @@ jobs:
             fi
             cp src/proot "/tmp/proot-out/proot-$arch"
             ls -l "/tmp/proot-out/proot-$arch"
+
+            # loader 独立文件（PROOT_UNBUNDLE_LOADER 的产物）
+            mkdir -p "/tmp/proot-out/loader-$arch"
+            if [ -f src/loader/loader ]; then
+              cp src/loader/loader "/tmp/proot-out/loader-$arch/loader"
+              ls -l "/tmp/proot-out/loader-$arch/loader"
+            else
+              echo "::error::proot-$arch 找不到 src/loader/loader（UNBUNDLE 未生效？）"
+              exit 1
+            fi
+            # 32 位 loader：arm64 设备跑 arm32 程序时需要（HAS_LOADER_32BIT）
+            if [ -f src/loader/loader-m32 ]; then
+              cp src/loader/loader-m32 "/tmp/proot-out/loader-$arch/loader32"
+              ls -l "/tmp/proot-out/loader-$arch/loader32"
+            fi
 
             # 体检【断言已反转】
             #   必须**有** PT_INTERP 且指向 /system/bin/linker64：
@@ -492,7 +516,10 @@ jobs:
           #   forkpty/openpty 放进 libc，所以只链 libc 就够，
           #   显式 -lutil 反而链接失败。
           $NKBIN/aarch64-linux-android30-clang -shared -fPIC -O2 \
-            -o /tmp/proot-out/libshxpty-arm64.so "$SRC"
+            -o /tmp/proot-out/loader-arm64
+            /tmp/proot-out/loader-arm32
+            /tmp/proot-out/loader-x64
+            /tmp/proot-out/libshxpty-arm64.so "$SRC"
           $NKBIN/llvm-strip /tmp/proot-out/libshxpty-arm64.so
           # 【arm32 也用 android30】主人 2026-12-02 指令：目标系统 Android 11。
           #   之前 arm32 用 android21 是为了兼容老机，现在 minSdk=30，
