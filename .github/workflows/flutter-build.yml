@@ -338,15 +338,35 @@ jobs:
             #   然后掉进下面 `if [ ! -f src/proot ]` 报一句含糊的「编译失败」，
             #   真实报错全丢。run#139 排查时就是被这类写法拖慢的。
             #   现在：完整日志落文件，成功尾部打 20 行，失败打尾部 80 行并退出。
+            #   run#141 死在 loader 那一步（整条链只剩这一个错）：
+            #     LD   loader/loader          ← 链接成功
+            #     strip: Unable to recognise the architecture of the
+            #            input file `loader.exe'
+            #     make: *** [GNUmakefile:240: loader.exe] Error 1
+            #   根因：GNUmakefile:16 是 `STRIP ?= $(CROSS_COMPILE)strip`。
+            #   CROSS_COMPILE 我们留空 → STRIP 展开成**裸 strip**
+            #   = 宿主 x86_64 的 GNU strip，去处理 arm64 的 loader.exe，
+            #   自然认不出架构。
+            #
+            #   修法：STRIP=true —— 让 makefile 内部那次 strip 变成空操作。
+            #   为什么不用 llvm-strip：
+            #     · loader 是 `-nostdlib -ffreestanding` 编的裸二进制，
+            #       本来就极小（一代 liboperit_loader.so 才 1,632 B），
+            #       strip 它没有收益，反而可能破坏它精心布局的段结构。
+            #     · proot 本体（真正大的那个）在下面 build_one 末尾
+            #       由我们显式调用 "$strip" src/proot 处理，不依赖 make。
+            #   这样两处 strip 各归各位，互不干扰。
             set +e
             CROSS_COMPILE="" \
               WITHOUT_PYTHON=1 \
               CC="$cc" \
+              STRIP="true" \
               PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
               CPPFLAGS="-I$tallocdir" \
               LDFLAGS="-static -L$tallocdir" \
               make -B -C src proot \
                 CC="$cc" \
+                STRIP="true" \
                 PKG_CONFIG=pkg-config \
                 PKG_CONFIG_PATH="$tallocdir/pkgconfig" \
                 > /tmp/build-$arch.log 2>&1
