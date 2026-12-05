@@ -440,6 +440,18 @@ Rules:
   ///   stop() 时把当前 acc 快照也并入（中断也要保留已产出内容）。
   List<UIMessagePart> _settled = <UIMessagePart>[];
 
+  /// 【工具结果精确回填下标（2026-12-05 修「每轮第二个工具无结果」）】
+  ///
+  /// 【为什么不能靠 toolCallId 反查】
+  ///   AgentToolEndEvent 原来用 indexWhere(toolCallId == result.id) 回填，
+  ///   但一些中转站/上游对同一响应的多个 tool_calls 给**相同或空 id**，
+  ///   于是第 2 个工具的 End 又命中第 1 个 ToolPart → 第 2 个永远无结果。
+  ///   原版 Operit2 把 tool / tool_result 当两个独立 part 顺序 append，
+  ///   压根不回填，所以没这个问题。
+  ///   AgentLoop 是严格 start→execute→end 串行（for 循环 await），
+  ///   start 时记录刚加进 _settled 的下标，end 时按下标精确回填即可。
+  int? _activeToolSettleIndex;
+
   /// 进行中那次 send() 的完成信号。
   ///
   /// 【为什么提到字段层】
@@ -894,6 +906,7 @@ Rules:
     final acc = StreamMessageAccumulator(model: config.model);
     _acc = acc;
     _settled = <UIMessagePart>[]; // 新消息：清空已固化前缀
+    _activeToolSettleIndex = null; // 新消息：重置工具回填下标
     _phase = ChatPhase.streaming;
     _lastError = null;
     notifyListeners();
@@ -1013,6 +1026,7 @@ Rules:
     final acc = StreamMessageAccumulator(model: config.model);
     _acc = acc;
     _settled = <UIMessagePart>[]; // 新消息：清空已固化前缀
+    _activeToolSettleIndex = null; // 新消息：重置工具回填下标
     _phase = ChatPhase.streaming;
     _lastError = null;
     notifyListeners();
@@ -1117,6 +1131,8 @@ Rules:
                 startedAt: DateTime.now(),
               ),
             ];
+            // 记录刚加进去的下标 —— End 时精确回填，不靠 id 反查
+            _activeToolSettleIndex = _settled.length - 1;
             placeholder.message = UIMessage(
               role: MessageRole.assistant,
               parts: <UIMessagePart>[
@@ -1127,11 +1143,13 @@ Rules:
             placeholder.errorText = null;
             _notifyThrottled();
           case AgentToolEndEvent(:final result):
-            // 【回填输出：在 _settled 里按 toolCallId 找】
-            //   parts 是每次重建的派生视图，按下标改 parts 改不到真身。
-            final si = _settled.indexWhere(
-                (p) => p is ToolPart && p.toolCallId == result.id);
-            if (si >= 0) {
+            // 【回填输出：用 start 记下的下标精确回填】
+            //   原按 toolCallId 反查会因「多工具同 id / 空 id」把第 2 个工具
+            //   的结果写回第 1 个 → 第二个永远无结果（主人报的 bug）。
+            //   AgentLoop 严格 start→end 串行，下标一定指向刚 start 的那条。
+            final si = _activeToolSettleIndex;
+            if (si != null && si >= 0 && si < _settled.length &&
+                _settled[si] is ToolPart) {
               final tp = _settled[si] as ToolPart;
               _settled = <UIMessagePart>[
                 ..._settled.sublist(0, si),
@@ -1147,6 +1165,7 @@ Rules:
                 ..._settled.sublist(si + 1),
               ];
             }
+            _activeToolSettleIndex = null;
             placeholder.message = UIMessage(
               role: MessageRole.assistant,
               parts: <UIMessagePart>[
@@ -1193,6 +1212,7 @@ Rules:
             );
             // Done 之后不再变动，清空前缀（下次 send 重新开始）
             _settled = <UIMessagePart>[];
+            _activeToolSettleIndex = null;
             placeholder.streaming = false;
             if (_phase != ChatPhase.error) _phase = ChatPhase.idle;
             notifyListeners();
