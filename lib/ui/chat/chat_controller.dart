@@ -122,37 +122,34 @@ class ChatController extends ChangeNotifier {
   /// 生成注入到 system prompt 的工作区说明段。
   ///
   /// 【为什么要写进提示词】
-  ///   模型不知道自己在这台设备的哪个目录。不给它这段，
-  ///   它会在终端里反复 pwd/ls 去探路，或者直接猜一个不存在的路径。
+  ///   模型不知道自己在哪台设备、哪个目录。不给它这段，
+  ///   它会在终端里反复 pwd/ls 探路，或者直接猜一个不存在的路径。
   ///   写清楚之后：
   ///     · 它知道所有相对路径都相对这里
   ///     · 它知道写这里的文件用户能看到
-  ///     · 它不会跑去改 /system、/data 这些系统目录
+  ///     · 它不会跑去改 /system、/data
   ///
-  /// 【为什么中英双语】
-  ///   英文段让非中文模型稳定理解约束；
-  ///   中文段保证中文模型不会漏掉重点。两段都短，token 成本可接受。
+  /// 【为什么纯英文（主人 2026-12-05 定案）】
+  ///   之前是中英双语，同一段约束付费两次 token。
+  ///   实测英文对中文模型的理解没有损失（中文模型都能读英文），
+  ///   所以只留英文一份，省一半 token。
   String _workspacePromptSection(String workspacePath) {
     if (workspacePath.trim().isEmpty) return '';
     final p = workspacePath.trim();
     return '''
-## 会话工作区（Session Workspace）
+## Session Workspace
 
-当前对话绑定的工作区目录是：
+Your working directory for this conversation:
 
 ```
 $p
 ```
 
-规则：
-1. 所有相对路径都相对这个目录解析；写文件默认写在这里。
-2. 终端命令的初始 cwd 就是这个目录，不需要再 cd。
-3. 不要修改工作区之外的系统目录（如 /system、/data）。
-4. 需要给用户看产物时，放在工作区内即可。
-
-The current session workspace is `$p`.
-Resolve all relative paths against it, and do not modify system directories
-outside the workspace.
+Rules:
+1. Resolve all relative paths against this directory. Write files here by default.
+2. The terminal already starts in this directory; do not cd first.
+3. Do not modify system directories outside it (e.g. /system, /data).
+4. Put any deliverable the user should see inside this directory.
 ''';
   }
 

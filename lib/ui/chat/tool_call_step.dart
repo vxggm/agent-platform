@@ -23,34 +23,13 @@
 //     详情弹层            ModalBottomSheet + DefaultToolPreview（fillMaxHeight 0.8）
 //     参数/结果            HighlightCodeBlock(language=json, 10sp/12sp)
 import 'dart:async' show Timer;
-import 'dart:convert' show jsonDecode, JsonEncoder;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
 import 'chain_of_thought.dart';
-
-/// 【工具标题注册表 = ToolUIRegistry 的标题部分】
-///
-/// 3.2.0 每个工具注册 icon/title/summary/content 四件套；
-/// 我们 8 个工具、详情统一，所以只做标题映射，等价于
-/// `ChatMessageToolStep` 里 `renderer.title(context)` 的返回值。
-const Map<String, String> _toolTitles = {
-  'terminal': '执行命令',
-  'read_file': '读取文件',
-  'write_file': '写入文件',
-  'edit_file': '编辑文件',
-  'list_files': '列出文件',
-  'search_files': '搜索文件',
-  'plan': '任务规划',
-  'ask_user': '询问用户',
-};
-
-/// 未注册工具回退 3.2.0 的通用文案「调用工具 %s」。
-String _toolTitle(String name) =>
-    _toolTitles[name] ?? '调用工具 $name';
+import 'tool_activity_row.dart';
 
 /// 耗时（3.2.0 rememberToolDuration：>= 100ms 才显示，labelSmall）。
 String? _toolDurationText(ToolPart part, bool running) {
@@ -139,6 +118,13 @@ class _LiveDurationState extends State<_LiveDuration> {
 }
 
 /// 把一条 ToolPart 变成一个时间线步骤。
+///
+/// 【2026-12-05 换成 Operit2 的工具 UI】
+///   旧实现是本文件自绘「标题行 + 参数块 + 结果块」，
+///   现在统一走 tool_activity_row.dart 的 ToolCallRow：
+///     · 标题行带图标 + 工具名 + 目标摘要 + 状态图标/流式光标
+///     · 参数、结果各自独立折叠 + 独立复制 + 各自限高 240
+///   本文件退化为「ToolPart → CotStep」的适配层。
 CotStep buildToolStep({
   required ToolPart part,
   required bool running,
@@ -154,366 +140,49 @@ CotStep buildToolStep({
     }
   }
   final result = buf.toString();
-  final args = part.input;
 
-  // write_file / edit_file 的行数统计（一代 part.addedLines 的近似）
-  final isFileTool = name == 'write_file' || name == 'edit_file';
-  String lineStats = '';
-  if (isFileTool && args.isNotEmpty) {
-    final n = '\n'.allMatches(args).length;
-    if (n > 0) lineStats = '+$n';
-  }
+  // 成功/失败判定：
+  //   · 仍在执行 → isSuccess = null（显示流式光标）
+  //   · 执行完 → 看结果里有没有明显错误标记
+  //     工具层把错误写进 content（如「错误：command 为空」），
+  //     所以用前缀匹配判断，比解析 JSON 更稳。
+  final bool? isSuccess = running
+      ? null
+      : !(result.startsWith('错误：') || result.startsWith('Error'));
 
-  // 【3.2.0：hasExtraContent = renderer.hasSummary(...) || isDenied || images 非空】
-  //   我们只有「参数摘要」这一种 summary，没有图也不做审批，
-  //   所以只要 args/result 非空就算有内容可展开。
-  final hasDetail = args.isNotEmpty || result.isNotEmpty;
+  final presentation = ToolPresentation.fromCall(
+    toolName: name,
+    rawParams: part.input,
+    result: result,
+    isSuccess: isSuccess,
+  );
 
   return CotStep(
-    // 【稳定身份】toolCallId 让流式刷新时 _StepTileState 不被重建
+    // 稳定身份：toolCallId 让流式刷新时 State 不被重建
     id: 'tool-${part.toolCallId}',
 
-    // ---------------- 图标 ----------------
-    // 3.2.0：loading → DotLoading(10dp)；否则 renderer.icon 16dp
-    icon: running
-        ? _DotLoading(color: AColors.accent, size: 10)
-        : Icon(Icons.build_outlined, size: 16, color: AColors.muted),
+    // 图标由 ToolCallRow 自己画（按工具名映射），
+    // 这里给 null 让它用默认圆点占位，避免时间线出现两个图标。
+    icon: null,
 
-    // ---------------- 标题（只有 title，不含参数摘要）----------------
-    label: Text(
-      _toolTitle(name),
-      // 3.2.0：titleSmall = 14sp / w500
-      style: TextStyle(
-        fontSize: 13.5,
-        fontWeight: FontWeight.w500,
-        color: running ? AColors.accent : AColors.muted,
-      ),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
+    // 标题直接交给 ToolCallRow（它自带完整标题行布局）
+    label: const SizedBox.shrink(),
+
+    // 整个工具卡片作为「内容」渲染，
+    // 让它能享受完整的三层结构和折叠动画。
+    content: ToolCallRow(
+      presentation: presentation,
+      isStreaming: running,
     ),
 
-    extra: _durationExtra(part, running, lineStats),
+    // 【为什么 initiallyExpanded = true 但不会堆屏】
+    //   ToolCallRow 内部默认 _expanded = false（只显示标题行），
+    //   而它的「参数/结果」子块也各自默认收起。
+    //   所以这里 true 只是让 CotStep 别把整个卡片折叠掉，
+    //   实际视觉高度就是一行标题 —— 不会堆屏。
+    initiallyExpanded: true,
 
-    // ---------------- 默认折叠 ----------------
-    //
-    // 【为什么不照抄 3.2.0 的 mutableStateOf(true)】
-    //   3.2.0 里每个工具卡片展开后只有一行摘要（Summary），
-    //   高度很小；而我们的 Summary 直接摆参数 + 结果预览块，
-    //   默认展开一串工具就会堆满整屏（主人报的就是这个）。
-    //   改为默认折叠：只显示标题行 + 耗时，点开才看详情。
-    initiallyExpanded: false,
-
-    // ---------------- 展开内容 = Summary ----------------
-    content: hasDetail
-        ? _ToolSummary(
-            args: args,
-            result: result,
-            running: running,
-            name: name,
-            lineStats: lineStats,
-          )
-        : null,
+    // extra 放耗时（薄薄一位，不占额外行）
+    extra: _durationExtra(part, running, ''),
   );
-}
-
-/// 参数摘要：从 argumentsJson 里抽最有信息量的一个值（3.2.0 Summary 的位置）。
-String _argsSummary(String toolName, String argsJson) {
-  if (argsJson.trim().isEmpty) return '';
-  try {
-    final d = jsonDecode(argsJson);
-    if (d is! Map) {
-      return argsJson.length > 60 ? '${argsJson.substring(0, 60)}…' : argsJson;
-    }
-    const preferred = [
-      'command', 'path', 'file_path', 'file', 'url', 'query', 'pattern',
-      'old_string', 'new_string', 'content', 'name', 'id',
-    ];
-    for (final k in preferred) {
-      final v = d[k];
-      if (v == null) continue;
-      final s = v.toString().replaceAll('\n', ' ').trim();
-      if (s.isEmpty) continue;
-      return s.length > 60 ? '${s.substring(0, 60)}…' : s;
-    }
-    if (d.isNotEmpty) {
-      final k = d.keys.first;
-      final s = d[k].toString().replaceAll('\n', ' ').trim();
-      return '$k=${s.length > 40 ? '${s.substring(0, 40)}…' : s}';
-    }
-    return '';
-  } catch (_) {
-    return argsJson.length > 60 ? '${argsJson.substring(0, 60)}…' : argsJson;
-  }
-}
-
-/// 展开后的内容体（3.2.0 `renderer.Summary(context)` 的等价位置）。
-class _ToolSummary extends StatelessWidget {
-  const _ToolSummary({
-    required this.args,
-    required this.result,
-    required this.running,
-    required this.name,
-    required this.lineStats,
-  });
-
-  final String args;
-  final String result;
-  final bool running;
-  final String name;
-  final String lineStats;
-
-  @override
-  Widget build(BuildContext context) {
-    final summary = _argsSummary(name, args);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      // 3.2.0：Arrangement.spacedBy(4.dp)
-      children: [
-        // Summary 第一行：参数摘要（monospace、单行省略）
-        if (summary.isNotEmpty)
-          Text(
-            summary,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontFamily: 'monospace',
-              color: AColors.faint,
-            ),
-          ),
-
-        // 结果预览：3.2.0 的 Summary 里各工具自己决定展示什么，
-        // 统一走 DefaultToolPreview 的是 JSON 高亮 —— 这里给等宽限高块。
-        if (result.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          _CopyableBlock(
-            text: result.trim(),
-            monospace: true,
-            maxHeight: 96,
-          ),
-        ],
-
-        const SizedBox(height: 4),
-        // 3.2.0：点步骤行本身打开详情；这里额外给一个显式入口
-        GestureDetector(
-          onTap: () => _showDetail(context),
-          behavior: HitTestBehavior.opaque,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Text(
-              '查看详情',
-              style: TextStyle(fontSize: 11.5, color: AColors.accent),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  String _pretty(String raw) {
-    try {
-      return const JsonEncoder.withIndent('  ').convert(jsonDecode(raw));
-    } catch (_) {
-      return raw;
-    }
-  }
-
-  /// 详情弹层（3.2.0 `ModalBottomSheet` + `DefaultToolPreview`）。
-  void _showDetail(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => FractionallySizedBox(
-        // 3.2.0：fillMaxHeight(0.8f)
-        heightFactor: 0.8,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 3.2.0：标题 headlineSmall「工具调用」
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    '工具调用',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      color: AColors.ink,
-                    ),
-                  ),
-                ),
-                // FormItem: label「调用工具 xxx」
-                Text(
-                  '调用工具 $name',
-                  style: TextStyle(fontSize: 11.5, color: AColors.faint),
-                ),
-                const SizedBox(height: 4),
-                _PayloadBox(
-                  raw: _pretty(args.isEmpty ? '{}' : args),
-                  fg: AColors.ink,
-                  bg: AColors.surfaceAlt,
-                  maxHeight: 220,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '调用结果',
-                  style: TextStyle(fontSize: 11.5, color: AColors.faint),
-                ),
-                const SizedBox(height: 4),
-                _PayloadBox(
-                  raw: _pretty(result.isEmpty ? '（尚无结果）' : result),
-                  fg: AColors.codeFg,
-                  bg: AColors.codeBg,
-                  maxHeight: 240,
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: result.isEmpty ? args : result),
-                        );
-                        Navigator.of(ctx).pop();
-                      },
-                      child: const Text('复制'),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      child: const Text('关闭'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 独立滚动、可选中、等宽字体的 payload 盒子（DefaultToolPreview 同构）。
-class _PayloadBox extends StatelessWidget {
-  const _PayloadBox({
-    required this.raw,
-    required this.fg,
-    required this.bg,
-    this.maxHeight = 160,
-  });
-
-  final String raw;
-  final Color fg;
-  final Color bg;
-  final double maxHeight;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      constraints: BoxConstraints(minHeight: 80, maxHeight: maxHeight),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(10),
-        child: SelectableText(
-          raw.trim().isEmpty ? '（无）' : raw,
-          // 3.2.0：HighlightCodeBlock 10sp / lineHeight 12sp
-          style: TextStyle(
-            fontSize: 11,
-            height: 1.36,
-            fontFamily: 'monospace',
-            color: fg,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 展开内容里的结果预览块（限高滚动 + 可选中）。
-class _CopyableBlock extends StatelessWidget {
-  const _CopyableBlock({
-    required this.text,
-    required this.monospace,
-    required this.maxHeight,
-  });
-
-  final String text;
-  final bool monospace;
-  final double maxHeight;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      decoration: BoxDecoration(
-        color: AColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(8),
-        child: SelectableText(
-          text.isEmpty ? '（无）' : text,
-          style: TextStyle(
-            fontSize: 11,
-            height: 1.36,
-            fontFamily: monospace ? 'monospace' : null,
-            color: AColors.muted,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 运行中的呼吸小圆点（3.2.0 DotLoading，默认 10dp）。
-class _DotLoading extends StatefulWidget {
-  const _DotLoading({required this.color, this.size = 10});
-  final Color color;
-  final double size;
-
-  @override
-  State<_DotLoading> createState() => _DotLoadingState();
-}
-
-class _DotLoadingState extends State<_DotLoading>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 700),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: Tween<double>(begin: 0.35, end: 1.0).animate(_c),
-      child: Container(
-        width: widget.size,
-        height: widget.size,
-        decoration: BoxDecoration(
-          color: widget.color,
-          shape: BoxShape.circle,
-        ),
-      ),
-    );
-  }
 }
