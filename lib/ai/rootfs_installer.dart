@@ -396,12 +396,29 @@ class RootfsInstaller {
     const pathEnv =
         '/system/bin:/system/xbin:/sbin:/bin:/usr/bin:/usr/local/bin:/data/local/bin';
 
-    // 清空目标目录（只在开解前清一次，中途绝不删）
+    // 清空目标目录。
+    //
+    // 【2026-12-05 修「tar: xreadall: File exists」】
+    //   原用 Dart deleteSync(recursive)：在 FUSE/sdcardfs 上遇到顽固文件
+    //   或软链目录会**静默部分失败**（异常被 catch 吞掉），目录里留着旧
+    //   文件 → tar 解包撞上同名文件直接 exit=1「File exists」。
+    //   改用 toybox rm -rf：对 FUSE 挂载语义处理正确，删得干净；
+    //   rm 失败再走一次 Dart 兜底。
+    final clearCmd = 'rm -rf "$base" && mkdir -p "$base"';
+    var cleared = false;
     try {
-      final d = Directory(base);
-      if (d.existsSync()) d.deleteSync(recursive: true);
-      d.createSync(recursive: true);
+      final p1 = await Process.run(sh, ['-c', clearCmd],
+          environment: <String, String>{'PATH': pathEnv});
+      cleared = p1.exitCode == 0;
     } catch (_) {}
+    if (!cleared) {
+      // 兜底：Dart 删（至少比什么都不做强）
+      try {
+        final d = Directory(base);
+        if (d.existsSync()) d.deleteSync(recursive: true);
+        d.createSync(recursive: true);
+      } catch (_) {}
+    }
 
     final lower = tarPath.toLowerCase();
     final isGz = lower.endsWith('.tar.gz') || lower.endsWith('.tgz');
@@ -506,10 +523,16 @@ class RootfsInstaller {
       }
       // 只有真失败（exit != 0）才清目录重来
       try {
-        final d = Directory(base);
-        if (d.existsSync()) d.deleteSync(recursive: true);
-        d.createSync(recursive: true);
-      } catch (_) {}
+        final p2 = await Process.run(sh, ['-c', 'rm -rf "$base" && mkdir -p "$base"'],
+            environment: <String, String>{'PATH': pathEnv});
+        if (p2.exitCode != 0) throw StateError('rm exit ${p2.exitCode}');
+      } catch (_) {
+        try {
+          final d = Directory(base);
+          if (d.existsSync()) d.deleteSync(recursive: true);
+          d.createSync(recursive: true);
+        } catch (_) {}
+      }
     }
 
     send.send(<String, Object?>{
