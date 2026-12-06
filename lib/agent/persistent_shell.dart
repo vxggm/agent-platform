@@ -244,10 +244,6 @@ class PersistentShell {
     final cmd = command.trimRight();
     s.write('$cmd\n');
     s.write('echo "__SHX""_DONE_${n}__"\n');
-    // 【根源修：记录命令原文，结果剥回显】pty 会把写入的命令回显一遍，
-    // 结果 = 回显($cmd) + 真输出。AI 看到第一行是自己的命令原文，
-    // 以为终端坏了会重试 → 同一工具调用两次（主人截图的双卡片）。
-    _pendingEchoStrip = cmd;
 
     try {
       return await done.future.timeout(
