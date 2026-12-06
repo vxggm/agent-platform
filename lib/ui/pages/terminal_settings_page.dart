@@ -121,7 +121,8 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                 ),
               ],
             )
-          : const Center(child: CircularProgressIndicator());
+          : const Center(child: CircularProgressIndicator()),
+    );
   }
 
   Widget _sectionCard({required String title, required Widget child}) {
