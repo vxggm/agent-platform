@@ -1189,6 +1189,9 @@ class _MessageRow extends StatelessWidget {
                   child: MdView(
                     data: text,
                     streaming: msg.streaming,
+                    // 【2026-12-06】AI 正文可长按选择复制：流式中关选择
+                    // （文本每 200ms 变手柄会乱跳），完成后打开。
+                    selectable: !msg.streaming,
                   ),
                 ),
               ),
