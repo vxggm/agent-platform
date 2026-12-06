@@ -177,15 +177,16 @@ jobs:
           $a = Get-ChildItem -Recurse -Filter aapt2.exe bt | Select-Object -First 1
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item $a.FullName out/aapt2.exe
-      - name: Fetch official build-tools (mac)
+      - name: Fetch build-tools via sdkmanager (mac)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          curl -fL -o bt.dmg 'https://dl.google.com/android/repository/build-tools_r34_macosx.zip'
-          unzip -o bt.dmg -d bt
-          A=$(find bt -name aapt2 -type f | head -1)
-          mkdir -p out && cp "$A" out/aapt2
-          chmod +x out/aapt2
+          # mac runner 自带 SDK 且 sdkmanager 在 PATH（win 没有，win 走 zip 直下）
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'build-tools;34.0.0'
+          BT=$ANDROID_HOME/build-tools/34.0.0
+          ls -la $BT/aapt2
+          mkdir -p out && cp $BT/aapt2 out/aapt2
           file out/aapt2 || true
 
       - name: Package (Windows)
