@@ -1,0 +1,157 @@
+name: aapt2 Native Build (Cocoon AI)
+# 自编译 aapt2 —— 独立 cmake 方案（lizhangqu/aapt-cmake-buildscript）
+# 注入自定义版本串 "Cocoon AI 1.0"，替换 aapt2 version 的占位符
+# 产物: aapt2-linux-x64 / aapt2-linux-arm64 / aapt2-windows-x64.exe / aapt2-macos-universal
+on:
+  workflow_dispatch:
+  push:
+    branches: [toolchain]
+    paths:
+      - '.github/workflows/aapt2-native.yml'
+      - 'tools/aapt2-native/**'
+
+permissions:
+  contents: read
+
+env:
+  AAPT_VERSION_TAG: 'Cocoon AI 1.0'
+  # aapt2 版本串在 AOSP 9.0 的 tools/aapt2/Command.cpp:
+  #   printf("Android Asset Packaging Tool (aapt2)  %s\n", ...);
+  #   版本来自 tools/aapt2/BuildInfo.h 或命令行 -version
+  # 我们用 sed 把版本字面量替换成自定义串
+
+jobs:
+  build:
+    name: aapt2 ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            cmake_extra: ''
+            proto_host: native
+          - target: linux-arm64
+            cmake_extra: '-DCMAKE_TOOLCHAIN_FILE=arm64.toolchain.cmake'
+            proto_host: native
+          - target: windows-x64
+            cmake_extra: '-DCMAKE_TOOLCHAIN_FILE=windows.toolchain.cmake'
+            proto_host: native
+    steps:
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git-core gnupg flex bison gperf build-essential zip curl \
+            zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev \
+            ccache libgl1-mesa-dev libxml2-utils xsltproc unzip cmake \
+            clang protobuf-compiler mingw-w64 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+      - name: Install repo
+        run: |
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: repo sync (AOSP aapt2 subset, shallow)
+        run: |
+          mkdir -p ~/aapt-src && cd ~/aapt-src
+          repo init -u https://github.com/lizhangqu/aapt-repo-manifest.git \
+            -b android-9.0.0_r10 --depth=1
+          repo sync -j4 --no-tags --no-clone-bundle
+
+      - name: Locate & patch aapt2 version string
+        run: |
+          cd ~/aapt-src
+          # 找版本串定义位置（AOSP 9.0 aapt2）
+          echo "=== 版本串候选 ==="
+          grep -rniE 'Android Asset Packaging Tool|aapt2.*[0-9]+\.[0-9]+|version' \
+            frameworks/base/tools/aapt2/*.cpp frameworks/base/tools/aapt2/*.h 2>/dev/null | head -20
+          # 注入自定义版本宏到 aapt2 的 CMakeLists（仿照 aapt 的 -DAAPT_VERSION）
+          echo '# Cocoon AI 版本注入' >> buildscript/aapt2/CMakeLists.txt
+          echo "set(aapt2_cflag \"\\${aapt2_cflag} -DAAPT_VERSION=\\\\\\\"${AAPT_VERSION_TAG}\\\\\\\"\")" \
+            >> buildscript/aapt2/CMakeLists.txt
+          # 同时给 aapt2 源码里的版本字面量打补丁（双保险）
+          find frameworks/base/tools/aapt2 -name '*.cpp' -o -name '*.h' | while read f; do
+            sed -i "s/Android Asset Packaging Tool (aapt2)/Android Asset Packaging Tool (${AAPT_VERSION_TAG})/g" "$f" 2>/dev/null || true
+          done
+
+      - name: Generate protobuf headers (host first)
+        run: |
+          cd ~/aapt-src
+          # 第一次 cmake 生成 protobuf 头文件
+          cmake -H./buildscript -B./build-host -DCMAKE_BUILD_TYPE=MinSizeRel
+          cmake --build ./build-host --target protobuffer_h -- -j4
+
+      - name: Configure target build
+        run: |
+          cd ~/aapt-src
+          case '${{ matrix.target }}' in
+            linux-x64)    EXTRA='' ;;
+            linux-arm64)  EXTRA='-DCMAKE_TOOLCHAIN_FILE=../buildscript/arm64.toolchain.cmake' ;;
+            windows-x64)  EXTRA='-DCMAKE_TOOLCHAIN_FILE=../buildscript/windows.toolchain.cmake' ;;
+          esac
+          cmake -H./buildscript -B./build-target -DCMAKE_BUILD_TYPE=MinSizeRel $EXTRA
+
+      - name: Build aapt2
+        run: |
+          cd ~/aapt-src
+          cmake --build ./build-target --target aapt2 -- -j4
+
+      - name: Package
+        run: |
+          cd ~/aapt-src
+          mkdir -p /tmp/out
+          BIN=$(find ./build-target -type f -name 'aapt2*' | head -1)
+          echo "binary: $BIN"
+          cp "$BIN" /tmp/out/aapt2-${{ matrix.target }} 2>/dev/null || cp "$BIN.exe" /tmp/out/aapt2-${{ matrix.target }}.exe
+          # 验证版本串
+          file /tmp/out/aapt2-${{ matrix.target }}* || true
+          ls -la /tmp/out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aapt2-native-${{ matrix.target }}
+          path: /tmp/out/aapt2-${{ matrix.target }}*
+          retention-days: 30
+
+  # macOS 单独 job（ubuntu 交叉不了 mac，用 macos runner 原生编）
+  build-macos:
+    name: aapt2 macos-universal
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - name: Install deps
+        run: brew install cmake protobuf
+      - name: repo sync
+        run: |
+          mkdir -p ~/aapt-src && cd ~/aapt-src
+          # mac 需要大小写敏感卷（AOSP 大小写路径冲突）
+          hdiutil create -volname aapt -type SPARSE -fs 'Case-sensitive Journaled HFS+' -size 20g ~/aapt.sparseimage
+          hdiutil attach ~/aapt.sparseimage -mountpoint /Volumes/aapt
+          cd /Volumes/aapt
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo 2>/dev/null || { mkdir -p ~/bin; curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo; }
+          chmod a+x ~/bin/repo
+          ~/bin/repo init -u https://github.com/lizhangqu/aapt-repo-manifest.git -b android-9.0.0_r10 --depth=1
+          ~/bin/repo sync -j4 --no-tags --no-clone-bundle
+      - name: Patch version & build
+        run: |
+          cd /Volumes/aapt
+          echo "set(aapt2_cflag \"\\${aapt2_cflag} -DAAPT_VERSION=\\\\\\\"Cocoon AI 1.0\\\\\\\"\")" >> buildscript/aapt2/CMakeLists.txt
+          cmake -H./buildscript -B./build-host -DCMAKE_BUILD_TYPE=MinSizeRel
+          cmake --build ./build-host --target protobuffer_h -- -j4
+          cmake -H./buildscript -B./build-target -DCMAKE_BUILD_TYPE=MinSizeRel
+          cmake --build ./build-target --target aapt2 -- -j4
+          mkdir -p /tmp/out
+          BIN=$(find ./build-target -type f -name 'aapt2' | head -1)
+          cp "$BIN" /tmp/out/aapt2-macos-universal
+          ls -la /tmp/out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aapt2-native-macos-universal
+          path: /tmp/out/aapt2-macos-universal
+          retention-days: 30
