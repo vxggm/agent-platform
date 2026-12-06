@@ -101,7 +101,7 @@ class ToolchainInstaller {
     await _download(url, dlFile, onProgress, isCancelled);
 
     // ---- 4) 按 kind 处理 ----
-    onProgress(const InstallProgress(InstallPhase.extracting,
+    onProgress(InstallProgress(InstallPhase.extracting,
         message: '部署 $kind…'));
     if (kind == 'jar') {
       await _deployJar(dlFile, base, xzToolPath);
@@ -166,15 +166,16 @@ class ToolchainInstaller {
     // Temurin JRE 解压后顶层常是 jdk-17...-jre/，java 在子目录 bin/。
     // 用 find 找真正的 java，建软链到 /usr/local/bin 让 PATH 可直接用。
     const sh = '/system/bin/sh';
+    final d = r'$'; // shell 变量符，避免 Dart 字符串把 $ 当插值
     try {
       await Process.run(sh, [
         '-c',
         'mkdir -p "$rootfsDir/usr/local/bin" && '
-            'J=$(find "$target" -type f -name java -path "*/bin/java" | head -1) && '
-            'if [ -n "\$J" ]; then '
-            '  ln -sf "\$J" "$rootfsDir/usr/local/bin/java" 2>/dev/null; '
-            '  K="\$(dirname "\$J")/keytool"; '
-            '  [ -f "\$K" ] && ln -sf "\$K" "$rootfsDir/usr/local/bin/keytool" 2>/dev/null; '
+            'J=${d}(find "$target" -type f -name java -path "*/bin/java" | head -1) && '
+            'if [ -n "${d}J" ]; then '
+            '  ln -sf "${d}J" "$rootfsDir/usr/local/bin/java" 2>/dev/null; '
+            '  K="${d}(dirname ${d}J)/keytool"; '
+            '  [ -f "${d}K" ] && ln -sf "${d}K" "$rootfsDir/usr/local/bin/keytool" 2>/dev/null; '
             'fi',
       ]);
     } catch (_) {}
