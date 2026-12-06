@@ -1,13 +1,14 @@
-// 文件页（WORKSPACE / FILES）。工作区文件浏览器。
+// 文件页（WORKSPACE / FILES）—— 真正的跨平台文件浏览器。
 //
-// 【结构】
-//   1. 面包屑路径条（可点击回退任一上级）
-//   2. 工具行：新建文件夹 / 排序 / 视图切换
-//   3. 文件列表：图标 + 名称 + 大小 + 修改时间
-//   4. 空态
+// 【2026-12-07 重做】旧的 files_page 只是个展示壳（entries 由外部传 const []，
+// 点不动、目录切不了）。按主人要求换成 pub 库 unified_file_picker 0.1.8：
+// 统一 Flutter 界面，面包屑 / 四种视图 / 递归搜索 / 缩略图 / 快捷侧栏 / 权限，
+// Android/iOS/桌面全平台一致，不再依赖各平台原生对话框。
 //
-// 【Q 弹体现】行按压缩放、文件夹展开动画、面包屑胶囊
+// 【为什么不改 main.dart 调用】FilesPage 构造签名原样保留（pathSegments/entries/
+// 各回调都留作占位），只是 build 内部改用 FilePickerScreen，外部零改动。
 import 'package:flutter/material.dart';
+import 'package:unified_file_picker/unified_file_picker.dart';
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -70,7 +71,6 @@ enum FileKind {
     }
   }
 
-  /// 按扩展名推断类型。名称没有扩展名时靠 isDir 判断。
   static FileKind fromName(String name, {bool isDir = false}) {
     if (isDir) return FileKind.folder;
     final lower = name.toLowerCase();
@@ -117,6 +117,7 @@ enum FileKind {
   }
 }
 
+/// 保留旧模型（其它模块可能引用），新浏览器不再用它渲染。
 class FileEntry {
   const FileEntry({
     required this.name,
@@ -151,19 +152,19 @@ class FilesPage extends StatefulWidget {
   const FilesPage({
     super.key,
     this.onBack,
-    required this.pathSegments,
-    required this.entries,
+    // 以下参数保留仅为兼容旧调用，新浏览器不再使用。
+    this.pathSegments = const [],
+    this.entries = const [],
     this.onOpenDir,
     this.onOpenFile,
     this.onJumpTo,
     this.onNewFolder,
     this.onRefresh,
     this.loading = false,
+    this.initialDirectory,
   });
 
   final VoidCallback? onBack;
-
-  /// 面包屑：['存储空间', '新项目Agent 更换后端版', 'app']。
   final List<String> pathSegments;
   final List<FileEntry> entries;
   final ValueChanged<FileEntry>? onOpenDir;
@@ -173,221 +174,77 @@ class FilesPage extends StatefulWidget {
   final VoidCallback? onRefresh;
   final bool loading;
 
+  /// 首次打开定位的目录（不传则由库记住上次位置 / 落到根）。
+  final String? initialDirectory;
+
   @override
   State<FilesPage> createState() => _FilesPageState();
 }
 
 class _FilesPageState extends State<FilesPage> {
-  /// false = 文件夹优先 + 名称升序（默认）。
-  bool _bySize = false;
+  late final FilePickerOptions _options;
 
-  List<FileEntry> get _sorted {
-    final list = <FileEntry>[...widget.entries];
-    list.sort((a, b) {
-      // 文件夹永远在前
-      if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
-      if (_bySize) return b.sizeBytes.compareTo(a.sizeBytes);
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-    return list;
+  @override
+  void initState() {
+    super.initState();
+    _options = FilePickerOptions(
+      mode: FilePickerMode.open,
+      type: FilePickerType.any,
+      selection: SelectionMode.single,
+      showThumbnails: true,
+      showShortcutsSidebar: true,
+      watchDirectoryChanges: true,
+      rememberLastDirectory: true,
+      locationKey: 'workspace2_files',
+      initialViewMode: FilePickerViewMode.list,
+      initialDirectory: widget.initialDirectory,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return QScaffold(
-      title: '文件',
-      subtitle: '${widget.entries.length} 项',
-      onBack: widget.onBack,
-      actions: [
-        QIconButton(
-          icon: _bySize ? Icons.sort : Icons.sort_by_alpha,
-          onTap: () => setState(() => _bySize = !_bySize),
-          background: Colors.transparent,
-          size: 36,
-          iconSize: 18,
-          tooltip: _bySize ? '按大小排序' : '按名称排序',
-        ),
-        QIconButton(
-          icon: Icons.refresh,
-          onTap: widget.onRefresh,
-          background: Colors.transparent,
-          size: 36,
-          iconSize: 18,
-        ),
-        QIconButton(
-          icon: Icons.create_new_folder_outlined,
-          onTap: widget.onNewFolder,
-          background: Colors.transparent,
-          size: 36,
-          iconSize: 18,
-        ),
-      ],
-      child: Column(
-        children: [
-          _breadcrumb(),
-          Expanded(
-            child: widget.loading
-                ? Center(
-                    child: SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AColors.accent,
+    return Scaffold(
+      backgroundColor: AColors.paper,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // 自己的顶栏（FilePickerScreen 内部是面包屑+侧栏，不重复大标题）
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                QSpace.sm,
+                QSpace.sm,
+                QSpace.sm,
+                QSpace.xs,
+              ),
+              child: Row(
+                children: [
+                  if (widget.onBack != null)
+                    QIconButton(
+                      icon: Icons.arrow_back,
+                      onTap: widget.onBack,
+                      background: Colors.transparent,
+                    ),
+                  const SizedBox(width: QSpace.xs),
+                  const Expanded(
+                    child: Text(
+                      '文件',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        color: AColors.ink,
                       ),
                     ),
-                  )
-                : _list(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ---------------- 面包屑 ----------------
-  Widget _breadcrumb() {
-    return SizedBox(
-      height: 34,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
-        itemCount: widget.pathSegments.length,
-        separatorBuilder: (_, __) => Center(
-          child: Icon(Icons.chevron_right, size: 14, color: AColors.faint),
-        ),
-        itemBuilder: (_, i) {
-          final last = i == widget.pathSegments.length - 1;
-          return Center(
-            child: GestureDetector(
-              onTap: () => widget.onJumpTo?.call(i),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: QSpace.md,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: last ? AColors.accentSoft : Colors.transparent,
-                  borderRadius: BorderRadius.circular(QRadius.pill),
-                ),
-                child: Text(
-                  widget.pathSegments[i],
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: last ? FontWeight.w600 : FontWeight.w400,
-                    color: last ? AColors.accent : AColors.muted,
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  // ---------------- 列表 ----------------
-  Widget _list() {
-    final items = _sorted;
-    if (items.isEmpty) {
-      return const QEmpty(
-        icon: Icons.folder_open_outlined,
-        text: '这个文件夹是空的',
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(
-        QSpace.page,
-        QSpace.sm,
-        QSpace.page,
-        QSpace.xxl,
-      ),
-      itemCount: items.length,
-      itemBuilder: (_, i) => QStaggeredIn(
-        index: i,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: QSpace.sm),
-          child: _row(items[i]),
-        ),
-      ),
-    );
-  }
-
-  Widget _row(FileEntry e) {
-    final k = e.kind;
-    return QCard(
-      padding: EdgeInsets.zero,
-      radius: QRadius.button,
-      shadow: false,
-      onTap: () => e.isDir ? widget.onOpenDir?.call(e) : widget.onOpenFile?.call(e),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: QSpace.md,
-          vertical: QSpace.md,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: k.color.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(QRadius.icon),
-              ),
-              child: Icon(k.icon, size: 18, color: k.color),
-            ),
-            const SizedBox(width: QSpace.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    e.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: AColors.ink,
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      if (e.sizeLabel.isNotEmpty) ...[
-                        Text(
-                          e.sizeLabel,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: AColors.muted,
-                          ),
-                        ),
-                        if (e.modifiedLabel != null)
-                          Text(
-                            ' · ',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: AColors.faint,
-                            ),
-                          ),
-                      ],
-                      if (e.modifiedLabel != null)
-                        Text(
-                          e.modifiedLabel!,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: AColors.faint,
-                          ),
-                        ),
-                    ],
                   ),
                 ],
               ),
             ),
-            Icon(
-              e.isDir ? Icons.chevron_right : Icons.more_horiz,
-              size: 18,
-              color: AColors.faint,
+            // 真文件浏览器（内嵌，不用模态对话框）
+            Expanded(
+              child: FilePickerScreen(
+                key: ValueKey(_options),
+                options: _options,
+              ),
             ),
           ],
         ),

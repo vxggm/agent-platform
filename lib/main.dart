@@ -13,6 +13,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:unified_file_picker/unified_file_picker.dart'
+    show UnifiedFilePickerLocalizations;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -55,6 +57,8 @@ import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
+import 'ui/pages/migration_page.dart';
+import 'ui/pages/model_selector_sheet.dart';
 import 'ui/pages/profile_page.dart';
 import 'ui/pages/settings_page.dart';
 
@@ -147,6 +151,9 @@ class AgentPlatformApp extends StatelessWidget {
       //   flutter_localizations 里带了 zh 的完整翻译，直接挂上即可，
       //   不需要自己写 SelectionToolbar。
       localizationsDelegates: const [
+        // 【unified_file_picker 0.1.8 要求】不注册这个，文件页/迁移页的
+        // 内置 UI 字符串（面包屑/排序/权限提示）会抛 NoLocalizationError。
+        UnifiedFilePickerLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
@@ -155,6 +162,9 @@ class AgentPlatformApp extends StatelessWidget {
         Locale('zh', 'CN'),
         Locale('zh', 'TW'),
         Locale('en', 'US'),
+        // picker 内置只带 en/ar，中文会回落到 en（正常，不会崩）
+        Locale('en'),
+        Locale('ar'),
       ],
       // 强制中文：本 App 面向中文用户，不跟系统语言走，
       // 避免「系统是英文时整个 App 又变英文」。
@@ -283,6 +293,9 @@ class _RootHostState extends State<_RootHost> {
 
   /// 钱包接口（复用同一个 BackendApi，共享 token）。
   late final WalletApi _walletApi = WalletApi(_api);
+
+  /// 插件市场接口（复用同一个 BackendApi，共享 token）。
+  late final MarketApi _marketApi = MarketApi(_api);
 
   /// 已登录用户名（一代只存 username，没有邮箱）。
   String? _userName;
@@ -657,6 +670,10 @@ class _RootHostState extends State<_RootHost> {
       _skipped = skipped;
       _sessions = sessions;
       _booting = false;
+      // 思考档位从配置恢复（现在它存在 config.reasoningEffort 里）。
+      if (cfg != null && cfg.reasoningEffort != null) {
+        _reasoning = ReasoningLevel.fromName(cfg.reasoningEffort);
+      }
       if (effective != null) {
         _chat = ChatController(
           config: effective,
@@ -872,32 +889,35 @@ class _RootHostState extends State<_RootHost> {
       return;
     }
 
-    final picked = await showProfilePicker(
+    final picked = await showModelSelectorSheet(
       context,
       profiles: profiles,
       activeName: activeName,
+      currentReasoning: _reasoning,
+      onReasoningChanged: _applyReasoning,
       onManage: () => _pushRoute(AppRoute.aiConfig),
     );
     if (picked == null || !mounted) return;
 
+    // 49 版语义：切到目标方案 + 该方案下的目标模型。
     final target = profiles.firstWhere(
-      (p) => p.name == picked,
+      (p) => p.name == picked.profileName,
       orElse: () => profiles.first,
     );
-    // 记住选中项，重启后仍是这条
-    await ConfigStore.setActiveProfile(target.name);
+    final updated = target.withCurrentModel(picked.modelId);
+    // 记住选中的方案与模型，重启后仍是这条
+    await ConfigStore.setActiveProfile(updated.name);
+    await ConfigStore.upsertProfile(updated);
     if (!mounted) return;
-    _applyConfig(target.config);
+    _applyConfig(updated.config);
   }
 
-  Future<void> _pickReasoning() async {
-    final picked = await showReasoningPicker(context, current: _reasoning);
-    if (picked == null || !mounted) return;
-
+  /// 应用思考档位（弹层内点选即时调用；也供旧入口复用）。
+  /// 同步进当前配置并持久化：AiClient 发请求时读 config.reasoningEffort。
+  Future<void> _applyReasoning(ReasoningLevel picked) async {
+    if (!mounted) return;
     setState(() => _reasoning = picked);
 
-    // 同步进当前配置并持久化。没配置时（跳过了）也要记住档位，
-    // 等用户正式配置渠道后再一起写。
     final base = _config;
     if (base != null) {
       final next = base.copyWith(
@@ -909,6 +929,14 @@ class _RootHostState extends State<_RootHost> {
       await ConfigStore.save(next);
       _chat?.updateConfig(next);
     }
+  }
+
+  /// 【已废弃入口】思考深度已移入模型选择弹层，输入区不再有独立思考按钮。
+  /// 保留仅为兼容其它潜在调用；正常路径走 _applyReasoning。
+  // ignore: unused_element
+  Future<void> _pickReasoning() async {
+    final picked = await showReasoningPicker(context, current: _reasoning);
+    if (picked != null) await _applyReasoning(picked);
   }
 
   @override
@@ -1204,6 +1232,8 @@ class _RootHostState extends State<_RootHost> {
               onOpenAbout: () => _pushRoute(AppRoute.about),
               // 【下载环境接真实路由】2026-12-03：Cocoon AI OS rootfs 入口
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
+              // 【数据迁移】2026-12-07：会话导入/导出（一代 MigrationExporter 兼容）
+              onOpenMigration: () => _pushRoute(AppRoute.migration),
               // 【2026-12-06 修「终端设置点不开」+ 主人指正】
               //   终端设置是「自定义字号/字体」的设置页，
               //   不是跳终端本身。TerminalSettingsPage 读写 TerminalPrefs。
@@ -1294,15 +1324,27 @@ class _RootHostState extends State<_RootHost> {
 
           case AppRoute.market:
             return MarketPage(
-              plugins: const [],
+              api: _marketApi,
+              loggedIn: _loggedIn,
+              onLogin: () => _pushRoute(AppRoute.auth),
               onBack: () => _shellKey.currentState?.pop(),
             );
 
           case AppRoute.files:
             return FilesPage(
-              pathSegments: const ['存储空间'],
-              entries: const [],
               onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          case AppRoute.migration:
+            return MigrationPage(
+              onBack: () => _shellKey.currentState?.pop(),
+              onImported: () async {
+                // 导入后重建索引 → 重建当前 controller（读回新会话）
+                await _reloadSessions();
+                if (!mounted) return;
+                if (_chat != null) await _chat!.restore();
+                if (mounted) setState(() {});
+              },
             );
 
           case AppRoute.auth:

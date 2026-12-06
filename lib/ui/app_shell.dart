@@ -48,6 +48,7 @@ enum AppRoute {
   profileManage('方案管理'),
   wallet('钱包与卡密'),
   downloadEnv('下载环境'),
+  migration('数据迁移'),
   about('关于');
 
   const AppRoute(this.label);

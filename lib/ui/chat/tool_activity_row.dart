@@ -335,8 +335,11 @@ class _ToolCallRowState extends State<ToolCallRow> {
                           title: '结果',
                           text: p.result,
                           isSuccess: p.isSuccess,
-                          // 有参数块时结果默认折叠，避免一展开就超屏
-                          initiallyCollapsed: p.parameterSummary.isNotEmpty,
+                          // 【49 版真机制】结果块默认展开（真源
+                          // ToolDisplayComponents.dart:93-98：initiallyCollapsed
+                          // 只有 fileDiffs/目录列表才 true）。主人指出「工具一旦
+                          // 展开，结果是默认展开的」——不再因有参数就折叠结果。
+                          initiallyCollapsed: false,
                         ),
                     ],
                   ),

@@ -24,8 +24,9 @@
 //      Rust 侧的流式事件流我们不用，直接给完整文本 + isStreaming 标志
 //   2. 没有 xmlNodeStreams：
 //      工具协议渲染不在这次范围内
-//   3. 没有 typing reveal（MarkdownTextReveal）：
-//      用整块出现 + 流式光标（见 md_node_view.dart 的 _RevealCursor）
+//   3. typing reveal（2026-12-07 已补齐）：
+//      流式末节点走 MarkdownTextReveal 自绘 RenderObject 逐字揭示
+//      （见 md_text_reveal.dart + md_node_view.dart 的 wrapReveal）
 //   4. 加了 markdownStreamRenderInterval 节流：
 //      上游 chunk 可能每 16ms 一次，这里合并成 200ms 一批
 import 'dart:async';

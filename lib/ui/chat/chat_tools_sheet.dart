@@ -21,7 +21,17 @@
 //   一代 skipPartiallyExpanded + fillMaxHeight(.85f)：功能列表项多，
 //   自适应高度会让 sheet 在「选项少时太矮、选项多时盖屏」之间跳动；
 //   固定 85% 保证永远是「面板」的观感而不是「弹窗」。
+//
+// 【2026-12-07 Q 弹还原】主人「加号也要改成那样」——
+//   照搬 49 版 InputMenuPopupTransition 弹簧容器形变入场
+//   （openSpring 420/23，scale 0.9→1.06→1.0）+ 功能行按压缩放 0.96
+//   + HapticFeedback 震动 + 顶部双按钮 Q 弹。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart'
+    show SpringDescription, SpringSimulation, Tolerance;
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -76,7 +86,7 @@ Future<void> showChatToolsSheet(
   );
 }
 
-class _ToolsSheet extends StatelessWidget {
+class _ToolsSheet extends StatefulWidget {
   const _ToolsSheet({
     required this.actions,
     required this.terminalAvailable,
@@ -88,8 +98,71 @@ class _ToolsSheet extends StatelessWidget {
   final List<(String, String)> plan;
 
   @override
+  State<_ToolsSheet> createState() => _ToolsSheetState();
+}
+
+class _ToolsSheetState extends State<_ToolsSheet>
+    with SingleTickerProviderStateMixin {
+  /// 弹簧容器形变入场（真源 InputMenuPopupTransition:120-278）。
+  static const SpringDescription _openSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 23.0,
+  );
+  static const Tolerance _openTolerance = Tolerance(
+    distance: 0.0005,
+    velocity: 0.005,
+  );
+
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    // 入场：0→1 过冲（scale 会到 1.06 再回落，弹簧自然产生 Q 弹）。
+    unawaited(_controller.animateWith(SpringSimulation(
+      _openSpring,
+      0.0,
+      1.0,
+      2.2,
+      tolerance: _openTolerance,
+    )));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final h = MediaQuery.of(context).size.height;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value;
+        // 真源 259-265：scale = 0.90 + 0.10*t，clamp 到 1.06（过冲回弹）；
+        // dy = 10*(1-t)，从下滑入。
+        final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
+        return Transform.translate(
+          offset: Offset(0, 10.0 * (1.0 - t)),
+          child: Transform.scale(
+            scale: s,
+            alignment: Alignment.bottomCenter,
+            child: Opacity(
+              opacity: (t / 0.22).clamp(0.0, 1.0),
+              child: _buildSheet(h),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSheet(double h) {
     return Container(
       // 【85% 屏高】照一代 fillMaxHeight(.85f)
       height: h * 0.85,
@@ -122,7 +195,10 @@ class _ToolsSheet extends StatelessWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: actions.onPickImages,
+                      onPressed: () {
+                         HapticFeedback.selectionClick();
+                         widget.actions.onPickImages?.call();
+                       },
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(color: AColors.line),
                         shape: RoundedRectangleBorder(
@@ -139,7 +215,10 @@ class _ToolsSheet extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: actions.onPickFiles,
+                      onPressed: () {
+                         HapticFeedback.selectionClick();
+                         widget.actions.onPickFiles?.call();
+                       },
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(color: AColors.line),
                         shape: RoundedRectangleBorder(
@@ -159,53 +238,68 @@ class _ToolsSheet extends StatelessWidget {
             const SizedBox(height: 10),
             Divider(height: 1, color: AColors.lineSoft),
 
-            // 功能列表（照一代 AgentChatSidebar 的行样式）
+            // 功能列表（照一代 AgentChatSidebar 的行样式 + 49 版逐项错峰揭示）
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 children: [
-                  _Row(
-                    icon: Icons.search,
-                    label: '搜索消息',
-                    subtitle: '按关键词查找历史消息并跳转',
-                    onTap: actions.onSearchMessages,
+                  _StaggerRow(
+                    index: 0,
+                    child: _Row(
+                      icon: Icons.search,
+                      label: '搜索消息',
+                      subtitle: '按关键词查找历史消息并跳转',
+                      onTap: widget.actions.onSearchMessages,
+                    ),
                   ),
-                  _Row(
-                    icon: Icons.checklist_outlined,
-                    label: '任务规划',
-                    subtitle: plan.isEmpty
-                        ? 'AI 多步任务时会自动创建'
-                        : '${plan.length} 项进行中',
-                    onTap: actions.onOpenPlan,
+                  _StaggerRow(
+                    index: 1,
+                    child: _Row(
+                      icon: Icons.checklist_outlined,
+                      label: '任务规划',
+                      subtitle: widget.plan.isEmpty
+                          ? 'AI 多步任务时会自动创建'
+                          : '${widget.plan.length} 项进行中',
+                      onTap: widget.actions.onOpenPlan,
+                    ),
                   ),
-                  _Row(
-                    icon: Icons.terminal_outlined,
-                    label: '终端控制',
-                    subtitle: terminalAvailable
-                        ? '打开 proot 终端（与 AI 共享）'
-                        : '未安装 proot 环境，去「下载环境」安装',
-                    enabled: terminalAvailable,
-                    onTap: actions.onOpenTerminal,
+                  _StaggerRow(
+                    index: 2,
+                    child: _Row(
+                      icon: Icons.terminal_outlined,
+                      label: '终端控制',
+                      subtitle: widget.terminalAvailable
+                          ? '打开 proot 终端（与 AI 共享）'
+                          : '未安装 proot 环境，去「下载环境」安装',
+                      enabled: widget.terminalAvailable,
+                      onTap: widget.actions.onOpenTerminal,
+                    ),
                   ),
-                  if (actions.showTimestamp != null)
-                    _Row(
-                      icon: Icons.schedule,
-                      label: '显示消息时间戳',
-                      subtitle: actions.showTimestamp! ? '已开启' : '已关闭',
-                      onTap: () => actions.onShowTimestampChanged
-                          ?.call(!actions.showTimestamp!),
-                      trailing: Switch(
-                        value: actions.showTimestamp!,
-                        onChanged: (v) =>
-                            actions.onShowTimestampChanged?.call(v),
+                  if (widget.actions.showTimestamp != null)
+                    _StaggerRow(
+                      index: 3,
+                      child: _Row(
+                        icon: Icons.schedule,
+                        label: '显示消息时间戳',
+                        subtitle: widget.actions.showTimestamp! ? '已开启' : '已关闭',
+                        onTap: () => widget.actions.onShowTimestampChanged
+                            ?.call(!widget.actions.showTimestamp!),
+                        trailing: Switch(
+                          value: widget.actions.showTimestamp!,
+                          onChanged: (v) =>
+                              widget.actions.onShowTimestampChanged?.call(v),
+                        ),
                       ),
                     ),
-                  _Row(
-                    icon: Icons.delete_outline,
-                    label: '清除聊天记录',
-                    subtitle: '删除本会话全部消息',
-                    danger: true,
-                    onTap: actions.onClearChat,
+                  _StaggerRow(
+                    index: 4,
+                    child: _Row(
+                      icon: Icons.delete_outline,
+                      label: '清除聊天记录',
+                      subtitle: '删除本会话全部消息',
+                      danger: true,
+                      onTap: widget.actions.onClearChat,
+                    ),
                   ),
                 ],
               ),
@@ -217,13 +311,69 @@ class _ToolsSheet extends StatelessWidget {
   }
 }
 
+/// 逐项错峰揭示（真源 _StaggerReveal：index*0.055 + easeOutCubic + 上移 10px）。
+class _StaggerRow extends StatefulWidget {
+  const _StaggerRow({required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  @override
+  State<_StaggerRow> createState() => _StaggerRowState();
+}
+
+class _StaggerRowState extends State<_StaggerRow>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.delayed(
+      Duration(milliseconds: widget.index * 55),
+      () {
+        if (mounted) _c.forward();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final start = (widget.index * 0.055).clamp(0.0, 1.0);
+    return AnimatedBuilder(
+      animation: _c,
+      child: widget.child,
+      builder: (context, built) {
+        final p = Curves.easeOutCubic.transform(
+          ((_c.value - start) / 0.52).clamp(0.0, 1.0),
+        );
+        return Opacity(
+          opacity: p,
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - p) * 10.0),
+            child: built,
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// 功能行（SidebarRow 等价物：图标 + 标题 + 副标题 + 可选尾部控件）。
 ///
 /// 【为什么支持 trailing】
 ///   加号面板里既有「点了就执行」的动作行（搜索消息/任务规划/终端控制），
 ///   也有「就地切换状态」的设置行（显示消息时间戳）。
 ///   后者不需要跳转，只需要右侧一个 Switch —— trailing 就是给它用的。
-class _Row extends StatelessWidget {
+class _Row extends StatefulWidget {
   const _Row({
     required this.icon,
     required this.label,
@@ -249,52 +399,74 @@ class _Row extends StatelessWidget {
   final Widget? trailing;
 
   @override
+  State<_Row> createState() => _RowState();
+}
+
+/// 功能行的按压态（49 版 ThemeComposerTactilePress：scale 0.96 + 震动）。
+class _RowState extends State<_Row> {
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
-    final color = danger ? AColors.danger : AColors.ink;
+    final color = widget.danger ? AColors.danger : AColors.ink;
     return Opacity(
-      opacity: enabled ? 1.0 : 0.45,
-      child: InkWell(
-        onTap: enabled ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 20,
-                color: danger ? AColors.danger : AColors.muted,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: color,
-                      ),
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle!,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AColors.muted,
-                        ),
-                        ),
-                    ],
-                  ],
+      opacity: widget.enabled ? 1.0 : 0.45,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: widget.enabled ? (_) => setState(() => _pressed = true) : null,
+        onTapUp: widget.enabled ? (_) => setState(() => _pressed = false) : null,
+        onTapCancel: widget.enabled ? () => setState(() => _pressed = false) : null,
+        onTap: widget.enabled && widget.onTap != null
+            ? () {
+                HapticFeedback.selectionClick();
+                widget.onTap!();
+              }
+            : null,
+        child: AnimatedScale(
+          scale: _pressed ? 0.96 : 1.0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutBack,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Row(
+              children: [
+                Icon(
+                  widget.icon,
+                  size: 20,
+                  color: widget.danger ? AColors.danger : AColors.muted,
                 ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 12),
-                trailing!,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.label,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: color,
+                        ),
+                      ),
+                      if (widget.subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.subtitle!,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AColors.muted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (widget.trailing != null) ...[
+                  const SizedBox(width: 12),
+                  widget.trailing!,
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

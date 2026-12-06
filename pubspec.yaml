@@ -111,6 +111,16 @@ dependencies:
   # encrypt 包底层是 pointycastle，纯 Dart 六端通吃。
   encrypt: ^5.0.3
 
+  # ---- 文件管理器（跨平台 explorer UI，主人 12-07 指定）----
+  #   统一 Flutter 界面，不用各平台原生对话框：面包屑/四种视图/搜索/缩略图/权限。
+  unified_file_picker: ^0.1.8
+
+  # ---- 会话迁移包（zip 导入导出，照一代 MigrationExporter）----
+  archive: ^4.0.2
+
+  # ---- JS 插件引擎（AI use_skill 技能，Android=QuickJS / iOS=JSC）----
+  flutter_js: ^0.8.7
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

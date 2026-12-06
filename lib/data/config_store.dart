@@ -34,32 +34,77 @@ import '../ai/ai_client.dart';
 ///   用户看得懂、能改。用 UUID 当主键的话，改名就得改所有引用，
 ///   而且调试时看日志全是乱码。约定同名即同一条，重名会覆盖 ——
 ///   UI 上保存前会查重。
+///
+/// 【2026-12-07 对齐 49 版模型选择】
+///   49 版数据模型是「provider（渠道）→ 多个 model」两级树。
+///   我们把一条方案视作一个 provider：config.model 是当前模型，
+///   [models] 是该渠道下可选的全部模型（家族分组在 UI 层按 id 前缀算）。
+///   向后兼容：旧 JSON 没有 models 字段 → 自动退化成 [config.model]。
 class ProviderProfile {
-  const ProviderProfile({required this.name, required this.config});
+  const ProviderProfile({
+    required this.name,
+    required this.config,
+    List<String>? models,
+  }) : models = models == null
+            ? const []
+            : (models.isEmpty ? const [] : List.unmodifiable(models));
 
   final String name;
   final ProviderConfig config;
 
+  /// 该渠道下可选的模型 id 列表（49 版 provider.models）。
+  /// 空 = 用 config.model 单条（旧数据兼容）。
+  final List<String> models;
+
+  /// 有效模型列表：models 非空用它，否则退化成 [config.model]。
+  List<String> get effectiveModels =>
+      models.isEmpty ? (config.model.isEmpty ? const [] : [config.model]) : models;
+
   Map<String, dynamic> toJson() => {
         'name': name,
         ...ConfigStore.toJson(config),
+        if (models.isNotEmpty) 'models': models,
       };
 
-  ProviderProfile copyWith({String? name, ProviderConfig? config}) =>
+  ProviderProfile copyWith({
+    String? name,
+    ProviderConfig? config,
+    List<String>? models,
+  }) =>
       ProviderProfile(
         name: name ?? this.name,
         config: config ?? this.config,
+        models: models ?? this.models,
       );
 
-  static ProviderProfile fromJson(Map<String, dynamic> m) => ProviderProfile(
-        name: (m['name'] as String?) ?? '未命名',
-        config: ConfigStore.fromJson(m),
+  /// 切换该方案的当前模型（写回 config.model），不动 models 列表。
+  ProviderProfile withCurrentModel(String modelId) => copyWith(
+        config: config.copyWith(model: modelId),
       );
+
+  static ProviderProfile fromJson(Map<String, dynamic> m) {
+    final rawModels = m['models'];
+    final models = <String>[];
+    if (rawModels is List) {
+      for (final e in rawModels) {
+        final s = '$e';
+        if (s.isNotEmpty) models.add(s);
+      }
+    }
+    return ProviderProfile(
+      name: (m['name'] as String?) ?? '未命名',
+      config: ConfigStore.fromJson(m),
+      models: models,
+    );
+  }
 
   /// 列表里显示的一行摘要，例如「openai · gpt-4o · 中转站」。
   String get subtitle {
     final model = config.model.isEmpty ? '未选模型' : config.model;
-    return '${config.kind.label} · $model';
+    final count = effectiveModels.length;
+    return count > 1
+        ? '${config.kind.label} · $model（共 $count 模型）'
+        : '${config.kind.label} · $model';
   }
 }
 

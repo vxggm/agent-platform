@@ -15,10 +15,12 @@
 //        Theme.textTheme.*      → 按 markdownHeaderFontSize / markdownBodyFontSize 自算
 //        引用块底色/边框        → AColors.surfaceAlt / AColors.line
 //        分割线                 → AColors.lineSoft
-//   2. 打字机 / 淡入动画：
-//        Operit2 用 MarkdownTextReveal（256 行自定义 RenderObject，按字符揭示）
-//        我们先用「整块出现」+ 流式光标（stream_cursor.dart 已有），
-//        后续要真打字机再单独立项 —— 那是独立复杂度，不混在这次移植里。
+//   2. 打字机 / 淡入动画（2026-12-07 补齐真机制）：
+//        Operit2 用 MarkdownTextReveal（自定义 RenderObject，按字符揭示）。
+//        现在 1:1 接入（md_text_reveal.dart）：流式末节点走 animation 逐字揭示，
+//        段落先按全文排版，绘制时 clip 出「已揭示字符 + 亚字符插值」，
+//        光标精确落在当前 caret（跨行也准），200ms 一批推进。
+//        不再用「整块蹦出 + 末尾挂光标」的简化版。
 //   3. 公式：flutter_math_fork（不可用）→ katex（math_block.dart）
 //   4. 代码块：Operit2 的 EnhancedCodeBlock 依赖 webview_all，
 //        我们改用现有 code_highlight.dart（已有语法高亮，无 webview）。
@@ -29,10 +31,10 @@ import 'package:flutter/material.dart';
 
 import '../../../theme/theme_store.dart';
 import '../math_block.dart';
-import '../stream_cursor.dart';
 import 'md_inline.dart';
 import 'md_metrics.dart';
 import 'md_node.dart';
+import 'md_text_reveal.dart';
 import 'md_code.dart';
 import 'md_image.dart';
 import 'md_table.dart';
@@ -56,12 +58,71 @@ class MdNodeView extends StatefulWidget {
   State<MdNodeView> createState() => _MdNodeViewState();
 }
 
-class _MdNodeViewState extends State<MdNodeView> {
+class _MdNodeViewState extends State<MdNodeView>
+    with SingleTickerProviderStateMixin {
   /// 链接手势池（跨帧复用，dispose 在下面统一释放）。
   final MarkdownLinkGestureOwner _gestures = MarkdownLinkGestureOwner();
 
+  // ---- 打字机（真源 CanvasMarkdownNodeRenderer._MarkdownTextState）----
+  AnimationController? _controller;
+  Animation<double>? _revealAnimation;
+  int _targetLength = 0;
+
+  static const Duration _streamRenderInterval = Duration(milliseconds: 200);
+
+  /// 只有正在流式、且可打字的末节点才揭示（真源 _canTypewriteNode）。
+  bool get _enableTypewriter =>
+      widget.node.isStreaming &&
+      widget.isLastNode &&
+      _canTypewriteNode(widget.node.type) &&
+      (widget.node.content.isNotEmpty || widget.node.children.isNotEmpty);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncReveal(null);
+  }
+
+  @override
+  void didUpdateWidget(covariant MdNodeView old) {
+    super.didUpdateWidget(old);
+    _syncReveal(old);
+  }
+
+  void _syncReveal(MdNodeView? old) {
+    if (!_enableTypewriter) {
+      _controller?.stop();
+      _revealAnimation = null;
+      return;
+    }
+    final target = _visibleLength(widget.node);
+    final prev = _revealAnimation;
+    final previousValue = prev != null
+        ? prev.value
+        : (old == null ? 0.0 : _visibleLength(old.node).toDouble());
+    if (target < previousValue) {
+      _controller?.stop();
+      _targetLength = target;
+      _revealAnimation = AlwaysStoppedAnimation<double>(target.toDouble());
+      return;
+    }
+    if (prev != null && target == _targetLength) return;
+    _targetLength = target;
+    final ctrl = _controller ??= AnimationController(
+      vsync: this,
+      duration: _streamRenderInterval,
+    );
+    final current = previousValue.clamp(0, target).toDouble();
+    _revealAnimation = Tween<double>(
+      begin: current,
+      end: target.toDouble(),
+    ).animate(ctrl);
+    ctrl.forward(from: 0);
+  }
+
   @override
   void dispose() {
+    _controller?.dispose();
     _gestures.dispose();
     super.dispose();
   }
@@ -126,6 +187,7 @@ class _MdNodeViewState extends State<MdNodeView> {
           color: color,
           isLastNode: last,
           gestures: _gestures,
+          reveal: _revealAnimation,
           onLinkClick: widget.onLinkClick,
         );
 
@@ -137,8 +199,9 @@ class _MdNodeViewState extends State<MdNodeView> {
           color: color,
           isLastNode: last,
           gestures: _gestures,
-          onLinkClick: widget.onLinkClick,
           listType: node.type,
+          reveal: _revealAnimation,
+          onLinkClick: widget.onLinkClick,
         );
 
       case MarkdownNodeType.xmlBlock:
@@ -154,6 +217,7 @@ class _MdNodeViewState extends State<MdNodeView> {
           color: color,
           isLastNode: last,
           gestures: _gestures,
+          reveal: _revealAnimation,
           onLinkClick: widget.onLinkClick,
         );
     }
@@ -170,6 +234,7 @@ class _ParagraphBlock extends StatelessWidget {
     required this.color,
     required this.isLastNode,
     required this.gestures,
+    this.reveal,
     this.onLinkClick,
   });
 
@@ -177,6 +242,7 @@ class _ParagraphBlock extends StatelessWidget {
   final Color color;
   final bool isLastNode;
   final MarkdownLinkGestureOwner gestures;
+  final Animation<double>? reveal;
   final void Function(String url)? onLinkClick;
 
   @override
@@ -212,12 +278,10 @@ class _ParagraphBlock extends StatelessWidget {
       padding: EdgeInsets.only(
         bottom: isLastNode ? 0 : markdownParagraphBottomPadding,
       ),
-      child: _RevealCursor(
-        streaming: node.isStreaming,
-        child: Text.rich(
-          span,
-          textHeightBehavior: const TextHeightBehavior(),
-        ),
+      child: wrapReveal(
+        Text.rich(span, textHeightBehavior: const TextHeightBehavior()),
+        reveal,
+        node,
       ),
     );
   }
@@ -233,6 +297,7 @@ class _HeadingBlock extends StatelessWidget {
     required this.color,
     required this.isLastNode,
     required this.gestures,
+    this.reveal,
     this.onLinkClick,
   });
 
@@ -240,6 +305,7 @@ class _HeadingBlock extends StatelessWidget {
   final Color color;
   final bool isLastNode;
   final MarkdownLinkGestureOwner gestures;
+  final Animation<double>? reveal;
   final void Function(String url)? onLinkClick;
 
   @override
@@ -276,9 +342,10 @@ class _HeadingBlock extends StatelessWidget {
         top: markdownHeaderTopPadding(level),
         bottom: isLastNode ? 0 : markdownHeaderBottomPadding(level),
       ),
-      child: _RevealCursor(
-        streaming: node.isStreaming,
-        child: Text.rich(span, textHeightBehavior: const TextHeightBehavior()),
+      child: wrapReveal(
+        Text.rich(span, textHeightBehavior: const TextHeightBehavior()),
+        reveal,
+        node,
       ),
     );
   }
@@ -295,6 +362,7 @@ class _ListLine extends StatelessWidget {
     required this.isLastNode,
     required this.gestures,
     required this.listType,
+    this.reveal,
     this.onLinkClick,
   });
 
@@ -303,6 +371,7 @@ class _ListLine extends StatelessWidget {
   final bool isLastNode;
   final MarkdownLinkGestureOwner gestures;
   final MarkdownNodeType listType;
+  final Animation<double>? reveal;
   final void Function(String url)? onLinkClick;
 
   @override
@@ -380,12 +449,10 @@ class _ListLine extends StatelessWidget {
               ),
             ),
           Expanded(
-            child: _RevealCursor(
-              streaming: node.isStreaming,
-              child: Text.rich(
-                span,
-                textHeightBehavior: const TextHeightBehavior(),
-              ),
+            child: wrapReveal(
+              Text.rich(span, textHeightBehavior: const TextHeightBehavior()),
+              reveal,
+              node,
             ),
           ),
         ],
@@ -444,32 +511,57 @@ class MdHorizontalRule extends StatelessWidget {
 }
 
 // ============================================================
-// 流式光标
+// 打字机辅助（真源 StreamMarkdownRenderer.dart:685-694 + Canvas 163-174）
 // ============================================================
 
-/// 流式时在块尾追加一个光标。
-///
-/// 【为什么不照抄 Operit2 的 MarkdownTextReveal】
-///   那是个自绘 RenderObject，按「可见字符数」逐字揭示，256 行。
-///   它解决的是「一次给全文也要有打字感」的问题。
-///   我们的数据源本来就是逐 chunk 到的，本身就有打字感，
-///   只需要在末尾给个光标即可（stream_cursor.dart 已有实现）。
-class _RevealCursor extends StatelessWidget {
-  const _RevealCursor({required this.streaming, required this.child});
+/// 真源 _canTypewriteNode：只有文本类节点打字，代码块/表格/公式不打字。
+bool _canTypewriteNode(MarkdownNodeType t) =>
+    t == MarkdownNodeType.plainText ||
+    t == MarkdownNodeType.header ||
+    t == MarkdownNodeType.orderedList ||
+    t == MarkdownNodeType.unorderedList ||
+    t == MarkdownNodeType.footnoteDefinition;
 
-  final bool streaming;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!streaming) return child;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Flexible(child: child),
-        const StreamCursor(),
-      ],
-    );
+/// 真源 _markdownVisibleLength：行内公式/脚注引用算 1 个字符，其余递归。
+int _visibleLength(MarkdownNodeStable node) {
+  if (node.children.isEmpty) return node.content.characters.length;
+  var len = 0;
+  for (final c in node.children) {
+    len += (c.type == MarkdownNodeType.inlineLatex ||
+            c.type == MarkdownNodeType.footnoteReference)
+        ? 1
+        : _visibleLength(c);
   }
+  return len;
+}
+
+/// 段落的可见纯文本（供 RenderObject 算字符偏移/caret 定位）。
+String _visibleText(MarkdownNodeStable node) {
+  if (node.children.isEmpty) return node.content;
+  final buf = StringBuffer();
+  for (final c in node.children) {
+    if (c.type == MarkdownNodeType.inlineLatex ||
+        c.type == MarkdownNodeType.footnoteReference) {
+      buf.write('\uFFFD'); // 公式/引用占一个可视字符
+    } else {
+      buf.write(_visibleText(c));
+    }
+  }
+  return buf.toString();
+}
+
+/// 用打字机动画包住段落：animation 为 null（非流式/已完成）时返回原样。
+Widget wrapReveal(Widget paragraph, Animation<double>? reveal,
+    MarkdownNodeStable node) {
+  final anim = reveal;
+  if (anim == null) return paragraph;
+  return MarkdownTextReveal(
+    animation: anim,
+    text: _visibleText(node),
+    revealOffset: 0,
+    nextRevealOffset: null,
+    showCursor: true,
+    paragraph: paragraph,
+    cursor: const RevealCursor(),
+  );
 }

@@ -28,6 +28,7 @@ import 'package:flutter/foundation.dart';
 
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
+import 'skill_engine.dart';
 import 'tool_types.dart';
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
@@ -146,6 +147,11 @@ class ToolRegistry {
     // 屏幕控制（一代 ScreenControlTools.register 同条件：服务支持才暴露）
     if (screenControl != null && !_isWebLike) {
       out.add(screenControl!.spec());
+    }
+    // JS 技能（use_skill）：非 Web 平台常驻暴露。
+    // 未加载时描述里给出「list」用法，模型可先 list 再看有哪些技能。
+    if (!_isWebLike) {
+      out.add(_specUseSkill);
     }
     return out;
   }
@@ -282,11 +288,18 @@ class ToolRegistry {
           final sc = screenControl;
           if (sc == null) {
             return ToolResult(
-                id: call.id,
-                name: call.name,
-                content: '错误：屏幕控制未启用');
+              id: call.id,
+              name: call.name,
+              content: '错误：屏幕控制未启用',
+            );
           }
           return await sc.run(call);
+        case 'use_skill':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _useSkill(a),
+          );
         default:
           return ToolResult(
             id: call.id,
@@ -302,6 +315,33 @@ class ToolRegistry {
         content: '工具执行异常：$e',
       );
     }
+  }
+
+  // ---------------- JS 技能（use_skill）----------------
+  // 【照一代 use_skill】action=list 列技能；action=run 用 skill_id + params 调
+  //   main.js 的 run(params)，返回 JSON 字符串回灌给模型。
+  Future<String> _useSkill(Map<String, dynamic> a) async {
+    final sm = SkillManager.instance;
+    final action = '${a['action'] ?? ''}';
+    if (action == 'list') {
+      await sm.loadAll();
+      final ms = sm.manifests;
+      if (ms.isEmpty) return '（当前没有可用技能）';
+      return ms
+          .map((m) =>
+              '${m.id} — ${m.name} v${m.version}\n  ${m.description}')
+          .join('\n');
+    }
+    if (action == 'run') {
+      final id = '${a['skill_id'] ?? a['skillId'] ?? ''}';
+      if (id.isEmpty) return '错误：skill_id 为空（先用 action=list 看有哪些技能）';
+      final rawParams = a['params'];
+      final params = rawParams is Map
+          ? Map<String, dynamic>.from(rawParams)
+          : <String, dynamic>{};
+      return await sm.invoke(id, params);
+    }
+    return '错误：action 必须是 list 或 run';
   }
 
   // ---------------- 路径解析 ----------------
@@ -544,5 +584,17 @@ class ToolRegistry {
     '{"type":"object","properties":{"path":{"type":"string"}},'
         '"required":["path"]}',
     platform: ToolPlatform.androidOnly,
+  );
+
+  static const _specUseSkill = ToolSpec(
+    'use_skill',
+    'Run a JavaScript skill (plugin) to process text, JSON, or other tasks. '
+        'Call action=list first to discover available skills and their ids, '
+        'then action=run with skill_id and params. Skills return JSON.',
+    '{"type":"object","properties":{"action":{"type":"string",'
+        '"enum":["list","run"]},'
+        '"skill_id":{"type":"string"},'
+        '"params":{"type":"object"}},'
+        '"required":["action"]}',
   );
 }

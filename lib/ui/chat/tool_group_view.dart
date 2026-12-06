@@ -24,6 +24,7 @@ import 'package:flutter/material.dart';
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
+import 'md/md_view.dart';
 import 'tool_call_step.dart';
 
 // 动画时长（49 版常量，一个不改）
@@ -294,26 +295,101 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
   }
 }
 
-/// 组内单条思考的紧凑行（工具组展开时用）。
-class _GroupReasoningRow extends StatelessWidget {
+/// 组内单条思考 —— 49 版真机制：默认折叠成「标题 + 横向滚动预览」，
+/// 点标题展开限高正文，再点正文切全高（三态）。
+///
+/// 【为什么不是整段平铺】主人指出「工具展开后，里面的思考明明默认被折叠」。
+/// 真源 ThinkToolsXmlNodeGrouper 组内每个 think xmlBlock 都走 CustomXmlRenderer
+/// → _ThinkPanel（默认折叠），不是把思考文本整段摊开。这里对齐该行为。
+class _GroupReasoningRow extends StatefulWidget {
   const _GroupReasoningRow({required this.part});
   final ReasoningPart part;
 
   @override
+  State<_GroupReasoningRow> createState() => _GroupReasoningRowState();
+}
+
+class _GroupReasoningRowState extends State<_GroupReasoningRow> {
+  bool _expanded = false; // 真源默认折叠
+  bool _fullHeight = false;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  String get _preview {
+    final text = widget.part.reasoning.trim();
+    for (final line in text.split(RegExp(r'\r?\n'))) {
+      var l = line.trim();
+      if (l.isEmpty) continue;
+      l = l.replaceFirst(RegExp(r'^[#*\->\s]+'), '');
+      if (l.isEmpty) continue;
+      return l.length > 50 ? '${l.substring(0, 50)}…' : l;
+    }
+    return '';
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final content = widget.part.reasoning.trim();
+    if (content.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.lightbulb_outline, size: 16, color: AColors.violet),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              part.reasoning.trim(),
-              style: TextStyle(fontSize: 12.5, color: AColors.ink),
+          GestureDetector(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Row(
+              children: [
+                Icon(Icons.psychology_outlined, size: 15, color: AColors.violet),
+                const SizedBox(width: 6),
+                Text(
+                  '思考',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: AColors.muted,
+                  ),
+                ),
+                if (!_expanded && _preview.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: Text(
+                        '· $_preview',
+                        maxLines: 1,
+                        style: TextStyle(fontSize: 11.5, color: AColors.faint),
+                      ),
+                    ),
+                  ),
+                ],
+                if (_expanded)
+                  Icon(Icons.keyboard_arrow_up, size: 14, color: AColors.faint),
+              ],
             ),
           ),
+          if (_expanded)
+            GestureDetector(
+              onTap: () => setState(() => _fullHeight = !_fullHeight),
+              child: ConstrainedBox(
+                constraints: _fullHeight
+                    ? const BoxConstraints()
+                    : const BoxConstraints(maxHeight: 200),
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  physics: _fullHeight
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  child: MdView(data: content, streaming: false),
+                ),
+              ),
+            ),
         ],
       ),
     );

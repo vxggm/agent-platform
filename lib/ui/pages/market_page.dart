@@ -1,18 +1,24 @@
-// 插件市场页（MARKET）。圆角 Q 弹卡片流 + 分类胶囊。
+// 插件市场页（MARKET）—— 接一代 v2 插件市场 API。
 //
-// 【结构】
-//   1. 顶部搜索框（圆角 18，聚焦时描边变主色）
-//   2. 分类胶囊（全部 / 工具 / 技能 / 界面 / 其他）
-//   3. 双列瀑布卡片流（插件图标 + 名称 + 作者 + 简介 + 安装量 + 安装按钮）
-//   4. 空态 / 加载态
+// 【2026-12-07 重做】旧 market_page 是空壳（main 传 plugins: const []，啥也点不了）。
+// 现在接真实接口：
+//   · 列表/搜索 → MarketApi.plugins() / search()（GET /api/plugins[/search]）
+//   · 安装     → 打开下载直链 GET /api/plugins/download?id=N（系统下载器）
+//   · 发布     → 选 zip 包 + 名字/简介 → POST /api/plugins/upload（需登录）
+//   · 我的插件 → GET /api/plugins/mine（含已下架，可下架）
 //
-// 【Q 弹体现】卡片入场依次弹入、按压缩放、安装按钮转圈
-import 'package:flutter/material.dart';
+// 【UI】保留原来的圆角 Q 弹双列瀑布卡片 + 搜索框 + 排序胶囊，数据换成真实后端。
+import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../data/backend_api.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
-/// 市场里的一个插件。
+/// 保留旧模型（旧调用可能引用）。真实数据用 [MarketPluginInfo]。
 class MarketPlugin {
   const MarketPlugin({
     required this.id,
@@ -33,8 +39,6 @@ class MarketPlugin {
   final String author;
   final String description;
   final String category;
-
-  /// 没有品牌图标时用 emoji 兜底。
   final String? iconEmoji;
   final IconData? icon;
   final int installs;
@@ -47,6 +51,10 @@ class MarketPage extends StatefulWidget {
   const MarketPage({
     super.key,
     this.onBack,
+    this.api,
+    this.loggedIn = false,
+    this.onLogin,
+    // 旧参数保留兼容
     this.plugins = const [],
     this.onOpenPlugin,
     this.onInstall,
@@ -56,9 +64,15 @@ class MarketPage extends StatefulWidget {
   });
 
   final VoidCallback? onBack;
-  final List<MarketPlugin> plugins;
-  final ValueChanged<MarketPlugin>? onOpenPlugin;
-  final ValueChanged<MarketPlugin>? onInstall;
+  final MarketApi? api;
+
+  /// 是否已登录（未登录时发布按钮引导去登录）。
+  final bool loggedIn;
+  final VoidCallback? onLogin;
+
+  final List<MarketPluginInfo> plugins;
+  final ValueChanged<MarketPluginInfo>? onOpenPlugin;
+  final ValueChanged<MarketPluginInfo>? onInstall;
   final bool loading;
   final String? errorText;
   final VoidCallback? onRetry;
@@ -69,61 +83,268 @@ class MarketPage extends StatefulWidget {
 
 class _MarketPageState extends State<MarketPage> {
   final _searchCtrl = TextEditingController();
-  final _searchFocus = FocusNode();
-  int _category = 0;
-  bool _searchFocused = false;
+  final _nameCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
 
-  static const _categories = <String>['全部', '工具', '技能', '界面', '其他'];
+  /// 排序档位：0 最新 / 1 热度 / 2 名称。
+  int _sort = 0;
+  static const _sortValues = ['newest', 'hot', 'name'];
+  static const _sortLabels = ['最新', '热门', '名称'];
+
+  List<MarketPluginInfo> _items = const [];
+  bool _loading = false;
+  String? _error;
+  bool _mineOnly = false;
 
   @override
   void initState() {
     super.initState();
-    _searchFocus.addListener(() {
-      setState(() => _searchFocused = _searchFocus.hasFocus);
-    });
-    _searchCtrl.addListener(() => setState(() {}));
+    _items = widget.plugins;
+    _error = widget.errorText;
+    _loading = widget.loading;
+    if (widget.api != null) _load();
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
-    _searchFocus.dispose();
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
     super.dispose();
   }
 
-  List<MarketPlugin> get _filtered {
-    final q = _searchCtrl.text.trim().toLowerCase();
-    return widget.plugins.where((p) {
-      // 分类筛选
-      if (_category != 0 && p.category != _categories[_category]) return false;
-      // 搜索筛选
-      if (q.isEmpty) return true;
-      return p.name.toLowerCase().contains(q) ||
-          p.description.toLowerCase().contains(q) ||
-          p.author.toLowerCase().contains(q);
-    }).toList();
+  Future<void> _load() async {
+    final api = widget.api;
+    if (api == null) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final q = _searchCtrl.text.trim();
+      final List<MarketPluginInfo> list;
+      if (_mineOnly) {
+        list = await api.mine();
+      } else if (q.isNotEmpty) {
+        final r = await api.search(
+          q: q,
+          sort: _sortValues[_sort],
+          pageSize: 100,
+        );
+        list = r.list;
+      } else {
+        list = await api.search(
+          sort: _sortValues[_sort],
+          pageSize: 100,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e is ApiException ? e.message : '加载失败：$e';
+        _loading = false;
+      });
+    }
+  }
+
+  /// 下载/安装：交给系统浏览器或下载器（照一代）。
+  Future<void> _download(MarketPluginInfo p) async {
+    final api = widget.api;
+    if (api == null) return;
+    if (widget.onInstall != null) {
+      widget.onInstall!(p);
+      return;
+    }
+    final url = p.downloadUrl.isNotEmpty
+        ? (p.downloadUrl.startsWith('http')
+            ? p.downloadUrl
+            : 'https://agentpad.ddns.ge${p.downloadUrl}')
+        : api.downloadUrl(p.id);
+    try {
+      final ok = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打不开下载器，地址：$url')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('下载失败：$e')),
+        );
+      }
+    }
+  }
+
+  /// 发布插件：表单 + 选 zip 包 + upload。
+  void _openPublish() {
+    if (!widget.loggedIn) {
+      widget.onLogin?.call();
+      return;
+    }
+    _nameCtrl.clear();
+    _descCtrl.clear();
+    String? zipPath;
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => QDialog(
+          title: '发布插件',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _nameCtrl,
+                maxLength: 60,
+                decoration: const InputDecoration(
+                  labelText: '插件名',
+                  hintText: '1-60 字',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: QSpace.sm),
+              TextField(
+                controller: _descCtrl,
+                maxLength: 2000,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: '简介',
+                  hintText: '1-2000 字',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: QSpace.sm),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.folder_zip_outlined, size: 18),
+                label: Text(
+                  zipPath == null
+                      ? '选择插件包（zip，≤20MB）'
+                      : '已选：${zipPath.split(Platform.pathSeparator).last}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onPressed: () async {
+                  const group = XTypeGroup(
+                    label: '插件包',
+                    extensions: ['zip', 'plugin'],
+                  );
+                  final f = await openFile(types: [group]);
+                  if (f != null) setDlg(() => zipPath = f.path);
+                },
+              ),
+              const SizedBox(height: QSpace.xs),
+              const Text(
+                '包内根目录必须含 manifest.json；免审核，上传即上架。',
+                style: TextStyle(fontSize: 11, color: AColors.muted),
+              ),
+            ],
+          ),
+          confirmText: '发布',
+          onConfirm: () async {
+            final name = _nameCtrl.text.trim();
+            final desc = _descCtrl.text.trim();
+            if (name.isEmpty || desc.isEmpty || zipPath == null) {
+              if (ctx.mounted) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('名称、简介、插件包都要填')),
+                );
+              }
+              return;
+            }
+            Navigator.of(ctx).pop(true);
+            await _doUpload(name, desc, zipPath!);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 给 XTypeGroup 链式调用的临时扩展替代品（避免引入 collection 包）。
+  // Dart 没有 let，直接内联写法见下方 _pickZip。
+  Future<void> _doUpload(String name, String desc, String path) async {
+    final api = widget.api;
+    if (api == null) return;
+    try {
+      await api.upload(name: name, description: desc, filePath: path);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('发布成功，已上架')),
+      );
+      _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('发布失败：$e')),
+      );
+    }
+  }
+
+  /// 下架自己的插件。
+  Future<void> _remove(MarketPluginInfo p) async {
+    final api = widget.api;
+    if (api == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '下架插件',
+        message: '确定下架「${p.name}」？下架后不再出现在列表中。',
+        danger: true,
+        confirmText: '下架',
+        onConfirm: () => Navigator.of(context).pop(true),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await api.remove(p.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已下架')),
+      );
+      _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('下架失败：$e')),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return QScaffold(
       title: '插件市场',
-      subtitle: '共 ${widget.plugins.length} 个插件',
+      subtitle: '共 ${_items.length} 个插件',
       onBack: widget.onBack,
       actions: [
         QIconButton(
           icon: Icons.refresh,
-          onTap: widget.onRetry,
+          onTap: _load,
           background: Colors.transparent,
           size: 36,
           iconSize: 18,
+        ),
+        QIconButton(
+          icon: Icons.publish_outlined,
+          onTap: _openPublish,
+          background: Colors.transparent,
+          size: 36,
+          iconSize: 18,
+          tooltip: '发布插件',
         ),
       ],
       child: Column(
         children: [
           _searchBar(),
           const SizedBox(height: QSpace.md),
-          _categoryRow(),
+          _topRow(),
           const SizedBox(height: QSpace.md),
           Expanded(child: _body()),
         ],
@@ -131,19 +352,14 @@ class _MarketPageState extends State<MarketPage> {
     );
   }
 
-  // ---------------- 搜索 ----------------
   Widget _searchBar() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
-      child: AnimatedContainer(
-        duration: QDur.press,
+      child: Container(
         decoration: BoxDecoration(
           color: AColors.surface,
           borderRadius: BorderRadius.circular(QRadius.input),
-          border: Border.all(
-            color: _searchFocused ? AColors.accent : AColors.lineSoft,
-            width: _searchFocused ? 1.5 : 1,
-          ),
+          border: Border.all(color: AColors.lineSoft, width: 1),
         ),
         child: Row(
           children: [
@@ -153,7 +369,6 @@ class _MarketPageState extends State<MarketPage> {
             Expanded(
               child: TextField(
                 controller: _searchCtrl,
-                focusNode: _searchFocus,
                 style: TextStyle(fontSize: 14, color: AColors.ink),
                 decoration: InputDecoration(
                   isDense: true,
@@ -162,99 +377,120 @@ class _MarketPageState extends State<MarketPage> {
                   hintStyle: TextStyle(fontSize: 14, color: AColors.faint),
                   contentPadding: const EdgeInsets.symmetric(vertical: 13),
                 ),
+                onSubmitted: (_) => _load(),
               ),
             ),
             if (_searchCtrl.text.isNotEmpty)
               GestureDetector(
-                onTap: () => _searchCtrl.clear(),
-                child: Padding(
-                  padding: const EdgeInsets.only(right: QSpace.md),
+                onTap: () {
+                  _searchCtrl.clear();
+                  _load();
+                },
+                child: const Padding(
+                  padding: EdgeInsets.only(right: QSpace.md),
                   child: Icon(Icons.close, size: 16, color: AColors.muted),
                 ),
               ),
+            QIconButton(
+              icon: Icons.search,
+              size: 32,
+              iconSize: 16,
+              background: Colors.transparent,
+              onTap: _load,
+            ),
+            const SizedBox(width: QSpace.xs),
           ],
         ),
       ),
     );
   }
 
-  // ---------------- 分类 ----------------
-  Widget _categoryRow() {
-    return SizedBox(
-      height: 36,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
-        itemCount: _categories.length,
-        separatorBuilder: (_, __) => const SizedBox(width: QSpace.sm),
-        itemBuilder: (_, i) {
-          final selected = i == _category;
-          return GestureDetector(
-            onTap: () => setState(() => _category = i),
-            child: AnimatedContainer(
-              duration: QDur.expand,
-              curve: QCurves.expand,
-              padding: const EdgeInsets.symmetric(
-                horizontal: QSpace.lg,
-                vertical: QSpace.sm,
-              ),
-              decoration: BoxDecoration(
-                color: selected ? AColors.accent : AColors.surface,
-                borderRadius: BorderRadius.circular(QRadius.pill),
-                border: Border.all(
-                  color: selected ? AColors.accent : AColors.lineSoft,
-                  width: 1,
-                ),
-              ),
-              child: Text(
-                _categories[i],
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? Colors.white : AColors.muted,
-                ),
+  Widget _topRow() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
+      child: Row(
+        children: [
+          // 排序胶囊
+          Expanded(
+            child: SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _sortLabels.length,
+                separatorBuilder: (_, __) => const SizedBox(width: QSpace.sm),
+                itemBuilder: (_, i) {
+                  final selected = i == _sort && !_mineOnly;
+                  return GestureDetector(
+                    onTap: () {
+                      setState(() => _sort = i);
+                      _load();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: QSpace.lg,
+                        vertical: QSpace.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected ? AColors.accent : AColors.surface,
+                        borderRadius: BorderRadius.circular(QRadius.pill),
+                        border: Border.all(
+                          color: selected ? AColors.accent : AColors.lineSoft,
+                        ),
+                      ),
+                      child: Text(
+                        _sortLabels[i],
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                          color: selected ? Colors.white : AColors.muted,
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
-          );
-        },
+          ),
+          const SizedBox(width: QSpace.sm),
+          // 我的插件开关（登录后才显示）
+          if (widget.api != null && widget.loggedIn)
+            FilterChip(
+              label: const Text('我的'),
+              selected: _mineOnly,
+              onSelected: (v) {
+                setState(() => _mineOnly = v);
+                _load();
+              },
+            ),
+        ],
       ),
     );
   }
 
-  // ---------------- 内容 ----------------
   Widget _body() {
-    if (widget.loading) {
-      return Center(
-        child: SizedBox(
-          width: 26,
-          height: 26,
-          child: CircularProgressIndicator(
-            strokeWidth: 2,
-            color: AColors.accent,
-          ),
-        ),
+    if (_loading && _items.isEmpty) {
+      return const Center(
+        child: CircularProgressIndicator(strokeWidth: 2),
       );
     }
-    if (widget.errorText != null) {
+    if (_error != null && _items.isEmpty) {
       return QEmpty(
         icon: Icons.cloud_off_outlined,
-        text: widget.errorText!,
+        text: _error!,
         action: QButton(
           label: '重试',
           style: QButtonStyle.tonal,
-          onTap: widget.onRetry,
+          onTap: _load,
         ),
       );
     }
-
-    final items = _filtered;
-    if (items.isEmpty) {
+    if (_items.isEmpty) {
       return QEmpty(
         icon: Icons.search_off_outlined,
-        text: _searchCtrl.text.isNotEmpty ? '没有匹配的插件' : '这个分类还没有插件',
+        text: _mineOnly ? '你还没有发布插件' : '还没有插件',
       );
     }
-
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(
         QSpace.page,
@@ -263,24 +499,22 @@ class _MarketPageState extends State<MarketPage> {
         QSpace.xxl,
       ),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        // 手机上两列，平板/桌面自动多列
         maxCrossAxisExtent: 320,
         mainAxisSpacing: QSpace.md,
         crossAxisSpacing: QSpace.md,
         childAspectRatio: 1.45,
       ),
-      itemCount: items.length,
+      itemCount: _items.length,
       itemBuilder: (_, i) => QStaggeredIn(
         index: i,
-        child: _pluginCard(items[i]),
+        child: _card(_items[i]),
       ),
     );
   }
 
-  Widget _pluginCard(MarketPlugin p) {
+  Widget _card(MarketPluginInfo p) {
     return QCard(
       padding: EdgeInsets.zero,
-      radius: QRadius.card,
       onTap: () => widget.onOpenPlugin?.call(p),
       child: Padding(
         padding: const EdgeInsets.all(QSpace.md),
@@ -297,16 +531,14 @@ class _MarketPageState extends State<MarketPage> {
                     borderRadius: BorderRadius.circular(QRadius.icon),
                   ),
                   alignment: Alignment.center,
-                  child: p.icon != null
-                      ? Icon(p.icon, size: 20, color: AColors.accent)
-                      : Text(
-                          p.iconEmoji ?? p.name.characters.first,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: AColors.accent,
-                          ),
-                        ),
+                  child: Text(
+                    p.name.characters.first,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.accent,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: QSpace.sm),
                 Expanded(
@@ -314,49 +546,33 @@ class _MarketPageState extends State<MarketPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              p.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: AColors.ink,
-                              ),
-                            ),
-                          ),
-                          if (p.featured)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Icon(
-                                Icons.star_rounded,
-                                size: 14,
-                                color: AColors.amber,
-                              ),
-                            ),
-                        ],
-                      ),
                       Text(
-                        '@${p.author}',
+                        p.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 10.5,
-                          color: AColors.muted,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: AColors.ink,
                         ),
+                      ),
+                      Text(
+                        '@${p.author.isEmpty ? '匿名' : p.author}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 10.5, color: AColors.muted),
                       ),
                     ],
                   ),
                 ),
+                if (_mineOnly && p.status == 9)
+                  const Icon(Icons.visibility_off, size: 14, color: AColors.faint),
               ],
             ),
             const SizedBox(height: QSpace.sm),
             Expanded(
               child: Text(
-                p.description,
+                p.description.isEmpty ? '（无简介）' : p.description,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -369,47 +585,63 @@ class _MarketPageState extends State<MarketPage> {
             const SizedBox(height: QSpace.sm),
             Row(
               children: [
-                Icon(
-                  Icons.download_outlined,
-                  size: 12,
-                  color: AColors.faint,
-                ),
+                Icon(Icons.download_outlined, size: 12, color: AColors.faint),
                 const SizedBox(width: 2),
                 Text(
-                  _fmtCount(p.installs),
+                  _fmtCount(p.downloads),
                   style: TextStyle(fontSize: 10.5, color: AColors.faint),
                 ),
                 const SizedBox(width: QSpace.sm),
-                Text(
-                  'v${p.version}',
-                  style: TextStyle(fontSize: 10.5, color: AColors.faint),
-                ),
+                if (p.version.isNotEmpty)
+                  Text(
+                    'v${p.version}',
+                    style: TextStyle(fontSize: 10.5, color: AColors.faint),
+                  ),
                 const Spacer(),
-                GestureDetector(
-                  onTap: p.installed
-                      ? null
-                      : () => widget.onInstall?.call(p),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: QSpace.md,
-                      vertical: 5,
+                if (_mineOnly)
+                  GestureDetector(
+                    onTap: () => _remove(p),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: QSpace.md,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AColors.dangerSoft,
+                        borderRadius: BorderRadius.circular(QRadius.pill),
+                      ),
+                      child: Text(
+                        '下架',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AColors.danger,
+                        ),
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: p.installed
-                          ? AColors.surfaceAlt
-                          : AColors.accent,
-                      borderRadius: BorderRadius.circular(QRadius.pill),
-                    ),
-                    child: Text(
-                      p.installed ? '已安装' : '安装',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: p.installed ? AColors.muted : Colors.white,
+                  )
+                else
+                  GestureDetector(
+                    onTap: () => _download(p),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: QSpace.md,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AColors.accent,
+                        borderRadius: BorderRadius.circular(QRadius.pill),
+                      ),
+                      child: const Text(
+                        '安装',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ],

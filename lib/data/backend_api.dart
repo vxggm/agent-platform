@@ -697,3 +697,205 @@ int _asInt(Object? v) {
   if (v is num) return v.toInt();
   return int.tryParse('${v ?? ''}') ?? 0;
 }
+
+// ============================================================
+// 插件市场（v2 API，照一代 插件市场API文档.md）
+// ============================================================
+//
+// 【接口清单】基础地址 $kBackendBase，业务错误一律 HTTP 200 + body.code。
+//   GET  /api/plugins          列表（v1，≤100）
+//   GET  /api/plugins/search   搜索 + 分页（v2）
+//   GET  /api/plugins/detail   详情
+//   GET  /api/plugins/mine     我的插件（token）
+//   POST /api/plugins/upload   上传（token，multipart，≤20MB，免审核）
+//   POST /api/plugins/update   更新（token）
+//   POST /api/plugins/delete   下架（token）
+//   GET  /api/plugins/download?id=N   下载流（下载量+1）
+//
+// 【为什么复用 BackendApi 的私有方法】同文件 = 同一 Dart library，
+//   _http/_uri/_headers/_parse/token 都可直接访问，token 只有一份。
+// 【为什么下载只给 URL 不自己读流】一代也是丢系统浏览器/下载器，
+//   用 url_launcher 打开即可，系统自己处理文件名与存储位置。
+
+/// 市场里的一个插件（对应后端 apps 表 kind='plugin'）。
+class MarketPluginInfo {
+  const MarketPluginInfo({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.author = '',
+    this.downloads = 0,
+    this.sizeBytes = 0,
+    this.version = '',
+    this.images = const [],
+    this.createdAt = '',
+    this.downloadUrl = '',
+    this.status = 1,
+  });
+
+  final int id;
+  final String name;
+  final String description;
+  final String author;
+  final int downloads;
+  final int sizeBytes;
+  final String version;
+  final List<String> images;
+  final String createdAt;
+  final String downloadUrl;
+  final int status;
+
+  static MarketPluginInfo fromJson(Map<String, dynamic> m) {
+    final rawImages = m['images'];
+    final images = <String>[];
+    if (rawImages is List) {
+      for (final e in rawImages) images.add('$e');
+    } else if (rawImages is String && rawImages.isNotEmpty) {
+      // mine 接口 images 可能是逗号分隔字符串
+      images.addAll(rawImages.split(',').where((s) => s.isNotEmpty));
+    }
+    final size = m['size_bytes'] ?? m['apk_size'] ?? 0;
+    return MarketPluginInfo(
+      id: _asInt(m['id']),
+      // 后端同时给 app_name / name，优先 name
+      name: (m['name'] as String?) ?? (m['app_name'] as String?) ?? '未命名',
+      description: (m['description'] as String?) ?? '',
+      author: (m['author'] as String?) ?? '',
+      downloads: _asInt(m['downloads']),
+      sizeBytes: size is int ? size : int.tryParse('$size') ?? 0,
+      version: (m['version'] as String?) ?? '',
+      images: images,
+      createdAt: (m['created_at'] as String?) ?? '',
+      downloadUrl: (m['download_url'] as String?) ?? '',
+      status: _asInt(m['status']),
+    );
+  }
+}
+
+/// 市场搜索结果（列表 + 分页信息）。
+class MarketSearchResult {
+  const MarketSearchResult({
+    required this.list,
+    required this.total,
+    required this.hasMore,
+  });
+  final List<MarketPluginInfo> list;
+  final int total;
+  final bool hasMore;
+}
+
+class MarketApi {
+  MarketApi(this._api);
+
+  final BackendApi _api;
+
+  List<MarketPluginInfo> _listOf(Map<String, dynamic> data) {
+    final raw = data['list'] ?? data['plugins'] ?? data['items'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => MarketPluginInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  /// 列表（v1，最多 100 条）。
+  Future<List<MarketPluginInfo>> plugins() async {
+    final data = await _api._get('/api/plugins');
+    return _listOf(data);
+  }
+
+  /// 搜索 + 分页（v2）。
+  Future<MarketSearchResult> search({
+    String q = '',
+    String author = '',
+    String sort = 'newest',
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final query = <String, String>{
+      'sort': sort,
+      'page': '$page',
+      'page_size': '$pageSize',
+    };
+    if (q.isNotEmpty) query['q'] = q;
+    if (author.isNotEmpty) query['author'] = author;
+    final data = await _api._get('/api/plugins/search', query: query);
+    return MarketSearchResult(
+      list: _listOf(data),
+      total: _asInt(data['total']),
+      hasMore: data['has_more'] == true ||
+          data['has_more'] is int && (data['has_more'] as int) == 1,
+    );
+  }
+
+  /// 详情。
+  Future<MarketPluginInfo> detail(int id) async {
+    final data = await _api._get(
+      '/api/plugins/detail',
+      query: {'id': '$id'},
+    );
+    final raw = data['plugin'] ?? data['detail'] ?? data;
+    if (raw is! Map) throw ApiException(404, '插件不存在');
+    return MarketPluginInfo.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  /// 我的插件（含已下架）。
+  Future<List<MarketPluginInfo>> mine() async {
+    final data = await _api._get('/api/plugins/mine', auth: true);
+    return _listOf(data);
+  }
+
+  /// 下载直链（交给系统浏览器/下载器）。
+  String downloadUrl(int id) =>
+      '$kBackendBase/api/plugins/download?id=$id';
+
+  /// 上传插件（multipart，字段名 plugin_name/description/plugin，token 双通道）。
+  Future<void> upload({
+    required String name,
+    required String description,
+    required String filePath,
+  }) async {
+    final f = File(filePath);
+    if (!await f.exists()) throw ApiException(400, '插件包不存在');
+    if (await f.length() > 20971520) {
+      throw ApiException(400, '插件包不能超过 20MB');
+    }
+    final req = http.MultipartRequest(
+      'POST',
+      _api._uri('/api/plugins/upload'),
+    )
+      ..fields.addAll({
+        'plugin_name': name.trim(),
+        'description': description.trim(),
+        'token': _api.token,
+      })
+      ..headers.addAll(_api._headers(auth: true));
+    req.files.add(
+      await http.MultipartFile.fromPath('plugin', f.path),
+    );
+    final streamed = await _api._http.send(req).timeout(
+          const Duration(minutes: 5),
+        );
+    _api._parse(await http.Response.fromStream(streamed));
+  }
+
+  /// 更新文字信息（不换包，保留下载量）。
+  Future<void> updateInfo(int id, {String? name, String? description}) async {
+    final payload = <String, dynamic>{
+      'id': id,
+      'token': _api.token,
+    };
+    if (name != null) payload['plugin_name'] = name;
+    if (description != null) payload['description'] = description;
+    await _api._post('/api/plugins/update', payload, auth: true);
+  }
+
+  /// 下架（软删除，status=9）。
+  Future<void> remove(int id) async {
+    await _api._post(
+      '/api/plugins/delete',
+      {'id': id, 'token': _api.token},
+      auth: true,
+    );
+  }
+}

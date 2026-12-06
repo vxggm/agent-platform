@@ -340,18 +340,9 @@ class _AgentComposerState extends State<AgentComposer> {
                     tooltip: '添加附件',
                   ),
                 // 模型：只显示 LOGO（模型名已在顶栏副标题）
+                // 【2026-12-07】思考深度已移入模型选择弹层，输入区不再放
+                // 思考图标 + 文字 chip，省出两个按钮宽度。点 LOGO 就能调模型+思考。
                 _ModelChip(name: widget.modelName, onTap: widget.onPickModel),
-                _ActionIconButton(
-                  onTap: widget.onPickReasoning,
-                  icon: Icons.psychology_outlined,
-                  color: ChatReasoning,
-                  tooltip: widget.reasoningLabel,
-                ),
-                _Chip(
-                  text: widget.reasoningLabel,
-                  onTap: widget.onPickReasoning,
-                  tint: ChatReasoning,
-                ),
                 if (widget.onOpenLocator != null)
                   _ActionIconButton(
                     onTap: widget.onOpenLocator!,

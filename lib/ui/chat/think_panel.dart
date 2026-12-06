@@ -45,25 +45,20 @@ class _ThinkPanelState extends State<ThinkPanel>
   @override
   void initState() {
     super.initState();
-    // 49 版：默认折叠；流式中由外部 initialExpanded 决定（这里用 streaming）。
-    _expanded = widget.isStreaming;
+    // 【49 版真机制】_targetExpandedFor = initiallyExpanded，默认 false。
+    // 思考过程默认折叠成「标题 + 一行横向滚动预览」，点标题才展开三态。
+    // 不再因为 isStreaming 就自动展开（那是 3.2.0 的旧行为，主人已明确指出）。
+    _expanded = false;
     _bodyFullHeight = false;
-    _expandSession = _expanded ? 1 : 0;
+    _expandSession = 0;
   }
 
   @override
   void didUpdateWidget(covariant ThinkPanel old) {
     super.didUpdateWidget(old);
-    // 新一轮流式开始 → 自动展开预览
-    if (widget.isStreaming && !old.isStreaming) {
-      if (_userOverride == null) setState(() => _expanded = true);
-      _expandSession++;
-      _resetAutoScroll();
-    }
-    // 流式结束 → 若用户没干预则折叠（49 版：配 group 时完成即收）
-    if (!widget.isStreaming && old.isStreaming) {
-      if (_userOverride == null) setState(() => _expanded = false);
-    }
+    // 真源 didUpdateWidget：只有 initiallyExpanded 变化才切展开，且不覆盖用户点选。
+    // 我们没有 initiallyExpanded 入参，恒为 false → 展开态完全由用户点击决定。
+    // 流式期间若用户已展开，则自动跟随滚到底（真源 613-615 行同款）。
     if (_expanded && widget.isStreaming && _autoScrollEnabled) {
       _scrollToBottom();
     }
