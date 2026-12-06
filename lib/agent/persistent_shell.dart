@@ -247,6 +247,7 @@ class PersistentShell {
       }
     }
   }
+}
 
 /// 常驻 shell 状态。
 enum ShellState { idle, starting, running, error }
