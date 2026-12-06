@@ -1124,18 +1124,53 @@ Rules:
             //   而 acc 只累加文本/思考，没有 ToolPart。
             //   工具若只 add 到 parts，下一个 chunk 到来就被冲掉 ——
             //   这就是「工具卡片一闪就没」。
-            _settled = <UIMessagePart>[
-              ..._settled,
-              ToolPart(
-                toolCallId: call.id,
-                toolName: call.name,
-                input: call.argumentsJson,
-                // startedAt 供胶囊行实时计时，End 时补 finishedAt
-                startedAt: DateTime.now(),
-              ),
-            ];
-            // 记录刚加进去的下标 —— End 时精确回填，不靠 id 反查
-            _activeToolSettleIndex = _settled.length - 1;
+            //
+            // 【2026-12-06 修「工具卡片双显」根源】
+            //   openai 解码器在流式阶段会把 tool_calls 也吐进 acc
+            //   （openai_chat_decoder.dart ToolPart 进 chunks），
+            //   RoundEnd 把 acc 快照固化进 _settled 时就带了一份
+            //   ToolPart；Start 事件再追加一份 → 同一调用两张卡。
+            //   修法：Start 先查 _settled 有没有同 toolCallId 的份，
+            //   有 → 只更新下标复用它（不再追加）；没有 → 新建。
+            final existingIdx = _settled.indexWhere(
+                (p) => p is ToolPart && p.toolCallId == call.id);
+            if (existingIdx >= 0) {
+              // 复用 decoder 已吐的那份；若它 input 为空而 call 的全，补齐
+              final tp = _settled[existingIdx] as ToolPart;
+              final merged = (tp.input.trim().isEmpty &&
+                      call.argumentsJson.trim().isNotEmpty)
+                  ? ToolPart(
+                      toolCallId: tp.toolCallId,
+                      toolName: tp.toolName.trim().isEmpty
+                          ? call.name
+                          : tp.toolName,
+                      input: call.argumentsJson,
+                      output: tp.output,
+                      approvalState: tp.approvalState,
+                      startedAt: tp.startedAt ?? DateTime.now(),
+                      finishedAt: tp.finishedAt,
+                    )
+                  : tp;
+              _settled = <UIMessagePart>[
+                ..._settled.sublist(0, existingIdx),
+                merged,
+                ..._settled.sublist(existingIdx + 1),
+              ];
+              _activeToolSettleIndex = existingIdx;
+            } else {
+              _settled = <UIMessagePart>[
+                ..._settled,
+                ToolPart(
+                  toolCallId: call.id,
+                  toolName: call.name,
+                  input: call.argumentsJson,
+                  // startedAt 供胶囊行实时计时，End 时补 finishedAt
+                  startedAt: DateTime.now(),
+                ),
+              ];
+              // 记录刚加进去的下标 —— End 时精确回填，不靠 id 反查
+              _activeToolSettleIndex = _settled.length - 1;
+            }
             placeholder.message = UIMessage(
               role: MessageRole.assistant,
               parts: <UIMessagePart>[
