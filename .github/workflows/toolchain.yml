@@ -122,9 +122,8 @@ jobs:
           cd jdk17
           bash configure \
             --openjdk-target=arm-linux-gnueabihf \
-            --with-jvm-variants=server \
+            --with-jvm-variants=minimal \
             --with-debug-level=release \
-            --with-jvm-features=zero,minimum \
             --disable-hotspot-gtest \
             --with-x=no --enable-headless-only --disable-warnings-as-errors \
 
@@ -139,15 +138,19 @@ jobs:
       - name: Package JRE image
         run: |
           cd jdk17
-          # images/ 下有 jdk 和 jre 两个镜像
-          ls build/linux-arm-normal-server-release/images/
-          tar czf ../../jre17-linux-arm32.tar.gz -C build/linux-arm-normal-server-release/images jre-image
+          # minimal variant 产物路径: build/linux-arm-minimal-release/images/
+          BUILD=$(find build -maxdepth 1 -type d -name 'linux-arm-*' | head -1)
+          echo "build dir: $BUILD"
+          IMG=$(find "$BUILD/images" -maxdepth 1 -type d -name '*jre*' | head -1)
+          echo "jre image: $IMG"
+          tar czf ../../jre17-linux-arm32.tar.gz -C "$(dirname "$IMG")" "$(basename "$IMG")"
+          ls -la ../../jre17-linux-arm32.tar.gz
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: jre17-linux-arm32
-          path: jre17-arm32.tar.gz
+          path: jre17-linux-arm32.tar.gz
           retention-days: 30
 
   # ============================================================
