@@ -12,6 +12,7 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
+import 'persistent_shell.dart' show PersistentDesktop;
 import 'tool_registry.dart' show TerminalExecutor;
 
 class DesktopShellExecutor implements TerminalExecutor {
@@ -53,6 +54,18 @@ class DesktopShellExecutor implements TerminalExecutor {
   @override
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     if (!isAvailable) return '错误：当前平台不支持桌面终端';
+    // 【持久化优先（2026-12-05）】走长驻 shell，cwd / export 跨命令保留。
+    try {
+      final pd = PersistentDesktop.instance;
+      if (!pd.isAlive) {
+        await pd.ensureStarted(cwd: workingDirectory);
+      }
+      if (pd.isAlive) {
+        return pd.run(command, timeoutMs: timeoutMs);
+      }
+    } catch (_) {
+      // 持久化失败 → 回退一次性 Process（保证还能干活）
+    }
     try {
       final shell = _shell();
       final args = Platform.isWindows

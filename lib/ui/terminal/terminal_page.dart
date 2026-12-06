@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:provider/provider.dart';
 
+import '../../agent/desktop_shell_executor.dart';
 import '../../agent/persistent_shell.dart';
 import '../../agent/proot_terminal.dart';
 import '../chat/chat_controller.dart';
@@ -60,8 +61,11 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 原始输出累积（用于「复制全部」）。
   final StringBuffer _rawLog = StringBuffer();
 
-  /// 是否走持久化 shell（有 ProotTerminal 且 pty 可用）。
+  /// 是否走持久化 shell（Android 用 proot pty / 桌面用常驻 bash 进程）。
   bool _persistent = false;
+
+  /// 桌面持久化标记（走 PersistentDesktop 而不是 PersistentShell）。
+  bool _desktopPersistent = false;
 
   @override
   void initState() {
@@ -74,14 +78,20 @@ class _TerminalPageState extends State<TerminalPage> {
       // OSC 标题：只打印到调试，不改 App 标题（避免被程序乱改）
     };
 
-    // 【持久化优先（2026-12-05）】有 proot 终端就接管常驻 shell：
-    //   关掉页面 shell 不死，AI 和用户共用同一条。
+    // 【持久化优先（2026-12-05）】
+    //   Android：接管 ProotTerminal 的常驻 pty
+    //   桌面：接管 DesktopShellExecutor 的常驻 bash 进程
     final proot = _prootFromContext();
+    final desktop = _desktopFromContext();
     if (proot != null) {
       _persistent = true;
       _bindPersistent(proot);
+    } else if (desktop != null) {
+      _persistent = true;
+      _desktopPersistent = true;
+      _bindDesktopPersistent(desktop);
     } else {
-      // 旧路径（桌面 / 无 proot）
+      // 旧路径（无 agent 能力 / Web）
       _stateSub = widget.backend.stateStream.listen((s) {
         if (mounted) setState(() => _state = s);
       });
@@ -92,6 +102,56 @@ class _TerminalPageState extends State<TerminalPage> {
       });
       _bootstrap();
     }
+  }
+
+  /// 桌面端拿 DesktopShellExecutor。
+  DesktopShellExecutor? _desktopFromContext() {
+    try {
+      final c = context.read<ChatController>();
+      final t = c.agentRegistry?.terminal;
+      return t is DesktopShellExecutor ? t : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 绑定桌面常驻 shell（回放历史 + 接实时流）。
+  void _bindDesktopPersistent(DesktopShellExecutor exec) {
+    final pd = PersistentDesktop.instance;
+    final hist = pd.snapshot;
+    if (hist.isNotEmpty) {
+      _rawLog.write(hist);
+      _parser.feed(hist);
+    }
+    _outSub = pd.outputStream.listen((chunk) {
+      _rawLog.write(chunk);
+      _parser.feed(chunk);
+      _viewKey.currentState?.markDirty();
+    });
+    _stateSub = pd.stateStream.listen((s) {
+      if (!mounted) return;
+      setState(() => _state = switch (s) {
+            ShellState.running => TermSessionState.running,
+            ShellState.starting => TermSessionState.starting,
+            ShellState.error => TermSessionState.error,
+            ShellState.idle => TermSessionState.idle,
+          });
+    });
+    setState(() => _state = TermSessionState.starting);
+    pd.ensureStarted(cwd: exec.workingDirectory).then((ok) {
+      if (!mounted) return;
+      if (ok) {
+        final s2 = pd.snapshot;
+        if (s2.length > hist.length) {
+          _parser.feed(s2.substring(hist.length));
+          _viewKey.currentState?.markDirty();
+        }
+        setState(() => _state = TermSessionState.running);
+      } else {
+        setState(() => _state = TermSessionState.error);
+        _parser.feed('\r\n\u001b[31m桌面常驻 shell 启动失败\u001b[0m\r\n');
+      }
+    });
   }
 
   /// 从 ChatController 拿 ProotTerminal（main 里 attachAgentRegistry 注入）。
@@ -156,7 +216,9 @@ class _TerminalPageState extends State<TerminalPage> {
 
   /// 统一写入口：持久化走 shell，否则走 backend。
   void _write(String data) {
-    if (_persistent) {
+    if (_desktopPersistent) {
+      PersistentDesktop.instance.write(data);
+    } else if (_persistent) {
       PersistentShell.instance.write(data);
     } else {
       widget.backend.write(data);
@@ -235,7 +297,9 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   void _onCtrlC() {
-    if (_persistent) {
+    if (_desktopPersistent) {
+      PersistentDesktop.instance.interrupt();
+    } else if (_persistent) {
       PersistentShell.instance.interrupt();
     } else {
       widget.backend.interrupt();
@@ -243,7 +307,9 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   Future<void> _onResize(int cols, int rows) async {
-    if (_persistent) {
+    if (_desktopPersistent) {
+      PersistentDesktop.instance.resize(cols, rows);
+    } else if (_persistent) {
       PersistentShell.instance.resize(cols, rows);
     } else {
       await widget.backend.resize(cols, rows);
@@ -252,10 +318,18 @@ class _TerminalPageState extends State<TerminalPage> {
 
   /// 用户主动重启常驻 shell（清掉卡死的程序/恢复干净环境）。
   Future<void> _restartShell() async {
+    _clear();
+    if (_desktopPersistent) {
+      await PersistentDesktop.instance.restart();
+      if (mounted) {
+        _parser.feed('\r\n\u001b[32m[桌面终端已重启]\u001b[0m\r\n');
+        _viewKey.currentState?.markDirty();
+      }
+      return;
+    }
     final proot = _prootFromContext();
     final shared = proot?.sharedTerminal;
     if (proot == null || shared == null) return;
-    _clear();
     await PersistentShell.instance.restart(shared);
     if (mounted) {
       _parser.feed('\r\n\u001b[32m[终端已重启]\u001b[0m\r\n');

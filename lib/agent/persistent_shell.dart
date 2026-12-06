@@ -18,6 +18,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'desktop_persistent_shell.dart';
 import 'shared_pty_ffi.dart';
 
 /// 一条常驻 shell 会话。
@@ -173,3 +174,65 @@ class PersistentShell {
 
 /// 常驻 shell 状态。
 enum ShellState { idle, starting, running, error }
+
+/// 【桌面持久化单例（2026-12-05）】
+///
+/// 桌面没有 PTY so，用 DesktopPersistentShell（长驻 bash 进程 + 哨兵标记）。
+/// 与 Android 的 PersistentShell 分开持有，但对外接口一致：
+///   ensureStarted / write / interrupt / snapshot / outputStream / run
+class PersistentDesktop {
+  PersistentDesktop._();
+  static final PersistentDesktop instance = PersistentDesktop._();
+
+  DesktopPersistentShell? _shell;
+  final _outCtrl = StreamController<String>.broadcast();
+  final _stateCtrl = StreamController<ShellState>.broadcast();
+  ShellState _state = ShellState.idle;
+  StreamSubscription<String>? _sub;
+
+  Stream<String> get outputStream => _outCtrl.stream;
+  Stream<ShellState> get stateStream => _stateCtrl.stream;
+  ShellState get state => _state;
+  bool get isAlive => _shell?.isAlive ?? false;
+  String get snapshot => _shell?.snapshot ?? '';
+
+  void _setState(ShellState s) {
+    _state = s;
+    if (!_stateCtrl.isClosed) _stateCtrl.add(s);
+  }
+
+  /// 启动（幂等）。[cwd] = 会话工作区。
+  Future<bool> ensureStarted({String? cwd}) async {
+    if (isAlive) return true;
+    _setState(ShellState.starting);
+    final s = _shell ??= DesktopPersistentShell(workingDirectory: cwd);
+    final ok = await s.ensureStarted();
+    if (ok) {
+      // 转发输出到统一广播（终端页订阅这一个）
+      _sub ??= s.outputStream.listen((chunk) {
+        if (!_outCtrl.isClosed) _outCtrl.add(chunk);
+      });
+      _setState(ShellState.running);
+    } else {
+      _setState(ShellState.error);
+    }
+    return ok;
+  }
+
+  void write(String data) => _shell?.write(data);
+  void interrupt() => _shell?.interrupt();
+  void resize(int cols, int rows) => _shell?.resize(cols, rows);
+
+  Future<void> restart({String? cwd}) async {
+    await _shell?.restart();
+    _setState(isAlive ? ShellState.running : ShellState.error);
+  }
+
+  Future<String> run(String command, {int timeoutMs = 30000}) async {
+    if (!isAlive) {
+      final ok = await ensureStarted();
+      if (!ok) return '错误：桌面常驻 shell 启动失败';
+    }
+    return _shell!.run(command, timeoutMs: timeoutMs);
+  }
+}
