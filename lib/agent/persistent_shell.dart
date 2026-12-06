@@ -233,7 +233,10 @@ class PersistentShell {
     //   修法：shell 字符串拼接让「回显形态 ≠ 输出形态」——
     //     echo "__SHX""_DONE_1__"
     //   回显含引号（连续哨兵串不出现），输出是拼接后的完整哨兵（唯一命中）。
-    s.write('$command\n');
+    // 命令去掉尾部换行后只补一个 —— AI 常发带尾 \n 的命令，
+    // 直接拼接会变成 "pwd\n\n"（多一个空命令行，UI 上看起来命令回显两次）。
+    final cmd = command.trimRight();
+    s.write('$cmd\n');
     s.write('echo "__SHX""_DONE_${n}__"\n');
 
     try {
