@@ -145,10 +145,10 @@ class RikkaChatTopBar extends StatelessWidget implements PreferredSizeWidget {
         if (onOpenTerminal != null)
           IconButton(
             onPressed: onOpenTerminal,
-            // filled 字形偏重，缩到 20dp 与旁边 outlined 图标视觉对齐
-            icon: const Icon(Icons.terminal, size: 20),
-            // 【黑白配】inkSoft = 正文的柔和版（浅色=深灰黑、深色=浅灰白），
-            // 与相邻按钮同色调，不突兀。
+            // 【高度对齐】size 24 与相邻图标一致（24dp 是 AppBar 图标标准，
+            //  之前 20dp 反而造成基线错位）；filled 字形与 Operit 同款。
+            icon: const Icon(Icons.terminal, size: 24),
+            // 【黑白配】inkSoft 与相邻按钮同色调（浅色=深灰黑、深色=浅灰白）
             color: AColors.inkSoft,
             tooltip: '终端',
           ),
