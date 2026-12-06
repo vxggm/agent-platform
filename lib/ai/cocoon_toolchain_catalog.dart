@@ -90,12 +90,13 @@ class CocoonToolchainCatalog {
   ];
 
   /// jar 工具包卡片（CocoonAI-工具链.tar.gz，解压到 toolchain/ 根）。
-  static const ToolchainCard jarCard = ToolchainCard(
+  ///   【不能 const】shareUrls.first 不是常量表达式（kernel build 会报 Not a constant expression）。
+  static final ToolchainCard jarCard = ToolchainCard(
     id: 'cocoon-toolchain-jar',
     title: 'Cocoon AI 编译工具链（jar 核心）',
     desc: 'ecj / d8 / apksigner / dexlib2 / guava / util + android.jar(API35) '
         '+ debug.keystore。解压到全局 toolchain/ 目录。',
-    shareUrl: shareUrls.first,
+    shareUrl: 'https://share.feijipan.com/s/cmgOCDwH',
     fileMatch: 'CocoonAI-工具链.tar.gz',
     sizeText: '40 MB',
     kind: 'jar',
@@ -109,7 +110,7 @@ class CocoonToolchainCatalog {
       id: 'cocoon-aapt2',
       title: 'Cocoon AI aapt2（2.19 / AOSP35）',
       desc: '带 Cocoon AI 版本标识，当前设备 ABI 专用。下载到 toolchain/aapt2。',
-      shareUrl: shareUrls.first,
+      shareUrl: 'https://share.feijipan.com/s/cmgOCDwH',
       fileMatch: match,
       sizeText: '3~6 MB',
       kind: 'aapt2',

@@ -70,7 +70,7 @@ class ToolchainInstaller {
       } on FeijipanException catch (e) {
         lastErr = e; // 这个分享里没有该文件，试下一个
       } on TimeoutException {
-        lastErr = const FeijipanException('解析超时');
+        lastErr = FeijipanException('解析超时');
       } catch (_) {}
     }
     if (url == null || url.isEmpty) {
