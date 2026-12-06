@@ -34,6 +34,7 @@ import 'tool_call_step.dart';
 import 'tool_group_grouper.dart';
 import 'tool_group_view.dart';
 import 'think_panel.dart';
+import '../terminal/terminal_page.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
@@ -423,6 +424,21 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
+        // 【2026-12-06 修「终端控制点不开」】
+        //   onOpenTerminal 一直没传（null），点了没反应。
+        //   现在 push TerminalPage：持久化模式下它自己接管常驻 shell，
+        //   backend 传 null（TerminalPage 已改可选）。
+        onOpenTerminal: () {
+          Navigator.of(context).pop(); // 先关工具面板
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TerminalPage(
+                title: '终端',
+                onBack: () => Navigator.of(context).pop(),
+              ),
+            ),
+          );
+        },
         // 【显示时间戳开关】
         showTimestamp: _showTimestamp,
         onShowTimestampChanged: (v) {

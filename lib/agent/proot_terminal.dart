@@ -221,16 +221,24 @@ class ProotTerminal implements TerminalExecutor {
   TerminalLauncher _launchViaSandboxScript(String command) {
     final script = _sandboxScriptPath;
     final nativeDir = File(prootPath).parent.path;
+    // 【2026-12-06 修「常驻 shell 起不来（只回显不执行）」】
+    //   init-sandbox.sh 用 `$# -eq 0` 判定交互模式：**空字符串也算 1 个
+    //   参数**，走了命令分支 `eval ""` → 立即退出 → pty 里没有 shell，
+    //   只剩内核回显（写什么回什么），AI 看到的全是命令原文。
+    //   交互模式必须**完全省略第 6 个参数**。
+    final args = <String>[
+      script,
+      _prefixDir,        // PREFIX：可写临时区
+      resolvedRootfs,    // ROOTFS_DIR
+      nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
+      _projectDirOrDefault, // PROJECT_DIR（会话工作区，bind 进容器）
+    ];
+    if (command.isNotEmpty) {
+      args.add(command); // 有 cmd = 命令模式；交互模式完全不加
+    }
     return (
       executable: '/system/bin/sh',
-      args: <String>[
-        script,
-        _prefixDir,        // PREFIX：可写临时区
-        resolvedRootfs,    // ROOTFS_DIR
-        nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
-        _projectDirOrDefault, // PROJECT_DIR（会话工作区，bind 进容器）
-        command,           // 有 cmd = 命令模式；无 = 交互 shell
-      ],
+      args: args,
       cwd: '/',
       // 【不覆盖环境】脚本自己会设 LD_LIBRARY_PATH / TMPDIR / PROOT_*。
       //   若这里再传一份，会盖掉脚本里的设置，proot 找不到 talloc。

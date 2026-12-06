@@ -33,12 +33,16 @@ import 'terminal_view.dart';
 class TerminalPage extends StatefulWidget {
   const TerminalPage({
     super.key,
-    required this.backend,
+    this.backend,
     this.title = '终端',
     this.onBack,
   });
 
-  final TerminalBackend backend;
+  /// 旧路径后端（桌面 / 无 agent 能力时）。
+  /// 【2026-12-06 改可选】持久化模式（Android proot / 桌面常驻 shell）
+  /// 下不需要它——输出流走 PersistentShell / PersistentDesktop。
+  /// 两个都拿不到时页面显示「终端不可用」。
+  final TerminalBackend? backend;
   final String title;
   final VoidCallback? onBack;
 
@@ -92,10 +96,10 @@ class _TerminalPageState extends State<TerminalPage> {
       _bindDesktopPersistent(desktop);
     } else {
       // 旧路径（无 agent 能力 / Web）
-      _stateSub = widget.backend.stateStream.listen((s) {
+      _stateSub = widget.backend?.stateStream.listen((s) {
         if (mounted) setState(() => _state = s);
       });
-      _outSub = widget.backend.outputStream.listen((chunk) {
+      _outSub = widget.backend?.outputStream.listen((chunk) {
         _rawLog.write(chunk);
         _parser.feed(chunk);
         _viewKey.currentState?.markDirty();
@@ -221,14 +225,14 @@ class _TerminalPageState extends State<TerminalPage> {
     } else if (_persistent) {
       PersistentShell.instance.write(data);
     } else {
-      widget.backend.write(data);
+      widget.backend?.write(data);
     }
   }
 
   Future<void> _bootstrap() async {
     setState(() => _state = TermSessionState.starting);
     try {
-      await widget.backend.start(cols: 80, rows: 24);
+      await widget.backend?.start(cols: 80, rows: 24);
       if (mounted) setState(() => _state = TermSessionState.running);
     } catch (e) {
       _parser.feed('\r\n\u001b[31m启动失败：$e\u001b[0m\r\n');
@@ -244,7 +248,7 @@ class _TerminalPageState extends State<TerminalPage> {
     //   持久化模式下**绝不 close**：pty 要活着，AI 和下次打开继续用同一条。
     //   只取消本页订阅；shell 进程与缓冲由 PersistentShell 单例持有。
     if (!_persistent) {
-      widget.backend.close();
+      widget.backend?.close();
     }
     super.dispose();
   }
@@ -302,7 +306,7 @@ class _TerminalPageState extends State<TerminalPage> {
     } else if (_persistent) {
       PersistentShell.instance.interrupt();
     } else {
-      widget.backend.interrupt();
+      widget.backend?.interrupt();
     }
   }
 
@@ -312,7 +316,7 @@ class _TerminalPageState extends State<TerminalPage> {
     } else if (_persistent) {
       PersistentShell.instance.resize(cols, rows);
     } else {
-      await widget.backend.resize(cols, rows);
+      await widget.backend?.resize(cols, rows);
     }
   }
 
@@ -465,10 +469,11 @@ class _TerminalPageState extends State<TerminalPage> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            widget.backend.id,
-            style: const TextStyle(fontSize: 8, color: TermColors.muted),
-          ),
+          if (widget.backend != null)
+            Text(
+              widget.backend!.id,
+              style: const TextStyle(fontSize: 8, color: TermColors.muted),
+            ),
         ],
       ),
       actions: [
@@ -516,7 +521,7 @@ class _TerminalPageState extends State<TerminalPage> {
                 _clear();
                 break;
               case 'interrupt':
-                widget.backend.interrupt();
+                widget.backend?.interrupt();
                 break;
             }
           },
