@@ -421,8 +421,12 @@ def patch_manifests(root: pathlib.Path) -> None:
             #     需用户在设置页手动授予（MainActivity 通道 requestManageStorage）。
             if "src/main" in str(p):
                 perms_2add = [
+                    # 【2026-12-07】unified_file_picker 库自己声明了
+                    # WRITE_EXTERNAL_STORAGE maxSdkVersion=28，跟我们的 29 冲突
+                    # → manifest merger 失败。加 tools:replace 覆盖它。
                     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"'
-                    ' android:maxSdkVersion="29"/>',
+                    ' android:maxSdkVersion="29"'
+                    ' tools:replace="android:maxSdkVersion"/>',
                     '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"'
                     ' tools:ignore="ScopedStorage"/>',
                 ]
