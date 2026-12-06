@@ -163,22 +163,41 @@ class ToolchainInstaller {
     } else {
       await _untar(dlFile.path, target);
     }
-    // Temurin JRE 解压后顶层常是 jdk-17...-jre/，java 在子目录 bin/。
-    // 用 find 找真正的 java，建软链到 /usr/local/bin 让 PATH 可直接用。
-    const sh = '/system/bin/sh';
-    final d = r'$'; // shell 变量符，避免 Dart 字符串把 $ 当插值
+    // Temurin JRE 顶层常是 jdk-17...-jre/，java 在子目录 bin/。
+    // 用 Dart 递归找 java（不依赖 shell find），再用 Link 建软链——
+    // 之前用 shell find 的软链在部分 ROM 上没生效，主人实测 JRE 装了 java 找不到。
+    final binDir = Directory('$rootfsDir/usr/local/bin');
+    if (!binDir.existsSync()) await binDir.create(recursive: true);
+    String? javaPath;
     try {
-      await Process.run(sh, [
-        '-c',
-        'mkdir -p "$rootfsDir/usr/local/bin" && '
-            'J=${d}(find "$target" -type f -name java -path "*/bin/java" | head -1) && '
-            'if [ -n "${d}J" ]; then '
-            '  ln -sf "${d}J" "$rootfsDir/usr/local/bin/java" 2>/dev/null; '
-            '  K="${d}(dirname ${d}J)/keytool"; '
-            '  [ -f "${d}K" ] && ln -sf "${d}K" "$rootfsDir/usr/local/bin/keytool" 2>/dev/null; '
-            'fi',
-      ]);
+      await for (final ent in Directory(target).list(recursive: true)) {
+        if (ent is File && ent.path.endsWith('/bin/java')) {
+          javaPath = ent.path;
+          break;
+        }
+      }
     } catch (_) {}
+    if (javaPath != null) {
+      for (final name in ['java', 'keytool']) {
+        final src = name == 'java'
+            ? javaPath!
+            : javaPath!.substring(0, javaPath!.length - 4) + name;
+        if (!File(src).existsSync()) continue;
+        final link = Link('${binDir.path}/$name');
+        try {
+          if (link.existsSync()) link.deleteSync();
+        } catch (_) {}
+        try {
+          link.createSync(src);
+        } catch (_) {
+          // 软链失败就写个 wrapper 脚本兜底（真实路径内联，不依赖 shell 变量）
+          try {
+            File('${binDir.path}/$name').writeAsStringSync(
+                '#!/system/bin/sh\nexec "$src" "$@"\n');
+          } catch (_) {}
+        }
+      }
+    }
   }
 
   /// aapt2：下载的是裸 ELF（.elf 或 .bin），直接放到 base/aapt2 并 chmod +x。

@@ -691,8 +691,17 @@ class _RootHostState extends State<_RootHost> {
       //   ② toolchain：第二全局共享目录（编译工具，所有对话共用）
       //   ③ workspace：每个对话一个（项目文件，彼此隔离）
       final rootfs = CocoonEnvCatalog.globalRootfsDir(support.path);
+      // Android 工具链固定 appSupport；桌面探测可写持久目录（不放 temp）
+      final isAndroid =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      String toolchainBase = support.path;
+      if (!isAndroid) {
+        final probed = await CocoonToolchainCatalog.probeWritableBase(
+            CocoonToolchainCatalog.desktopBaseCandidates(support.path));
+        if (probed != null) toolchainBase = probed;
+      }
       final toolchainDir =
-          CocoonToolchainCatalog.globalToolchainDir(support.path);
+          CocoonToolchainCatalog.globalToolchainDir(toolchainBase);
       final workspaceRoot = await _workspaceRoot(c.sessionId);
 
       final wsDir = Directory(workspaceRoot);

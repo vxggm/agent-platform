@@ -134,27 +134,33 @@ class ChatController extends ChangeNotifier {
     final reg = _agentRegistry;
     if (reg == null || reg.toolchainDir.isEmpty) return '';
     final d = reg.toolchainDir;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    // Android 走 proot 虚拟映射 /toolchain；桌面直接给固定真实目录（不映射）。
+    final root = isAndroid ? '/toolchain' : d;
     return '''
 ## Build Toolchain (global, shared)
 
-A global build toolchain is mounted at `/toolchain` (real path: `$d`).
-It is shared by all conversations, NOT your workspace. Read `/toolchain/不要乱读写目录.md` for rules.
+A global build toolchain is installed at `$root` (real path: `$d`).
+It is shared by all conversations, NOT your workspace. Read `$root/不要乱读写目录.md` for rules.
 
 Available tools (read-only, never modify/delete):
-- `/toolchain/aapt2` — Android resource compiler (2.19 / AOSP 35, Cocoon AI build).
-- `/toolchain/compiler/ecj.jar`, `d8.jar`, `apksigner.jar`, `dexlib2.jar`, `guava.jar`, `util.jar` — Java compile / dex / sign.
-- `/toolchain/platform/android.jar` — Android API 35 platform jar (use with aapt2 link `-I`).
-- `/toolchain/debug.keystore` — standard debug signing key.
+- `$root/aapt2` — Android resource compiler (2.19 / AOSP 35, Cocoon AI build).
+- `$root/compiler/ecj.jar`, `d8.jar`, `apksigner.jar`, `dexlib2.jar`, `guava.jar`, `util.jar` — Java compile / dex / sign.
+- `$root/platform/android.jar` — Android API 35 platform jar (use with aapt2 link `-I`).
+- `$root/debug.keystore` — standard debug signing key.
 
+${isAndroid ? '''
 Java 17 runtime (`java`) is installed into the proot rootfs at `/usr/local/jre17`
 with a symlink at `/usr/local/bin/java`. Java source is compiled with ecj.jar
 (a JRE has no javac by design). If `java -version` fails, tell the user to
 install "Java 17 runtime (JRE)" via Settings → Download Environment.
+''' : 'Java source is compiled with ecj.jar. Use the system `java` if needed.'}
 
 Rules:
-1. These are compile tools — use them, but never write into `/toolchain`.
+1. These are compile tools — use them, but never write into `$root`.
 2. Put your project sources and APK outputs in the Session Workspace above.
-3. To build an APK: aapt2 compile/link (with `-I /toolchain/platform/android.jar`) → ecj → d8 → zip → apksigner.
+3. To build an APK: aapt2 compile/link (with `-I $root/platform/android.jar`) → ecj → d8 → zip → apksigner.
 ''';
   }
 

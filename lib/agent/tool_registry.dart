@@ -316,7 +316,13 @@ class ToolRegistry {
       if ((path == '/toolchain' || path.startsWith('/toolchain/')) &&
           toolchainDir.isNotEmpty) {
         final rel = path.substring('/toolchain'.length);
-        return '$toolchainDir$rel';
+        if (rel.isEmpty) return toolchainDir;
+        // 【桌面端不做虚拟映射】桌面有真实文件系统，AI 直接用真实路径；
+        //   只有 Android（proot 内）才需要 /toolchain → 真机路径的映射。
+        if (!_isAndroid) return path;
+        final sep = Platform.pathSeparator;
+        final cleanRel = rel.replaceAll('/', sep).replaceAll(r'\', sep);
+        return '$toolchainDir$cleanRel';
       }
       return path;
     }

@@ -69,6 +69,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         final d = await getApplicationSupportDirectory();
         _supportDir = d.path;
       } catch (_) {}
+       await _resolveToolchainBase();
        _check();
        _checkToolchain();
     });
@@ -138,9 +139,25 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   String _toolchainStatus = '';
   String? _toolchainError;
 
-  String get _toolchainDir => _supportDir == null
+  String? _supportDir;
+  String? _toolchainBase; // 桌面端探测出来的可写基目录；Android = supportDir
+  String get _toolchainDir => _toolchainBase == null
       ? ''
-      : CocoonToolchainCatalog.globalToolchainDir(_supportDir!);
+      : CocoonToolchainCatalog.globalToolchainDir(_toolchainBase!);
+
+  Future<void> _resolveToolchainBase() async {
+    if (_supportDir == null) return;
+    // Android 固定用 appSupport（私有 ext4）；桌面探测可写持久目录
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) {
+      _toolchainBase = _supportDir;
+      return;
+    }
+    final candidates =
+        CocoonToolchainCatalog.desktopBaseCandidates(_supportDir!);
+    _toolchainBase = await CocoonToolchainCatalog.probeWritableBase(candidates);
+  }
 
   void _checkToolchain() {
     if (_toolchainDir.isEmpty) return;
@@ -175,7 +192,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     try {
       await ToolchainInstaller.install(
         kind: kind,
-        appSupportDir: _supportDir!,
+        appSupportDir: _toolchainBase ?? _supportDir!,
         rootfsDir: _rootfsDir.isEmpty ? null : _rootfsDir,
         cacheDir: cacheDir,
         xzToolPath: xzPath,
@@ -210,7 +227,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   }
 
   /// rootfs 是**全局共享**的（App 私有 ext4），与当前工作区无关。
-  String? _supportDir;
   String get _rootfsDir => _supportDir == null
       ? ''
       : CocoonEnvCatalog.globalRootfsDir(_supportDir!);
@@ -488,7 +504,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
               const SizedBox(height: QSpace.md),
               Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
-                _chip('jar 核心 ${_toolchainInstalled ? "已装" : "未装"}',
+                _chip('编译工具 ${_toolchainInstalled ? "已装" : "未装"}',
                     color: _toolchainInstalled ? AColors.success : AColors.amber),
                 _chip('aapt2 ${_aapt2Installed ? "已装" : "未装"}',
                     color: _aapt2Installed ? AColors.success : AColors.amber),
@@ -507,35 +523,47 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                     style: TextStyle(fontSize: 12, color: AColors.danger)),
               ],
               const SizedBox(height: QSpace.md),
-              Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
-                SizedBox(
-                  width: (MediaQuery.of(context).size.width - 80) / 3,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.inventory_2_outlined, size: 15),
-                    label: const Text('jar 核心', maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                    onPressed: _toolchainBusy ? null : () => _installToolchain('jar'),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AColors.violet,
+                    foregroundColor: Colors.white,
                   ),
+                  icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                  label: const Text('安装编译工具（Java 编译/签名 + android.jar）',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onPressed: _toolchainBusy ? null : () => _installToolchain('jar'),
                 ),
-                SizedBox(
-                  width: (MediaQuery.of(context).size.width - 80) / 3,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.build_outlined, size: 15),
-                    label: const Text('aapt2', maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                    onPressed: _toolchainBusy ? null : () => _installToolchain('aapt2'),
+              ),
+              const SizedBox(height: QSpace.sm),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AColors.teal,
+                    foregroundColor: Colors.white,
                   ),
+                  icon: const Icon(Icons.build_outlined, size: 18),
+                  label: const Text('安装 aapt2（当前架构 · Cocoon AI 版）',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onPressed: _toolchainBusy ? null : () => _installToolchain('aapt2'),
                 ),
-                SizedBox(
-                  width: (MediaQuery.of(context).size.width - 80) / 3,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.code, size: 15),
-                    label: const Text('JRE17', maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                    onPressed: _toolchainBusy ? null : () => _installToolchain('jre'),
+              ),
+              const SizedBox(height: QSpace.sm),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AColors.accent,
+                    foregroundColor: Colors.white,
                   ),
+                  icon: const Icon(Icons.code, size: 18),
+                  label: const Text('安装运行环境（Java 17 · JRE）',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onPressed: _toolchainBusy ? null : () => _installToolchain('jre'),
                 ),
-              ]),
+              ),
             ]),
           ),
           const SizedBox(height: QSpace.lg),

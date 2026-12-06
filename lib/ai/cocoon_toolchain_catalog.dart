@@ -13,7 +13,7 @@
 //
 // 【版本】全平台 aapt2 2.19 / AOSP 35，带 Cocoon AI 标识；android.jar API35。
 import 'dart:ffi' show Abi;
-import 'dart:io' show File, Directory;
+import 'dart:io' show File, Directory, Platform;
 
 /// 工具链卡片（下载环境页用；复用 InstallPhase 的流程）。
 class ToolchainCard {
@@ -41,9 +41,39 @@ class ToolchainCard {
 class CocoonToolchainCatalog {
   CocoonToolchainCatalog._();
 
-  /// 第二全局共享目录 = <appSupportDir>/toolchain（与 rootfs 平级）。
-  static String globalToolchainDir(String appSupportDir) =>
-      '$appSupportDir/toolchain';
+  /// 第二全局共享目录 = <base>/toolchain（与 rootfs 平级）。
+  static String globalToolchainDir(String base) => '$base/toolchain';
+
+  /// 探测可写的工具链基目录（桌面端用：appSupport 可能被 OS 限制）。
+  /// 依次试候选，找第一个能真正创建+写+删探针文件的目录。
+  /// 返回的是 base（调用方再拼 /toolchain）。都不行返回 null。
+  static Future<String?> probeWritableBase(List<String> candidates) async {
+    for (final base in candidates) {
+      try {
+        final d = Directory(base);
+        if (!d.existsSync()) await d.create(recursive: true);
+        final probe = File('$base/.cocoon_write_probe');
+        await probe.writeAsString('ok');
+        final readback = await probe.readAsString();
+        await probe.delete();
+        if (readback == 'ok') return base;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// 桌面端默认候选基目录（只放持久位置，绝不放 temp——系统清理会丢工具链）。
+  static List<String> desktopBaseCandidates(String appSupportDir) {
+    final home = Platform.environment['USERPROFILE'] ??  // Windows
+        Platform.environment['HOME'] ?? '';              // macOS/Linux
+    final c = <String>[appSupportDir];
+    if (home.isNotEmpty) {
+      c.add('$home${Platform.pathSeparator}CocoonAI');
+      c.add('$home${Platform.pathSeparator}Documents${Platform.pathSeparator}CocoonAI');
+    }
+    // 不追加 systemTemp：临时目录会被清理，工具链必须持久化。
+    return c;
+  }
 
   /// AI 侧虚拟前缀 → 真机全局目录。
   static const String aiPrefix = '/toolchain';
@@ -149,13 +179,25 @@ class CocoonToolchainCatalog {
     );
   }
 
-  /// 安装判据：toolchain 根目录有 compiler/ 且 platform/android.jar 在。
+  /// 安装判据（兼容两种布局）：
+  ///   A. 子目录版：compiler/ + platform/android.jar
+  ///   B. 平铺版（主人 12-07 上传的包）：android.jar + ecj.jar 直接在根
   static bool isInstalled(String dir) {
     try {
       final d = Directory(dir);
       if (!d.existsSync()) return false;
-      return File('$dir/platform/android.jar').existsSync() &&
-          Directory('$dir/compiler').existsSync();
+      // A. 子目录版
+      if (File('$dir/platform/android.jar').existsSync() &&
+          Directory('$dir/compiler').existsSync()) {
+        return true;
+      }
+      // B. 平铺版：android.jar + 至少一个核心 jar 在根
+      if (File('$dir/android.jar').existsSync() &&
+          (File('$dir/ecj.jar').existsSync() ||
+              File('$dir/d8.jar').existsSync())) {
+        return true;
+      }
+      return false;
     } catch (_) {
       return false;
     }
