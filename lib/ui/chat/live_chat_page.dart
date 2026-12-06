@@ -72,6 +72,7 @@ class LiveChatPage extends StatefulWidget {
     this.onNewChat,
     this.onPickModel,
     this.onPickReasoning,
+    this.onOpenSettings,
     this.reasoningLabel = '中等',
     this.background,
   });
@@ -87,6 +88,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onNewChat;
   final VoidCallback? onPickModel;
   final VoidCallback? onPickReasoning;
+  final VoidCallback? onOpenSettings;
   final String reasoningLabel;
   final Widget? background;
 
@@ -799,6 +801,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 onAttach: () => _openToolsSheet(c),
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
+                onOpenSettings: widget.onOpenSettings,
               ),
             ],
           ),

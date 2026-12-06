@@ -6,25 +6,28 @@
 //       常量       :15-18   （800/200/300ms）
 //       _ThinkToolsXmlGroupState.build :302-534
 //       动态标题   :372-400
-//       展开体     :478-529  （1.5dp 竖线 + 12dp 内缩 + maxHeight 420 + ListView）
+//       展开体     :478-529  （竖线 + 12dp 内缩 + maxHeight 420 + ListView）
 //       formatExecutionDuration :766-789
 //
-// 【49 版的三态状态机（文档 §5.2 的核心）】
-//   · 执行中（isExecutionActive）→ 自动展开 + 秒表 + 标题「执行中 (3s) · 调用 2 次」
-//   · 执行完成                    → 自动折叠（仅在用户没干预时）
-//   · 用户点开/点过              → _userOverride 永久保持，不再自动折
+// 【2026-12-07 补齐的深度机制（文档 §3 未还原项）】
+//   · _followLatest + _scrollScheduled + isScrollingNotifier 判断
+//   · _handleBodyPointerStart/End（触摸期间暂停自动跟随）
+//   · _handleBodyScrollNotification（UserScroll/ScrollUpdate/ScrollEnd 三态）
+//   · ChainedScrollController（内层滚到边界把余量转交外层）
+//   · _KeepAliveGroupItem（AutomaticKeepAliveClientMixin，长列表不丢展开态）
 //
 // 【我们与 49 版的判定差异】
 //   49 版：isExecutionActive = hasLiveXmlStream && isLastContentGroup && ...
 //   我们：组内有 ToolPart.isRunning（finishedAt==null）即视为执行中。
-//   因为我们的数据层没有 xmlStream，但 ToolPart 有真实 startedAt/finishedAt。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
 import 'md/md_view.dart';
+import 'scroll/chained_scroll.dart';
 import 'tool_call_step.dart';
 
 // 动画时长（49 版常量，一个不改）
@@ -34,7 +37,6 @@ const Duration _kArrowRotate = Duration(milliseconds: 300);
 const Duration _kInstant = Duration.zero;
 
 /// 把耗时格式化成紧凑文本（49 版 formatExecutionDuration 原样移植）。
-/// <60s → Xs；60s~59m59s → Xmin [Ys]；>=1h → Xh [Ymin] [Zs]。
 String formatGroupDuration(Duration d) {
   final s = d.inSeconds;
   if (s <= 0) return '0s';
@@ -53,9 +55,6 @@ String formatGroupDuration(Duration d) {
 }
 
 /// 一组连续活动（reasoning + tool）的渲染。
-///
-/// 参数 [parts] 是当前组的部件切片，[isLast] 表示这是消息末尾组，
-/// [stableKey] 来自分组器（跨流式刷新不变，保证 State 不重建）。
 class ThinkToolsGroup extends StatefulWidget {
   const ThinkToolsGroup({
     super.key,
@@ -86,6 +85,14 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
   bool _wasExecutionActive = false;
   String? _stateKey;
 
+  // ---- 49 版 :194-198 自动跟随相关 ----
+  bool _followLatest = true;
+  bool _scrollScheduled = false;
+  ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
+  final Set<int> _activeBodyScrollPointers = <int>{};
+  final ChainedScrollController _bodyScrollController =
+      ChainedScrollController();
+
   final Stopwatch _stopwatch = Stopwatch();
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _ticker;
@@ -109,6 +116,7 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
     _recordCompleted();
     _ticker?.cancel();
     _elapsedSeconds.dispose();
+    _bodyScrollController.dispose();
     _arrowCtrl.dispose();
     super.dispose();
   }
@@ -130,17 +138,91 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
   bool get _isExecutionActive =>
       widget.parts.any((p) => p is ToolPart && p.isRunning) && widget.isLast;
 
+  // ---------------- 49 版 :229-300 自动跟随 ----------------
+
+  /// 执行中自动把展开体滚到底部（真源 _scheduleFollowLatest）。
+  /// 条件：已展开 + 正在执行 + _followLatest + 没有活动触摸指针 +
+  /// 当前没有滚动惯性 → postFrame 跳到 maxScrollExtent。
+  void _scheduleFollowLatest() {
+    if (_scrollScheduled ||
+        !_expanded ||
+        !_wasExecutionActive ||
+        !_followLatest ||
+        _activeBodyScrollPointers.isNotEmpty) {
+      return;
+    }
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (!mounted ||
+          !_expanded ||
+          !_wasExecutionActive ||
+          !_followLatest ||
+          _activeBodyScrollPointers.isNotEmpty ||
+          !_bodyScrollController.hasClients ||
+          _bodyScrollController.position.isScrollingNotifier.value) {
+        return;
+      }
+      final position = _bodyScrollController.position;
+      if (position.pixels != position.maxScrollExtent) {
+        _bodyScrollController.jumpTo(position.maxScrollExtent);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _handleBodyPointerStart(PointerEvent event) {
+    _activeBodyScrollPointers.add(event.pointer);
+  }
+
+  void _handleBodyPointerEnd(PointerEvent event) {
+    _activeBodyScrollPointers.remove(event.pointer);
+    _scheduleFollowLatest();
+  }
+
+  /// 用户上滑 → 暂停跟随；滑回底部 → 恢复跟随（真源 :267-300）。
+  bool _handleBodyScrollNotification(ScrollNotification notification) {
+    final source = notification.context;
+    if (notification.depth != 0 ||
+        source == null ||
+        !_bodyScrollController.hasClients ||
+        Scrollable.maybeOf(source)?.position !=
+            _bodyScrollController.position) {
+      return false;
+    }
+    if (notification is UserScrollNotification) {
+      _bodyScrollDirection = notification.direction;
+      if (_bodyScrollDirection == ScrollDirection.forward) {
+        _followLatest = false;
+      } else if (_bodyScrollDirection == ScrollDirection.reverse) {
+        _followLatest = notification.metrics.extentAfter <= 1;
+      }
+    } else if (notification is ScrollUpdateNotification &&
+        (_bodyScrollDirection != ScrollDirection.idle ||
+            notification.dragDetails != null)) {
+      final delta = notification.scrollDelta ?? 0;
+      if (delta < 0) {
+        _followLatest = false;
+      } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
+        _followLatest = true;
+      }
+    } else if (notification is ScrollEndNotification) {
+      _scheduleFollowLatest();
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = _isExecutionActive;
 
-    // 统计（对应 49 版 toolCount/searchCount/thinkCount）
     final toolCount = widget.parts.whereType<ToolPart>().length;
     final thinkCount = widget.parts.whereType<ReasoningPart>().length;
 
     if (active) {
       if (!_wasExecutionActive && _userOverride == null) {
         _expanded = true;
+        _followLatest = true;
       }
       if (!_stopwatch.isRunning) {
         _stopwatch.start();
@@ -158,24 +240,23 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
       if (_wasStreaming && _stopwatch.isRunning) _recordCompleted();
     }
 
-    // 状态 key 变化时重置覆盖（对应 49 版 _stateKey 逻辑）。
     final nextKey = '${widget.stableKey}-${widget.forceExpandGroups}';
     if (_stateKey != nextKey) {
       _stateKey = nextKey;
       _userOverride = null;
       _expanded = widget.forceExpandGroups || active;
+      _followLatest = true;
     }
     if (widget.forceExpandGroups) _expanded = true;
     _wasExecutionActive = active;
+    _scheduleFollowLatest();
 
-    // 箭头动画
     if (_expanded) {
       _arrowCtrl.forward();
     } else {
       _arrowCtrl.reverse();
     }
 
-    // 动态标题（49 版 buildDynamicTitle）
     String title() {
       final counts = <String>[
         if (thinkCount > 0) '思考 $thinkCount',
@@ -196,15 +277,12 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
       return '工具执行完成$suffix · $summary';
     }
 
-    // toolCallStep 需要「整条消息是否流式」来判定 running；这里用组内活跃度
     final pieces = <Widget>[];
     for (final part in widget.parts) {
       if (part is ReasoningPart) {
         if (part.reasoning.trim().isEmpty) continue;
         pieces.add(_GroupReasoningRow(part: part));
       } else if (part is ToolPart) {
-        // buildToolStep 返回 CotStep（声明式描述），这里取它的 content
-        // （即 ToolCallRow）直接当 Widget 渲染 —— 49 版组内每项都是裸工具行。
         final step = buildToolStep(part: part, running: part.isRunning);
         if (step.content != null) pieces.add(step.content!);
       }
@@ -212,15 +290,12 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      // 【组淡入（49 版 _ThinkToolsGroupAlpha，800ms）】
-      //   组首次出现时从透明淡入，避免流式中工具组突然弹出。
       child: _GroupAlpha(
         visible: widget.isVisible || widget.forceExpandGroups,
         duration: widget.forceExpandGroups ? _kInstant : _kGroupFade,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ---- 标题行（点击切换展开，记录用户覆盖）----
             SelectionContainer.disabled(
               child: InkWell(
                 onTap: () => setState(() {
@@ -230,7 +305,6 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
                 borderRadius: BorderRadius.circular(6),
                 child: Row(
                   children: [
-                    // 【箭头旋转（49 版 AnimatedRotation，300ms）】
                     RotationTransition(
                       turns: Tween<double>(begin: 0, end: 0.25)
                           .animate(_arrowCtrl),
@@ -256,10 +330,6 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
                 ),
               ),
             ),
-            // ---- 展开体（49 版：竖线 + 内缩 + 限高 420 + 滚动）----
-            //   【内容淡入（49 版 _ThinkToolsContentVisibility，200ms）】
-            //   关键：折叠时不能立刻移除子树，要播完退场动画再摘掉，
-            //   否则收起会「啪」地跳一下（49 版用 _present 标志做这件事）。
             _ContentVisibility(
               visible: _expanded,
               duration: widget.forceExpandGroups ? _kInstant : _kContentFade,
@@ -278,11 +348,29 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
                   child: ConstrainedBox(
                     constraints:
                         const BoxConstraints(maxHeight: _maxBodyHeight),
-                    child: ListView(
-                      shrinkWrap: true,
-                      primary: false,
-                      padding: const EdgeInsets.only(right: 14),
-                      children: pieces,
+                    // 真源 :502-520 NotificationListener + Listener + Scrollbar
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _handleBodyScrollNotification,
+                      child: Listener(
+                        onPointerDown: _handleBodyPointerStart,
+                        onPointerUp: _handleBodyPointerEnd,
+                        onPointerCancel: _handleBodyPointerEnd,
+                        onPointerPanZoomStart: _handleBodyPointerStart,
+                        onPointerPanZoomEnd: _handleBodyPointerEnd,
+                        child: Scrollbar(
+                          controller: _bodyScrollController,
+                          child: ListView(
+                            controller: _bodyScrollController,
+                            primary: false,
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.only(right: 14),
+                            children: [
+                              for (final piece in pieces)
+                                _KeepAliveGroupItem(child: piece),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -295,12 +383,30 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
   }
 }
 
+/// 49 版 _KeepAliveGroupItem（AutomaticKeepAliveClientMixin）：
+/// 长列表滚动时展开的子树 State 不重建，展开态/滚动位置不丢。
+class _KeepAliveGroupItem extends StatefulWidget {
+  const _KeepAliveGroupItem({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeepAliveGroupItem> createState() => _KeepAliveGroupItemState();
+}
+
+class _KeepAliveGroupItemState extends State<_KeepAliveGroupItem>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 /// 组内单条思考 —— 49 版真机制：默认折叠成「标题 + 横向滚动预览」，
 /// 点标题展开限高正文，再点正文切全高（三态）。
-///
-/// 【为什么不是整段平铺】主人指出「工具展开后，里面的思考明明默认被折叠」。
-/// 真源 ThinkToolsXmlNodeGrouper 组内每个 think xmlBlock 都走 CustomXmlRenderer
-/// → _ThinkPanel（默认折叠），不是把思考文本整段摊开。这里对齐该行为。
 class _GroupReasoningRow extends StatefulWidget {
   const _GroupReasoningRow({required this.part});
   final ReasoningPart part;
@@ -310,7 +416,7 @@ class _GroupReasoningRow extends StatefulWidget {
 }
 
 class _GroupReasoningRowState extends State<_GroupReasoningRow> {
-  bool _expanded = false; // 真源默认折叠
+  bool _expanded = false;
   bool _fullHeight = false;
   final ScrollController _scroll = ScrollController();
 
@@ -395,10 +501,8 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
     );
   }
 }
-/// 【组淡入（49 版 _ThinkToolsGroupAlpha 原样移植）】
-///
-/// 首次出现时 0→1 淡入（800ms）；forceExpand 时用 Duration.zero 直接显示。
-/// 包 RepaintBoundary：淡入期间组内内容不重绘，省一帧。
+
+/// 组淡入（49 版 _ThinkToolsGroupAlpha 原样移植）。
 class _GroupAlpha extends StatefulWidget {
   const _GroupAlpha({
     required this.visible,
@@ -457,14 +561,8 @@ class _GroupAlphaState extends State<_GroupAlpha>
   }
 }
 
-/// 【内容淡入/淡出（49 版 _ThinkToolsContentVisibility 原样移植）】
-///
-/// 【为什么不能直接用 if (visible) child】
-///   那样折叠时子树瞬间消失 → 视觉上「啪」一下跳掉，没有退场。
-///   这里用 _present 标志：
-///     · 展开：先 setState(_present=true) 再 forward()
-///     · 折叠：reverse()，等动画 dismissed 才把 _present 置 false 摘掉子树
-///   代价是折叠期间子树还在（动画完才释放），换来顺滑的退场。
+/// 内容淡入/淡出（49 版 _ThinkToolsContentVisibility 原样移植）：
+/// 折叠时播完退场动画才摘子树，避免「啪」一下跳掉。
 class _ContentVisibility extends StatefulWidget {
   const _ContentVisibility({
     required this.visible,
@@ -485,8 +583,6 @@ class _ContentVisibilityState extends State<_ContentVisibility>
   late final AnimationController _controller;
   late final Animation<double> _alpha;
   late bool _present;
-
-  /// 缓存最后一次构建的子树：退场动画期间复用同一棵，不重建。
   Widget? _body;
 
   @override
@@ -530,7 +626,6 @@ class _ContentVisibilityState extends State<_ContentVisibility>
       _body = null;
       return const SizedBox.shrink();
     }
-    // 展开中（含退场动画期间）才重建子树；折叠后不重建，省性能。
     if (widget.visible) _body = widget.builder(context);
     return FadeTransition(opacity: _alpha, child: _body);
   }

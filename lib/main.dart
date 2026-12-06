@@ -27,6 +27,7 @@ import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
 import 'ui/pages/terminal_settings_page.dart';
 import 'agent/screen_control_tool.dart';
+import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
 import 'data/app_log.dart';
 import 'data/workspace_store.dart';
@@ -697,6 +698,52 @@ class _RootHostState extends State<_RootHost> {
 
   /// 【Agent 接线】部署 native（proot + pty so）→ 建工具注册表 → 注入。
   ///
+  /// 【2026-12-07】AI publish_plugin 回调：打包本地插件 → 上传市场（免审核）。
+  /// token 走 _marketApi 内部持有的 BackendApi，不硬编码。
+  Future<String> _aiPublishPlugin(Map<String, dynamic> args) async {
+    if (!_loggedIn) return '错误：发布插件需要先登录（让用户去「我的 → 登录」）';
+    final pluginId = '${args['plugin_id'] ?? ''}'.trim();
+    if (pluginId.isEmpty) return '错误：plugin_id 为空（先用 list_plugins 看已装插件）';
+    final zipPath = await PluginInstaller.instance.packToPath(pluginId);
+    if (zipPath == null) return '错误：插件 $pluginId 不存在，或打包失败';
+    final name = '${args['name'] ?? pluginId}'.trim();
+    final desc = '${args['description'] ?? ''}'.trim();
+    try {
+      await _marketApi.upload(name: name, description: desc, filePath: zipPath);
+      return '插件「$name」已发布到应用市场，所有人可在市场一键安装；'
+          '撤销用 manage_market_app(action=unpublish, id=市场插件id)';
+    } catch (e) {
+      return '发布失败：$e';
+    }
+  }
+
+  /// 【2026-12-07】AI manage_market_app 回调：下架 / 改文字信息。
+  Future<String> _aiManageMarketApp(Map<String, dynamic> args) async {
+    if (!_loggedIn) return '错误：管理市场应用需要先登录';
+    final action = '${args['action'] ?? ''}';
+    final id = (args['id'] is int)
+        ? args['id'] as int
+        : int.tryParse('${args['id'] ?? ''}') ?? 0;
+    if (id <= 0) return '错误：id 必须是市场插件的数字 id';
+    try {
+      if (action == 'unpublish') {
+        await _marketApi.remove(id);
+        return '已下架市场插件 $id';
+      }
+      if (action == 'update') {
+        await _marketApi.updateInfo(
+          id,
+          name: args['name'] == null ? null : '${args['name']}',
+          description: args['description'] == null ? null : '${args['description']}',
+        );
+        return '已更新市场插件 $id 的信息';
+      }
+      return '错误：action 必须是 unpublish 或 update';
+    } catch (e) {
+      return '管理市场应用失败：$e';
+    }
+  }
+
   /// 【失败静默】部署失败（非 Android / assets 缺产物）= 纯流式模式，
   ///   controller.specs 为空自动走原路径 —— 不硬凑。
   Future<void> _attachAgent(ChatController c) async {
@@ -746,6 +793,8 @@ class _RootHostState extends State<_RootHost> {
           ],
           cacheDirHint: cacheDir.isEmpty ? null : cacheDir,
           toolchainDir: toolchainDir,
+          onPublishPlugin: _aiPublishPlugin,
+          onManageMarketApp: _aiManageMarketApp,
           terminal: ProotTerminal(
             prootPath: d.prootPath,
             rootfsPath: rootfs,       // ← 全局共享
@@ -762,6 +811,8 @@ class _RootHostState extends State<_RootHost> {
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
           toolchainDir: toolchainDir,
+          onPublishPlugin: _aiPublishPlugin,
+          onManageMarketApp: _aiManageMarketApp,
           terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));
         appLog.i('agent', 'Agent 已接入（桌面 shell, ws=$workspaceRoot）');
@@ -1165,6 +1216,7 @@ class _RootHostState extends State<_RootHost> {
               onPickModel: _pickProfile,
               reasoningLabel: _reasoning.label,
               onPickReasoning: _pickReasoning,
+              onOpenSettings: () => _pushRoute(AppRoute.settings),
               onNewChat: _newSession,
             );
 

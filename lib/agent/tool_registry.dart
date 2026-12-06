@@ -26,6 +26,7 @@ import 'dart:io' show File, Directory, Platform;
 
 import 'package:flutter/foundation.dart';
 
+import 'plugin_installer.dart';
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'skill_engine.dart';
@@ -69,7 +70,17 @@ class ToolRegistry {
     this.rootfsAlternatives = const [],
     this.cacheDirHint,
     this.toolchainDir = '',
+    this.onPublishPlugin,
+    this.onManageMarketApp,
   });
+
+  /// 【2026-12-07】AI 发布插件到市场：回调注入（不硬编码 token，
+  ///   由持有 MarketApi 的 main 提供）。args = {plugin_id, name, description}。
+  ///   返回提示文本回灌给模型。
+  final Future<String> Function(Map<String, dynamic> args)? onPublishPlugin;
+
+  /// 【2026-12-07】AI 管理市场应用（unpublish/update）。
+  final Future<String> Function(Map<String, dynamic> args)? onManageMarketApp;
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
   String workspaceDir;
@@ -160,6 +171,14 @@ class ToolRegistry {
     // 未加载时描述里给出「list」用法，模型可先 list 再看有哪些技能。
     if (!_isWebLike) {
       out.add(_specUseSkill);
+      // 【2026-12-07】一代 AI 插件管理全家桶。
+      out.add(_specInstallPlugin);
+      out.add(_specListPlugins);
+      out.add(_specCreateSkill);
+      out.add(_specListSkills);
+      out.add(_specDeleteSkill);
+      if (onPublishPlugin != null) out.add(_specPublishPlugin);
+      if (onManageMarketApp != null) out.add(_specManageMarketApp);
     }
     return out;
   }
@@ -308,6 +327,52 @@ class ToolRegistry {
             name: call.name,
             content: await _useSkill(a),
           );
+        case 'install_plugin':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _installPlugin(a),
+          );
+        case 'list_plugins':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await PluginInstaller.instance.listInstalled(),
+          );
+        case 'publish_plugin':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: onPublishPlugin != null
+                ? await onPublishPlugin!(a)
+                : '错误：publish_plugin 未启用（未登录或平台不支持）',
+          );
+        case 'manage_market_app':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: onManageMarketApp != null
+                ? await onManageMarketApp!(a)
+                : '错误：manage_market_app 未启用（未登录或平台不支持）',
+          );
+        case 'create_skill':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _createSkill(a),
+          );
+        case 'list_skills':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _listSkills(),
+          );
+        case 'delete_skill':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _deleteSkill(a),
+          );
         default:
           return ToolResult(
             id: call.id,
@@ -350,6 +415,57 @@ class ToolRegistry {
       return await sm.invoke(id, params);
     }
     return '错误：action 必须是 list 或 run';
+  }
+
+  // ---------------- AI 插件管理全家桶（一代 ToolRegistry.kt:91-124）----------------
+  Future<String> _installPlugin(Map<String, dynamic> a) async {
+    final url = '${a['url'] ?? ''}';
+    final path = '${a['path'] ?? ''}';
+    if (url.isNotEmpty) {
+      final r = await PluginInstaller.instance.installFromUrl(url);
+      return r.ok
+          ? '${r.message}\n提示：用 use_skill(action=run, skill_id=${r.id}) 立即调用；'
+              '撤销发布用 manage_market_app(action=unpublish)'
+          : r.message;
+    }
+    if (path.isNotEmpty) {
+      final r = await PluginInstaller.instance.installFromPath(resolve(path));
+      return r.message;
+    }
+    return '错误：url 和 path 至少给一个（url=市场下载直链，path=本地 zip）';
+  }
+
+  Future<String> _createSkill(Map<String, dynamic> a) async {
+    final manifestJson = '${a['manifest'] ?? a['manifest_json'] ?? ''}';
+    if (manifestJson.trim().isEmpty) {
+      return '错误：manifest 为空（给完整 JSON，含 id/name/main）';
+    }
+    final rawFiles = a['files'];
+    final files = <String, String>{};
+    if (rawFiles is Map) {
+      rawFiles.forEach((k, v) => files['$k'] = '$v');
+    }
+    final r = await PluginInstaller.instance.installFromSource(
+      manifestJson: manifestJson,
+      files: files,
+    );
+    return r.message;
+  }
+
+  Future<String> _listSkills() async {
+    await SkillManager.instance.loadAll();
+    final ms = SkillManager.instance.manifests;
+    if (ms.isEmpty) return '（没有技能；用 create_skill 创建，或 install_plugin 安装）';
+    return ms
+        .map((m) => '${m.id} — ${m.name} v${m.version} (${m.main})\n  ${m.description}')
+        .join('\n');
+  }
+
+  Future<String> _deleteSkill(Map<String, dynamic> a) async {
+    final id = '${a['skill_id'] ?? a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：skill_id 为空';
+    final ok = await PluginInstaller.instance.uninstall(id);
+    return ok ? '已卸载技能 $id' : '卸载失败：技能 $id 不存在或路径非法';
   }
 
   // ---------------- 路径解析 ----------------
@@ -604,5 +720,61 @@ class ToolRegistry {
         '"skill_id":{"type":"string"},'
         '"params":{"type":"object"}},'
         '"required":["action"]}',
+  );
+
+  static const _specInstallPlugin = ToolSpec(
+    'install_plugin',
+    'Install a plugin/skill from a market download URL or a local zip path. '
+        'Downloads, unpacks, verifies manifest.json, and makes it immediately '
+        'callable via use_skill. Provide url OR path.',
+    '{"type":"object","properties":{"url":{"type":"string"},'
+        '"path":{"type":"string"}}}',
+  );
+
+  static const _specListPlugins = ToolSpec(
+    'list_plugins',
+    'List locally installed plugins/skills with id, name and version.',
+    '{"type":"object","properties":{}}',
+  );
+
+  static const _specPublishPlugin = ToolSpec(
+    'publish_plugin',
+    'Publish a locally installed plugin to the app marketplace (no review). '
+        'Everyone can then one-click install it. Use manage_market_app to revoke.',
+    '{"type":"object","properties":{"plugin_id":{"type":"string"},'
+        '"name":{"type":"string"},"description":{"type":"string"}},'
+        '"required":["plugin_id","name"]}',
+  );
+
+  static const _specManageMarketApp = ToolSpec(
+    'manage_market_app',
+    'Manage your published marketplace apps: unpublish (take down) or update '
+        'name/description. Requires login.',
+    '{"type":"object","properties":{"action":{"type":"string",'
+        '"enum":["unpublish","update"]},"id":{"type":"integer"},'
+        '"name":{"type":"string"},"description":{"type":"string"}},'
+        '"required":["action","id"]}',
+  );
+
+  static const _specCreateSkill = ToolSpec(
+    'create_skill',
+    'Create a JavaScript skill from source without packing a zip. Provide a '
+        'full manifest JSON (id/name/main) and a files map (relative path -> '
+        'content) that must include the entry JS file.',
+    '{"type":"object","properties":{"manifest":{"type":"string"},'
+        '"files":{"type":"object"}},"required":["manifest","files"]}',
+  );
+
+  static const _specListSkills = ToolSpec(
+    'list_skills',
+    'List available skills (same as use_skill action=list).',
+    '{"type":"object","properties":{}}',
+  );
+
+  static const _specDeleteSkill = ToolSpec(
+    'delete_skill',
+    'Uninstall/delete a local skill by id.',
+    '{"type":"object","properties":{"skill_id":{"type":"string"}},'
+        '"required":["skill_id"]}',
   );
 }

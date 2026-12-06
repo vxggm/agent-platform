@@ -59,6 +59,13 @@ class SkillManager {
   bool _loaded = false;
   final Map<String, _LoadedSkill> _skills = {};
 
+  /// 【2026-12-07】安装/卸载插件后强制重扫（installFromZip 后「立即能用」）。
+  /// 清掉已加载的 JS runtime，下次 loadAll 重新读磁盘。
+  void reload() {
+    _skills.clear();
+    _loaded = false;
+  }
+
   /// 技能根目录（可被测试/调用方覆盖）。
   String? _baseDirOverride;
   void useDirectory(String path) => _baseDirOverride = path;

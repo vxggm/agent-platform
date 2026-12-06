@@ -9,11 +9,11 @@
 //
 // 【UI】保留原来的圆角 Q 弹双列瀑布卡片 + 搜索框 + 排序胶囊，数据换成真实后端。
 import 'dart:io';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+
+import '../../agent/plugin_installer.dart';
 import '../../data/backend_api.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -153,10 +153,11 @@ class _MarketPageState extends State<MarketPage> {
     }
   }
 
-  /// 下载/安装：交给系统浏览器或下载器（照一代）。
+  /// 【2026-12-07 重做】一键自动安装：下载 → 解包 → 注册 → 立即能用。
+  /// 一代 MarketActivity.installPluginFromMarket 语义，不再丢系统下载器。
   Future<void> _download(MarketPluginInfo p) async {
     final api = widget.api;
-    if (api == null) return;
+    if (api == null && p.downloadUrl.isEmpty) return;
     if (widget.onInstall != null) {
       widget.onInstall!(p);
       return;
@@ -165,24 +166,26 @@ class _MarketPageState extends State<MarketPage> {
         ? (p.downloadUrl.startsWith('http')
             ? p.downloadUrl
             : 'https://agentpad.ddns.ge${p.downloadUrl}')
-        : api.downloadUrl(p.id);
-    try {
-      final ok = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
+        : api!.downloadUrl(p.id);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('正在安装「${p.name}」…'),
+          duration: const Duration(seconds: 2),
+        ),
       );
-      if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('打不开下载器，地址：$url')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('下载失败：$e')),
-        );
-      }
     }
+    final result = await PluginInstaller.instance.installFromUrl(url);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.ok
+            ? '✅ ${result.message}'
+            : '安装失败：${result.message}'),
+        duration: Duration(seconds: result.ok ? 4 : 6),
+      ),
+    );
   }
 
   /// 发布插件：表单 + 选 zip 包 + upload。
