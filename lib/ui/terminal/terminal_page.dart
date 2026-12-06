@@ -1,48 +1,49 @@
-// 终端页面。把 ANSI 屏幕 / 解析器 / 渲染视图 / 快捷键条组装成完整界面。
+// 终端页面（xterm.dart 版）。
 //
-// 【布局】——对齐 Android 侧 TerminalActivity：
-//   ┌──────────────────────────────┐
-//   │ 顶栏：状态点 + 后端名 + 字号 + 更多 │  ← chrome 色
-//   ├──────────────────────────────┤
-//   │                              │
-//   │        终端正文（可滚）         │  ← bg 色
-//   │                              │
-//   ├──────────────────────────────┤
-//   │ 快捷键条 2 行 × 7 键            │  ← chrome 色，37.5dp/行
-//   └──────────────────────────────┘
+// 【2026-12-06 渲染层换 xterm 库（TerminalStudio/xterm.dart，MIT）】
+//   自绘三件套（AnsiScreen/AnsiParser/TerminalView）的问题：
+//     · CustomPaint 无法被系统选区覆盖 → 用户无法选择复制
+//     · ANSI 覆盖不全（我们只解析了常用序列）
+//   xterm 库自带：完整 emulation + 选择复制 + 长按菜单 + 粘贴 + IME。
 //
-// 【这套配色是深色固定的】不随明暗主题反转 —— 见 term_colors.dart 注释。
+// 【接线】
+//   pty 输出  → terminal.write()（xterm 自己解析 ANSI 并渲染）
+//   用户键入  → terminal.onOutput → pty write
+//   AI 命令   → pty write（和用户同一条 pty，UI 实时可见、^C 可中断）
+//
+// 【布局】不变：顶栏 + 终端正文 + 快捷键条。
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
-import 'package:provider/provider.dart';
+import 'package:xterm/xterm.dart' as xt;
 
 import '../../agent/desktop_shell_executor.dart';
 import '../../agent/persistent_shell.dart';
 import '../../agent/proot_terminal.dart';
-import '../chat/chat_controller.dart';
-import '../../native/terminal_backend.dart';
-import 'ansi_parser.dart';
-import 'ansi_screen.dart';
 import 'extra_keys_bar.dart';
 import 'term_colors.dart';
-import 'terminal_view.dart';
+import '../../native/terminal_backend.dart';
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({
     super.key,
     this.backend,
+    this.proot,
+    this.desktop,
     this.title = '终端',
     this.onBack,
   });
 
-  /// 旧路径后端（桌面 / 无 agent 能力时）。
-  /// 【2026-12-06 改可选】持久化模式（Android proot / 桌面常驻 shell）
-  /// 下不需要它——输出流走 PersistentShell / PersistentDesktop。
-  /// 两个都拿不到时页面显示「终端不可用」。
+  /// 旧路径后端（无 agent 能力时的降级通道），可空。
   final TerminalBackend? backend;
+
+  /// Android 执行器（调用方直接传入——ChatController 没注册 Provider，
+  /// 页面内部拿不到，必须由 _openToolsSheet 喂进来）。
+  final ProotTerminal? proot;
+
+  /// 桌面执行器（同上）。
+  final DesktopShellExecutor? desktop;
   final String title;
   final VoidCallback? onBack;
 
@@ -51,19 +52,12 @@ class TerminalPage extends StatefulWidget {
 }
 
 class _TerminalPageState extends State<TerminalPage> {
-  // 初始 80×24，实际行列由 TerminalView 按可用像素反推后 resize。
-  final _screen = AnsiScreen(cols: 80, rows: 24);
-  late final _parser = AnsiParser(_screen);
-  final _decoder = PtyUtf8Decoder();
-  final _viewKey = GlobalKey<TerminalViewState>();
+  /// xterm 终端核心（渲染 + ANSI 解析 + 选择复制都在它里面）。
+  final xt.Terminal _terminal = xt.Terminal(maxLines: 5000);
 
-  int _fontSize = TermTextSize.defaultSize;
   TermSessionState _state = TermSessionState.idle;
   StreamSubscription<dynamic>? _stateSub;
-  StreamSubscription<String>? _outSub;
-
-  /// 原始输出累积（用于「复制全部」）。
-  final StringBuffer _rawLog = StringBuffer();
+  StreamSubscription<String>? _ptyOutSub;
 
   /// 是否走持久化 shell（Android 用 proot pty / 桌面用常驻 bash 进程）。
   bool _persistent = false;
@@ -74,63 +68,58 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void initState() {
     super.initState();
-    _parser.onReply = (reply) {
-      // 设备状态查询 / CPR 回报：写回 PTY
-      _write(reply);
-    };
-    _parser.onTitle = (title) {
-      // OSC 标题：只打印到调试，不改 App 标题（避免被程序乱改）
-    };
 
-    // 【持久化优先（2026-12-05）】
-    //   Android：接管 ProotTerminal 的常驻 pty
-    //   桌面：接管 DesktopShellExecutor 的常驻 bash 进程
-    final proot = _prootFromContext();
-    final desktop = _desktopFromContext();
-    if (proot != null) {
+    // 【持久化优先】执行器由调用方直接传入（构造参数）。
+    if (widget.proot != null) {
       _persistent = true;
-      _bindPersistent(proot);
-    } else if (desktop != null) {
+      _bindPersistent(widget.proot!);
+    } else if (widget.desktop != null) {
       _persistent = true;
       _desktopPersistent = true;
-      _bindDesktopPersistent(desktop);
+      _bindDesktopPersistent();
     } else {
-      // 旧路径（无 agent 能力 / Web）
-      _stateSub = widget.backend?.stateStream.listen((s) {
-        if (mounted) setState(() => _state = s);
-      });
-      _outSub = widget.backend?.outputStream.listen((chunk) {
-        _rawLog.write(chunk);
-        _parser.feed(chunk);
-        _viewKey.currentState?.markDirty();
-      });
-      _bootstrap();
+      // 旧路径（无 agent 能力 / Web）：backend 直连
+      _bindLegacy();
     }
   }
 
-  /// 桌面端拿 DesktopShellExecutor。
-  DesktopShellExecutor? _desktopFromContext() {
-    try {
-      final c = context.read<ChatController>();
-      final t = c.agentRegistry?.terminal;
-      return t is DesktopShellExecutor ? t : null;
-    } catch (_) {
-      return null;
-    }
+  /// Android：绑定常驻 pty（共享终端——AI 和用户同一条）。
+  void _bindPersistent(ProotTerminal proot) {
+    final shell = PersistentShell.instance;
+    // ① 回放历史（重开页面不空白）
+    final hist = shell.snapshot;
+    if (hist.isNotEmpty) _terminal.write(hist);
+    // ② 实时流：pty 输出 → xterm
+    _ptyOutSub = shell.outputStream.listen((chunk) {
+      _terminal.write(chunk);
+    });
+    _stateSub = shell.stateStream.listen((s) {
+      if (!mounted) return;
+      setState(() => _state = switch (s) {
+            ShellState.running => TermSessionState.running,
+            ShellState.starting => TermSessionState.starting,
+            ShellState.error => TermSessionState.error,
+            ShellState.idle => TermSessionState.idle,
+          });
+    });
+    // ③ 启动（幂等：AI 已起过就直接接管）
+    setState(() => _state = TermSessionState.starting);
+    proot.ensurePersistent(cols: 80, rows: 24).then((ok) {
+      if (!mounted) return;
+      setState(() => _state = ok ? TermSessionState.running : TermSessionState.error);
+      if (!ok) {
+        _terminal.write('\r\n\u001b[31m持久化终端启动失败（检查 rootfs 是否已安装）\u001b[0m\r\n');
+      }
+    });
   }
 
-  /// 绑定桌面常驻 shell（回放历史 + 接实时流）。
-  void _bindDesktopPersistent(DesktopShellExecutor exec) {
+  /// 桌面：绑定常驻 shell。
+  void _bindDesktopPersistent() {
     final pd = PersistentDesktop.instance;
     final hist = pd.snapshot;
-    if (hist.isNotEmpty) {
-      _rawLog.write(hist);
-      _parser.feed(hist);
-    }
-    _outSub = pd.outputStream.listen((chunk) {
-      _rawLog.write(chunk);
-      _parser.feed(chunk);
-      _viewKey.currentState?.markDirty();
+    if (hist.isNotEmpty) _terminal.write(hist);
+    _ptyOutSub = pd.outputStream.listen((chunk) {
+      _terminal.write(chunk);
     });
     _stateSub = pd.stateStream.listen((s) {
       if (!mounted) return;
@@ -142,84 +131,39 @@ class _TerminalPageState extends State<TerminalPage> {
           });
     });
     setState(() => _state = TermSessionState.starting);
-    pd.ensureStarted(cwd: exec.workingDirectory).then((ok) {
+    pd.ensureStarted().then((ok) {
       if (!mounted) return;
-      if (ok) {
-        final s2 = pd.snapshot;
-        if (s2.length > hist.length) {
-          _parser.feed(s2.substring(hist.length));
-          _viewKey.currentState?.markDirty();
-        }
-        setState(() => _state = TermSessionState.running);
-      } else {
-        setState(() => _state = TermSessionState.error);
-        _parser.feed('\r\n\u001b[31m桌面常驻 shell 启动失败\u001b[0m\r\n');
-      }
+      setState(() => _state = ok ? TermSessionState.running : TermSessionState.error);
+      if (!ok) _terminal.write('\r\n\u001b[31m桌面常驻 shell 启动失败\u001b[0m\r\n');
     });
   }
 
-  /// 从 ChatController 拿 ProotTerminal（main 里 attachAgentRegistry 注入）。
-  ///
-  /// 【为什么不用 Provider<ToolRegistry>】
-  ///   ToolRegistry 不是 ChangeNotifier，走的是 controller.attachAgentRegistry。
-  ///   ChatController 本身是 Provider 提供的（LiveChatPage 已经在 watch 它）。
-  ProotTerminal? _prootFromContext() {
-    try {
-      final c = context.read<ChatController>();
-      final t = c.agentRegistry?.terminal;
-      return t is ProotTerminal ? t : null;
-    } catch (_) {
-      return null;
+  /// 旧路径：backend 直连（输出 → xterm，用户键入 → backend）。
+  void _bindLegacy() {
+    final b = widget.backend;
+    if (b == null) {
+      setState(() => _state = TermSessionState.error);
+      _terminal.write('\r\n\u001b[31m终端不可用（未安装环境或平台不支持）\u001b[0m\r\n');
+      return;
     }
-  }
-
-  /// 绑定常驻 shell：回放历史 + 接实时流。
-  void _bindPersistent(ProotTerminal proot) {
-    final shell = PersistentShell.instance;
-    // ① 先回放历史（重开页面不空白）
-    final hist = shell.snapshot;
-    if (hist.isNotEmpty) {
-      _rawLog.write(hist);
-      _parser.feed(hist);
-    }
-    // ② 接实时流
-    _outSub = shell.outputStream.listen((chunk) {
-      _rawLog.write(chunk);
-      _parser.feed(chunk);
-      _viewKey.currentState?.markDirty();
+    _ptyOutSub = b.outputStream.listen((chunk) {
+      _terminal.write(chunk);
     });
-    _stateSub = shell.stateStream.listen((s) {
-      if (!mounted) return;
-      setState(() {
-        _state = switch (s) {
-          ShellState.running => TermSessionState.running,
-          ShellState.starting => TermSessionState.starting,
-          ShellState.error => TermSessionState.error,
-          ShellState.idle => TermSessionState.idle,
-        };
-      });
+    _stateSub = b.stateStream.listen((s) {
+      if (mounted) setState(() => _state = s);
     });
-    // ③ 启动（幂等：AI 已起过就直接接管）
     setState(() => _state = TermSessionState.starting);
-    proot.ensurePersistent(cols: 80, rows: 24).then((ok) {
+    b.start(cols: 80, rows: 24).then((_) {
+      if (mounted) setState(() => _state = TermSessionState.running);
+    }).catchError((Object e) {
       if (!mounted) return;
-      if (ok) {
-        // 启动后可能又有新输出（提示符），再补一次快照
-        final s2 = shell.snapshot;
-        if (s2.length > hist.length) {
-          _parser.feed(s2.substring(hist.length));
-          _viewKey.currentState?.markDirty();
-        }
-        setState(() => _state = TermSessionState.running);
-      } else {
-        setState(() => _state = TermSessionState.error);
-        _parser.feed('\r\n\u001b[31m持久化终端启动失败（检查 rootfs 是否已安装）\u001b[0m\r\n');
-      }
+      setState(() => _state = TermSessionState.error);
+      _terminal.write('\r\n\u001b[31m启动失败：$e\u001b[0m\r\n');
     });
   }
 
-  /// 统一写入口：持久化走 shell，否则走 backend。
-  void _write(String data) {
+  /// 统一写入口：用户按键 / AI 回复序列 → pty。
+  void _ptyWrite(String data) {
     if (_desktopPersistent) {
       PersistentDesktop.instance.write(data);
     } else if (_persistent) {
@@ -229,26 +173,13 @@ class _TerminalPageState extends State<TerminalPage> {
     }
   }
 
-  Future<void> _bootstrap() async {
-    setState(() => _state = TermSessionState.starting);
-    try {
-      await widget.backend?.start(cols: 80, rows: 24);
-      if (mounted) setState(() => _state = TermSessionState.running);
-    } catch (e) {
-      _parser.feed('\r\n\u001b[31m启动失败：$e\u001b[0m\r\n');
-      if (mounted) setState(() => _state = TermSessionState.error);
-    }
-  }
-
   @override
   void dispose() {
     _stateSub?.cancel();
-    _outSub?.cancel();
-    // 【持久化关键（2026-12-05）】
-    //   持久化模式下**绝不 close**：pty 要活着，AI 和下次打开继续用同一条。
-    //   只取消本页订阅；shell 进程与缓冲由 PersistentShell 单例持有。
-    if (!_persistent) {
-      widget.backend?.close();
+    _ptyOutSub?.cancel();
+    // 【持久化关键】持久化模式下绝不 kill shell，只取消订阅。
+    if (!_persistent && widget.backend != null) {
+      widget.backend!.close();
     }
     super.dispose();
   }
@@ -257,15 +188,13 @@ class _TerminalPageState extends State<TerminalPage> {
   // 输入
   // ============================================================
 
-  /// 快捷键条回调：把按键名映射成实际要发给 PTY 的字节。
+  /// 快捷键条回调：键名 → 字节序列发进 pty。
   void _onExtraKey(String key, {required bool ctrl, required bool alt}) {
     final data = _keyToBytes(key, ctrl: ctrl, alt: alt);
-    if (data != null) _write(data);
+    if (data != null) _ptyWrite(data);
   }
 
-  /// 键名 → 字节序列。对齐 Termux 的 keyCodes 表。
   String? _keyToBytes(String key, {required bool ctrl, required bool alt}) {
-    // 控制键的 CSI 序列
     const map = <String, String>{
       'ESC': '\u001b',
       'TAB': '\t',
@@ -282,19 +211,12 @@ class _TerminalPageState extends State<TerminalPage> {
       'ENTER': '\r',
     };
     if (map.containsKey(key)) return map[key];
-
-    // 普通字符：/ 和 -
     if (key.length == 1) {
       if (ctrl) {
-        // Ctrl+a..z = 0x01..0x1A
         final c = key.toLowerCase().codeUnitAt(0);
-        if (c >= 0x61 && c <= 0x7a) {
-          return String.fromCharCode(c - 0x60);
-        }
+        if (c >= 0x61 && c <= 0x7a) return String.fromCharCode(c - 0x60);
       }
-      if (alt) {
-        return '\u001b$key';
-      }
+      if (alt) return '\u001b$key';
       return key;
     }
     return null;
@@ -310,35 +232,21 @@ class _TerminalPageState extends State<TerminalPage> {
     }
   }
 
-  Future<void> _onResize(int cols, int rows) async {
-    if (_desktopPersistent) {
-      PersistentDesktop.instance.resize(cols, rows);
-    } else if (_persistent) {
-      PersistentShell.instance.resize(cols, rows);
-    } else {
-      await widget.backend?.resize(cols, rows);
-    }
-  }
+  // ============================================================
+  // 顶栏操作
+  // ============================================================
 
-  /// 用户主动重启常驻 shell（清掉卡死的程序/恢复干净环境）。
   Future<void> _restartShell() async {
-    _clear();
     if (_desktopPersistent) {
       await PersistentDesktop.instance.restart();
-      if (mounted) {
-        _parser.feed('\r\n\u001b[32m[桌面终端已重启]\u001b[0m\r\n');
-        _viewKey.currentState?.markDirty();
-      }
+      if (mounted) _terminal.write('\r\n\u001b[32m[桌面终端已重启]\u001b[0m\r\n');
       return;
     }
-    final proot = _prootFromContext();
+    final proot = widget.proot;
     final shared = proot?.sharedTerminal;
     if (proot == null || shared == null) return;
     await PersistentShell.instance.restart(shared);
-    if (mounted) {
-      _parser.feed('\r\n\u001b[32m[终端已重启]\u001b[0m\r\n');
-      _viewKey.currentState?.markDirty();
-    }
+    if (mounted) _terminal.write('\r\n\u001b[32m[终端已重启]\u001b[0m\r\n');
   }
 
   /// 用户直接输入一条命令发给常驻 shell。
@@ -373,39 +281,20 @@ class _TerminalPageState extends State<TerminalPage> {
       ),
     );
     if (cmd == null || cmd.trim().isEmpty) return;
-    _write('$cmd\n');
-    // 让输入框重新获得焦点，方便继续敲
-    _viewKey.currentState?.markDirty();
-  }
-
-  // ============================================================
-  // 顶栏操作
-  // ============================================================
-
-  void _zoomIn() {
-    final next = TermTextSize.clamp(_fontSize + 2);
-    if (next != _fontSize) setState(() => _fontSize = next);
-  }
-
-  void _zoomOut() {
-    final next = TermTextSize.clamp(_fontSize - 2);
-    if (next != _fontSize) setState(() => _fontSize = next);
+    _ptyWrite('$cmd\n');
   }
 
   void _copyAll() {
-    final text = _screen.toPlainText();
+    // xterm 的 buffer 输出纯文本（选择复制由 TerminalView 自带手势处理）
+    final text = _terminal.buffer.lines
+        .map((l) => l.toString())
+        .join('\n');
     if (text.isEmpty) return;
-    // 交给系统剪贴板
     Clipboard.setData(ClipboardData(text: text));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制终端内容'), duration: Duration(seconds: 1)),
+      const SnackBar(
+          content: Text('已复制终端内容'), duration: Duration(seconds: 1)),
     );
-  }
-
-  void _clear() {
-    _screen.clearAll();
-    _parser.reset();
-    _viewKey.currentState?.markDirty();
   }
 
   @override
@@ -416,15 +305,12 @@ class _TerminalPageState extends State<TerminalPage> {
       body: Column(
         children: [
           Expanded(
-            child: TerminalView(
-              key: _viewKey,
-              screen: _screen,
-              fontSize: _fontSize,
-              onTap: () {
-                // 点终端区域：让软键盘弹出（终端需要它输入）
-                FocusScope.of(context).requestFocus(FocusNode());
-              },
-              onLongPress: _copyAll,
+            // 【xterm TerminalView】自带选择复制 / 长按菜单 / 粘贴 / IME。
+            child: xt.TerminalView(
+              _terminal,
+              autofocus: true,
+              background: TermColors.bg,
+              onOutput: (output) => _ptyWrite(output),
             ),
           ),
           ExtraKeysBar(
@@ -468,16 +354,9 @@ class _TerminalPageState extends State<TerminalPage> {
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          if (widget.backend != null)
-            Text(
-              widget.backend!.id,
-              style: const TextStyle(fontSize: 8, color: TermColors.muted),
-            ),
         ],
       ),
       actions: [
-        // 【用户控制终端：重启常驻 shell】
         if (_persistent)
           IconButton(
             onPressed: _restartShell,
@@ -485,7 +364,6 @@ class _TerminalPageState extends State<TerminalPage> {
             color: TermColors.muted,
             tooltip: '重启终端（常驻 shell 重开）',
           ),
-        // 【用户控制终端：直接发送一条命令】
         if (_persistent)
           IconButton(
             onPressed: _sendCommandDialog,
@@ -493,22 +371,6 @@ class _TerminalPageState extends State<TerminalPage> {
             color: TermColors.muted,
             tooltip: '发送命令',
           ),
-        IconButton(
-          onPressed: _zoomOut,
-          icon: const Icon(Icons.text_decrease, size: 18),
-          color: TermColors.muted,
-          tooltip: '缩小字号',
-        ),
-        Text(
-          '$_fontSize',
-          style: const TextStyle(fontSize: 11, color: TermColors.muted),
-        ),
-        IconButton(
-          onPressed: _zoomIn,
-          icon: const Icon(Icons.text_increase, size: 18),
-          color: TermColors.muted,
-          tooltip: '放大字号',
-        ),
         PopupMenuButton<String>(
           icon: const Icon(Icons.more_vert, size: 18),
           color: TermColors.chromeAlt,
@@ -518,10 +380,11 @@ class _TerminalPageState extends State<TerminalPage> {
                 _copyAll();
                 break;
               case 'clear':
-                _clear();
+                _terminal.buffer.clear();
+                _terminal.view?.onResize(80, 24);
                 break;
               case 'interrupt':
-                widget.backend?.interrupt();
+                _onCtrlC();
                 break;
             }
           },

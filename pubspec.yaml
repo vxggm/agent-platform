@@ -104,6 +104,7 @@ dependencies:
   #   分配器在 package:ffi 里。没这条依赖时编译期报
   #   `Method not found: 'malloc'`（2026-12-02 实测 run 46864897428）。
   ffi: ^2.1.3
+  xterm: ^4.0.0
 
   # ---- AES 加密（小飞机网盘直链解析）----
   # FeijipanParser 用 AES-128-ECB 算 timestamp/downloadId/auth，

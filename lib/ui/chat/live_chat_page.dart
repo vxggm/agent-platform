@@ -35,6 +35,7 @@ import 'tool_group_grouper.dart';
 import 'tool_group_view.dart';
 import 'think_panel.dart';
 import '../terminal/terminal_page.dart';
+import '../../agent/desktop_shell_executor.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
@@ -430,10 +431,15 @@ class _LiveChatPageState extends State<LiveChatPage> {
         //   backend 传 null（TerminalPage 已改可选）。
         onOpenTerminal: () {
           Navigator.of(context).pop(); // 先关工具面板
+          // 【2026-12-06】执行器直接传入（ChatController 没注册 Provider，
+          //   TerminalPage 内部拿不到——必须由调用方喂进来）。
+          final term = c.agentRegistry?.terminal;
           Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => TerminalPage(
                 title: '终端',
+                proot: term is ProotTerminal ? term : null,
+                desktop: term is DesktopShellExecutor ? term : null,
                 onBack: () => Navigator.of(context).pop(),
               ),
             ),
