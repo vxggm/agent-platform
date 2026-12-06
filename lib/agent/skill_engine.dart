@@ -6,17 +6,17 @@
 //   核心 = 每个技能一个目录（manifest.json + main.js），QuickJS 引擎执行，
 //   main.js 定义 run(params) 函数，宿主把 params 注入后取回 JSON 结果。
 //
-// 二代实现：flutter_js（Android/Windows/Linux=QuickJS，iOS/macOS=JavaScriptCore），
-//   纯 FFI 无 MethodChannel 注入，符合主人「官方插件不注入」原则。
+// 二代实现：jsf —— QuickJS 引擎，**全平台通用**（Android/iOS/桌面/Web），
+//   主人 2026-12-07 明确要求「JS 全平台通用」。
+//   （原 flutter_js 在 Flutter 3.50/AGP9.3 下 Kotlin JVM target 冲突编译失败，
+//     已换成 jsf；jsf eval() 自动把 JS 对象转 Dart Map。）
 //
 // 【技能目录】<appSupport>/skills/<id>/manifest.json + main.js
 //   首次运行释放两个内置示例（text_tools / json_tools），之后用户可自行增删。
-// 【Web 不支持】flutter_js 依赖 dart:ffi；本项目当前不构建 web（见交接文档 12-02），
-//   use_skill 工具在 web 上也不注册。
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_js/flutter_js.dart';
+import 'package:jsf/jsf.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// 技能清单（manifest.json）。
@@ -47,7 +47,7 @@ class SkillManifest {
 class _LoadedSkill {
   _LoadedSkill(this.manifest, this.runtime);
   final SkillManifest manifest;
-  final JavascriptRuntime runtime;
+  final JsRuntime runtime;
 }
 
 /// 技能管理器（单例，懒加载）。
@@ -88,13 +88,14 @@ class SkillManager {
           final mainFile = File('${e.path}/${manifest.main}');
           if (!await mainFile.exists()) continue;
           final js = await mainFile.readAsString();
-          final rt = getJavascriptRuntime();
-          // 注入日志桥：JS 里 sendMessage('skill_log', msg) → Dart（可选）
-          rt.onMessage('skill_log', (dynamic args) {
-            // 技能日志不落盘，静默即可；异常绝不能影响技能执行
-          });
-          final init = rt.evaluate(js);
-          if (init.isError) continue; // 脚本语法错，跳过这个技能
+          final rt = JsRuntime();
+          try {
+            // jsf：execInitScript 定义脚本里的函数（run 等）。
+            rt.execInitScript(js);
+          } catch (_) {
+            rt.dispose();
+            continue; // 脚本语法错，跳过这个技能
+          }
           _skills[manifest.id] = _LoadedSkill(manifest, rt);
         } catch (_) {
           // 单个技能损坏不影响其它技能
@@ -120,25 +121,18 @@ class SkillManager {
       });
     }
     try {
-      // 把 params 作为全局变量注入，再调用 run(__params)
+      // jsf：eval 返回 Dart 值。让 JS 端 JSON.stringify，拿到纯字符串再回传。
+      // params 用 jsonEncode 拼成 JS 对象字面量（JSON 是合法 JS）。
       final rt = skill.runtime;
-      final inject = rt.evaluate(
-        'globalThis.__params = ${jsonEncode(params)};',
-      );
-      if (inject.isError) {
-        return jsonEncode({'error': '参数注入失败：${inject.stringResult}'});
-      }
-      final res = rt.evaluate(
-        '(function(){'
-        'if (typeof run !== "function") return JSON.stringify({error:"技能未定义 run(params) 函数"});'
-        'var r = run(globalThis.__params);'
-        'return (typeof r === "string") ? r : JSON.stringify(r);'
-        '})()',
-      );
-      if (res.isError) {
-        return jsonEncode({'error': '技能执行错误：${res.stringResult}'});
-      }
-      return res.stringResult;
+      final paramsJs = jsonEncode(params);
+      final expr = '(function(){'
+          'if (typeof run !== "function") return JSON.stringify({error:"技能未定义 run(params) 函数"});'
+          'var r = run($paramsJs);'
+          'return (typeof r === "string") ? r : JSON.stringify(r);'
+          '})()';
+      final res = rt.eval(expr);
+      if (res is String) return res;
+      return jsonEncode(res);
     } catch (e) {
       return jsonEncode({'error': '技能执行异常：$e'});
     }
