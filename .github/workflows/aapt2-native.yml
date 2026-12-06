@@ -30,14 +30,9 @@ jobs:
       matrix:
         include:
           - target: linux-x64
-            cmake_extra: ''
-            proto_host: native
-          - target: linux-arm64
-            cmake_extra: '-DCMAKE_TOOLCHAIN_FILE=arm64.toolchain.cmake'
-            proto_host: native
+            toolchain: ''
           - target: windows-x64
-            cmake_extra: '-DCMAKE_TOOLCHAIN_FILE=windows.toolchain.cmake'
-            proto_host: native
+            toolchain: '-DCMAKE_TOOLCHAIN_FILE=./buildscript/windows.toolchain.cmake'
     steps:
       - name: Install build deps
         run: |
@@ -64,21 +59,19 @@ jobs:
             -b android-9.0.0_r10 --depth=1
           repo sync -j4 --no-tags --no-clone-bundle
 
-      - name: Locate & patch aapt2 version string
+      - name: Patch aapt2 version string (Cocoon AI 1.0)
         run: |
           cd ~/aapt-src
-          # 找版本串定义位置（AOSP 9.0 aapt2）
-          echo "=== 版本串候选 ==="
-          grep -rniE 'Android Asset Packaging Tool|aapt2.*[0-9]+\.[0-9]+|version' \
-            frameworks/base/tools/aapt2/*.cpp frameworks/base/tools/aapt2/*.h 2>/dev/null | head -20
-          # 注入自定义版本宏到 aapt2 的 CMakeLists（仿照 aapt 的 -DAAPT_VERSION）
-          echo '# Cocoon AI 版本注入' >> buildscript/aapt2/CMakeLists.txt
-          echo "set(aapt2_cflag \"\\${aapt2_cflag} -DAAPT_VERSION=\\\\\\\"${AAPT_VERSION_TAG}\\\\\\\"\")" \
-            >> buildscript/aapt2/CMakeLists.txt
-          # 同时给 aapt2 源码里的版本字面量打补丁（双保险）
-          find frameworks/base/tools/aapt2 -name '*.cpp' -o -name '*.h' | while read f; do
-            sed -i "s/Android Asset Packaging Tool (aapt2)/Android Asset Packaging Tool (${AAPT_VERSION_TAG})/g" "$f" 2>/dev/null || true
-          done
+          # AOSP 9.0 aapt2 版本串在 tools/aapt2/Main.cpp:
+          #   line 47: StringPrintf("Android Asset Packaging Tool (aapt) %s:%s", sMajorVersion, sMinorVersion)
+          # 直接把两个版本常量替换成自定义串 -> 显示 "Cocoon AI 1.0"
+          MAIN=frameworks/base/tools/aapt2/Main.cpp
+          echo "=== 打补丁前 ==="
+          grep -nE 'sMajorVersion|sMinorVersion|Asset Packaging' "$MAIN" | head
+          sed -i 's/static const char\* sMajorVersion = "2";/static const char* sMajorVersion = "Cocoon AI";/' "$MAIN"
+          sed -i 's/static const char\* sMinorVersion = "19";/static const char* sMinorVersion = "1.0";/' "$MAIN"
+          echo "=== 打补丁后 ==="
+          grep -nE 'sMajorVersion|sMinorVersion|Asset Packaging' "$MAIN" | head
 
       - name: Generate protobuf headers (host first)
         run: |
@@ -90,12 +83,7 @@ jobs:
       - name: Configure target build
         run: |
           cd ~/aapt-src
-          case '${{ matrix.target }}' in
-            linux-x64)    EXTRA='' ;;
-            linux-arm64)  EXTRA='-DCMAKE_TOOLCHAIN_FILE=../buildscript/arm64.toolchain.cmake' ;;
-            windows-x64)  EXTRA='-DCMAKE_TOOLCHAIN_FILE=../buildscript/windows.toolchain.cmake' ;;
-          esac
-          cmake -H./buildscript -B./build-target -DCMAKE_BUILD_TYPE=MinSizeRel $EXTRA
+          cmake -H./buildscript -B./build-target -DCMAKE_BUILD_TYPE=MinSizeRel '${{ matrix.toolchain }}'
 
       - name: Build aapt2
         run: |
@@ -141,7 +129,10 @@ jobs:
       - name: Patch version & build
         run: |
           cd /Volumes/aapt
-          echo "set(aapt2_cflag \"\\${aapt2_cflag} -DAAPT_VERSION=\\\\\\\"Cocoon AI 1.0\\\\\\\"\")" >> buildscript/aapt2/CMakeLists.txt
+          MAIN=frameworks/base/tools/aapt2/Main.cpp
+          sed -i 's/static const char\* sMajorVersion = "2";/static const char* sMajorVersion = "Cocoon AI";/' "$MAIN"
+          sed -i 's/static const char\* sMinorVersion = "19";/static const char* sMinorVersion = "1.0";/' "$MAIN"
+          grep -nE 'sMajorVersion|sMinorVersion' "$MAIN" | head
           cmake -H./buildscript -B./build-host -DCMAKE_BUILD_TYPE=MinSizeRel
           cmake --build ./build-host --target protobuffer_h -- -j4
           cmake -H./buildscript -B./build-target -DCMAKE_BUILD_TYPE=MinSizeRel
