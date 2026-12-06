@@ -171,22 +171,22 @@ jobs:
         shell: pwsh
         run: |
           # 官方 build-tools zip 直下（sdkmanager 在 bash PATH 里不存在）
-          $u = 'https://dl.google.com/android/repository/build-tools_r34-windows.zip'
+          $u = 'https://dl.google.com/android/repository/build-tools_r35_windows.zip'
           Invoke-WebRequest -Uri $u -OutFile bt.zip
           Expand-Archive bt.zip -DestinationPath bt
           $a = Get-ChildItem -Recurse -Filter aapt2.exe bt | Select-Object -First 1
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item $a.FullName out/aapt2.exe
-      - name: Fetch build-tools via sdkmanager (mac)
+      - name: Fetch official build-tools (mac)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          # mac runner 自带 SDK 且 sdkmanager 在 PATH（win 没有，win 走 zip 直下）
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager 'build-tools;34.0.0'
-          BT=$ANDROID_HOME/build-tools/34.0.0
-          ls -la $BT/aapt2
-          mkdir -p out && cp $BT/aapt2 out/aapt2
+          # 官方清单 repository2-3.xml 实锤：文件名用下划线 build-tools_r35_macosx.zip
+          curl -fL -o bt.zip 'https://dl.google.com/android/repository/build-tools_r35_macosx.zip'
+          unzip -o bt.zip -d bt
+          A=$(find bt -name aapt2 -type f | head -1)
+          mkdir -p out && cp "$A" out/aapt2
+          chmod +x out/aapt2
           file out/aapt2 || true
 
       - name: Package (Windows)
