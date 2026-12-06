@@ -348,11 +348,12 @@ class _TerminalPageState extends State<TerminalPage> {
               // 【字号可调】顶栏 +/- 改这里的 fontSize。
               textStyle: xt.TerminalStyle(
                 fontSize: _fontSize.toDouble(),
-                // fontDefault → null（xterm 内置等宽）；其余传实际 family
-                fontFamily:
-                    _fontFamily == TerminalPrefs.fontDefault
-                        ? null
-                        : _fontFamily,
+                // 三选项：fontDefault → 'monospace'（xterm 默认等宽，
+                // 即“终端默认字体”）；fontSystem → sans-serif（系统）；
+                // imported:* → 动态加载的字体 family。
+                fontFamily: _fontFamily == TerminalPrefs.fontDefault
+                    ? 'monospace'
+                    : _fontFamily,
               ),
             ),
           ),

@@ -247,7 +247,7 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                         const SizedBox(height: QSpace.sm),
                         Text(
                           _importError!,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 12, color: AColors.danger),
                         ),
                       ],
@@ -337,7 +337,7 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 11, color: AColors.muted),
                   ),
                 ],
