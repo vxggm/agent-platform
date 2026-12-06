@@ -181,8 +181,10 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          # 官方清单 repository2-3.xml 实锤：文件名用下划线 build-tools_r35_macosx.zip
-          curl -fL -o bt.zip 'https://dl.google.com/android/repository/build-tools_r35_macosx.zip'
+          # 官方清单 repository2-3.xml 实锤：r34 mac 文件名是连字符 -macosx
+          # （r35 才是下划线，Google 命名无规律）。sha1 校验防 404 假包
+          curl -fL -o bt.zip 'https://dl.google.com/android/repository/build-tools_r34-macosx.zip'
+          echo '00e1301387028f33753e38274401694e1a27c62f  bt.zip' | sha1sum -c -
           unzip -o bt.zip -d bt
           A=$(find bt -name aapt2 -type f | head -1)
           mkdir -p out && cp "$A" out/aapt2
