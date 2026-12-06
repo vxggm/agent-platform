@@ -126,8 +126,8 @@ jobs:
             --with-debug-level=release \
             --with-jvm-features=zero,minimum \
             --disable-hotspot-gtest \
-            --with-x=no --with-cups=no --with-fontconfig=no \
-            --enable-headless-only --disable-warnings-as-errors \
+            --with-x=no --enable-headless-only --disable-warnings-as-errors --with-fontconfig=no \
+
             --with-extra-cflags='-Wno-error' \
             --with-extra-cxxflags='-Wno-error'
 
@@ -171,7 +171,7 @@ jobs:
         shell: pwsh
         run: |
           # 官方 build-tools zip 直下（sdkmanager 在 bash PATH 里不存在）
-          $u = 'https://dl.google.com/android/repository/build-tools_r35-windows.zip'
+          $u = 'https://dl.google.com/android/repository/build-tools_r34-windows.zip'
           Invoke-WebRequest -Uri $u -OutFile bt.zip
           Expand-Archive bt.zip -DestinationPath bt
           $a = Get-ChildItem -Recurse -Filter aapt2.exe bt | Select-Object -First 1
@@ -181,7 +181,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          curl -fL -o bt.dmg 'https://dl.google.com/android/repository/build-tools_r35-macosx.zip'
+          curl -fL -o bt.dmg 'https://dl.google.com/android/repository/build-tools_r34_macosx.zip'
           unzip -o bt.dmg -d bt
           A=$(find bt -name aapt2 -type f | head -1)
           mkdir -p out && cp "$A" out/aapt2
