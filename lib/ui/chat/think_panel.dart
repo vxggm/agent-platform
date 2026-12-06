@@ -42,12 +42,6 @@ class _ThinkPanelState extends State<ThinkPanel>
   bool _isProgrammaticScroll = false;
   int _expandSession = 0;
 
-  /// 标题 shimmer 动画（流式中缓慢呼吸）。
-  late final AnimationController _shimmer = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-  )..repeat(reverse: true);
-
   @override
   void initState() {
     super.initState();
@@ -77,7 +71,6 @@ class _ThinkPanelState extends State<ThinkPanel>
 
   @override
   void dispose() {
-    _shimmer.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -167,9 +160,10 @@ class _ThinkPanelState extends State<ThinkPanel>
                     ),
                     const SizedBox(width: 8),
                     _ThinkingTitle(
+                      text: '思考过程',
                       streaming: widget.isStreaming,
-                      shimmer: _shimmer,
                       color: widget.isStreaming ? AColors.accent : AColors.muted,
+                      highlightColor: AColors.accent,
                     ),
                     if (!_expanded && preview.isNotEmpty) ...[
                       Padding(
@@ -177,14 +171,9 @@ class _ThinkPanelState extends State<ThinkPanel>
                         child: Text('·', style: TextStyle(color: AColors.faint)),
                       ),
                       Expanded(
-                        child: Text(
-                          preview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AColors.muted.withValues(alpha: 0.7),
-                          ),
+                        child: _PreviewTicker(
+                          text: preview,
+                          isStreaming: widget.isStreaming,
                         ),
                       ),
                     ],
@@ -252,26 +241,165 @@ class _ThinkPanelState extends State<ThinkPanel>
   }
 }
 
-/// 标题文字：固定「思考过程」，流式中带轻微透明度呼吸（shimmer）。
-class _ThinkingTitle extends AnimatedWidget {
+/// 标题文字：固定「思考过程」。
+///
+/// 【49 版 shimmer（原样移植）】不是透明度呼吸，而是**一道高光横扫文字**：
+///   ShaderMask + LinearGradient（透明→主色→透明）从 -1.9 扫到 +1.0，
+///   1400ms 一轮；非流式时只返回纯文本，不挂动画。
+class _ThinkingTitle extends StatefulWidget {
   const _ThinkingTitle({
+    required this.text,
     required this.streaming,
-    required Animation<double> shimmer,
     required this.color,
-  }) : super(listenable: shimmer);
+    required this.highlightColor,
+  }) : super();
 
+  final String text;
   final bool streaming;
   final Color color;
+  final Color highlightColor;
+
+  @override
+  State<_ThinkingTitle> createState() => _ThinkingTitleState();
+}
+
+class _ThinkingTitleState extends State<_ThinkingTitle>
+    with SingleTickerProviderStateMixin {
+  static const double _bandWidth = 0.9;
+  static const double _pathStart = -1.0 - _bandWidth;
+  static const double _pathEnd = 1.0;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.streaming) _controller.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThinkingTitle old) {
+    super.didUpdateWidget(old);
+    if (old.streaming == widget.streaming) return;
+    if (widget.streaming) {
+      _controller.repeat();
+    } else {
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final v = (listenable as Animation<double>).value;
-    return Text(
-      '思考过程',
-      style: TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w500,
-        color: streaming ? color.withValues(alpha: 0.55 + 0.45 * v) : color,
+    final style = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      color: widget.color,
+    );
+    final text = Text(widget.text, style: style);
+    if (!widget.streaming) return text;
+    return AnimatedBuilder(
+      animation: _controller,
+      child: text,
+      builder: (context, child) {
+        final start =
+            _pathStart + (_pathEnd - _pathStart) * _controller.value;
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            child!,
+            IgnorePointer(
+              child: ExcludeSemantics(
+                child: ShaderMask(
+                  blendMode: BlendMode.srcIn,
+                  shaderCallback: (bounds) => LinearGradient(
+                    begin: Alignment(start, 0),
+                    end: Alignment(start + _bandWidth, 0),
+                    colors: [
+                      Colors.transparent,
+                      widget.highlightColor.withValues(alpha: 0.95),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.5, 1.0],
+                  ).createShader(bounds),
+                  child: Text(
+                    widget.text,
+                    style: style.copyWith(color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+/// 【预览文本平滑滚动（49 版 _ThinkingPreviewTicker 简化移植）】
+///
+/// 折叠态的预览文字随流式更新平滑滑向尾部（160ms easeOut），
+/// 而不是静态截断 —— 让"思考在动"这件事一眼可见。
+class _PreviewTicker extends StatefulWidget {
+  const _PreviewTicker({required this.text, required this.isStreaming});
+  final String text;
+  final bool isStreaming;
+
+  @override
+  State<_PreviewTicker> createState() => _PreviewTickerState();
+}
+
+class _PreviewTickerState extends State<_PreviewTicker> {
+  final ScrollController _controller = ScrollController();
+  bool _scheduled = false;
+
+  @override
+  void didUpdateWidget(covariant _PreviewTicker old) {
+    super.didUpdateWidget(old);
+    if (widget.isStreaming && widget.text != old.text) _scrollToEnd();
+  }
+
+  void _scrollToEnd() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted || !_controller.hasClients) return;
+      final p = _controller.position;
+      if (!p.hasContentDimensions) return;
+      if (p.pixels == p.maxScrollExtent) return;
+      p.animateTo(
+        p.maxScrollExtent,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      controller: _controller,
+      scrollDirection: Axis.horizontal,
+      physics: const NeverScrollableScrollPhysics(),
+      child: Text(
+        widget.text,
+        maxLines: 1,
+        style: TextStyle(fontSize: 12, color: AColors.muted.withValues(alpha: 0.7)),
       ),
     );
   }
