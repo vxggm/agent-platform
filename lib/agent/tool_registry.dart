@@ -72,7 +72,15 @@ class ToolRegistry {
   });
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
-  final String workspaceDir;
+  String workspaceDir;
+
+  /// 【2026-12-07】重新绑定工作区（用户在加号里切换自定义工作区）。
+  /// 路径类工具的下一次 resolve 会用新根目录；终端下一次 run 时也会
+  /// 由 ProotTerminal.projectDir 读最新的 workspaceDir（见 main 注入）。
+  void rebindWorkspace(String path) {
+    if (path.isEmpty) return;
+    workspaceDir = path;
+  }
 
   /// 终端执行器（null = 平台不支持，terminal 工具不可用）。
   final TerminalExecutor? terminal;

@@ -13,6 +13,7 @@
 //   SSE 每几毫秒就来一个 chunk，直接 setState 会把 UI 打满。
 //   这里用 16ms（约 60fps）合并一次通知，肉眼完全流畅。
 import 'dart:async';
+import 'dart:io' show Directory;
 
 import 'package:flutter/foundation.dart';
 
@@ -73,55 +74,122 @@ class ChatController extends ChangeNotifier {
             's${DateTime.now().microsecondsSinceEpoch}',
         sessionTitle = title ?? '新对话';
 
-  /// 【会话工作区（主人 2026-12-05 定案）】
+  /// 【会话工作区（主人 2026-12-07 升级：自定义工作区 + 保缓存）】
   ///
-  /// 每个对话绑定一个默认工作目录，用于：
+  /// 每个对话绑定一个工作目录，用于：
   ///   · 终端启动时的初始 cwd
-  ///   · 写入 system prompt，让模型知道“我在哪”
+  ///   · 工具读写文件的根目录
   ///
-  /// 【为什么是可变的】
-  ///   构造时还拿不到 path_provider（异步），
-  ///   所以先为空，由 [ensureWorkspace] 首次进入会话时异步计算并缓存。
+  /// 【2026-12-07 关键改造：不再写进 system prompt】
+  ///   工作区路径以前拼进 systemPrompt，每会话不同 → systemPrompt 每次变，
+  ///   prompt cache 全部失效（主人明确指出「提示词跟着发导致缓存丢失」）。
+  ///   现在照二代做法：工作区信息作为**一条补充消息**（workspace-context）
+  ///   注入 messages，systemPrompt 保持恒定 → 缓存命中。
+  ///
+  /// 【自定义工作区】
+  ///   _customWorkspace != null 时用它（用户在加号里绑定），
+  ///   否则用默认会话工作区（WorkspaceStore.forSession）。
   String? _workspacePath;
+
+  /// 用户自定义绑定的工作区（null = 用默认会话工作区）。
+  String? _customWorkspace;
 
   /// 当前会话工作区的绝对路径（null = 尚未初始化）。
   String? get workspacePath => _workspacePath;
 
-  /// 确保工作区目录存在并缓存路径（幂等，可重复调）。
+  /// 是否用了自定义工作区（UI 显示用）。
+  bool get hasCustomWorkspace =>
+      _customWorkspace != null && _customWorkspace!.isNotEmpty;
+
+  /// 绑定自定义工作区（用户在加号里选目录）。
   ///
-  /// 【为什么要幂等并缓存】
-  ///   send() 每次都会调它（拿最新路径拼提示词），
-  ///   如果每次都重新 await path_provider + mkdir，
-  ///   首字节延迟会变可见。缓存后只算一次。
+  /// 切换后：
+  ///   1. 更新终端 cwd / 工具根目录（_workspacePath）
+  ///   2. 注入一条「工作区已更新」提示消息，让 AI 知道路径变了
+  Future<void> bindWorkspace(String path) async {
+    final dir = Directory(path);
+    if (!dir.existsSync()) {
+      try {
+        await dir.create(recursive: true);
+      } catch (_) {}
+    }
+    _customWorkspace = path;
+    _workspacePath = path;
+    // 重建工具注册表的工作区根（终端/文件工具指向新目录）
+    _agentRegistry?.rebindWorkspace(path);
+    // 注入「工作区已更新」补充消息（不进正规历史，仅本轮发给 AI）
+    _workspaceChangedNotice = path;
+    notifyListeners();
+  }
+
+  /// 恢复默认会话工作区（取消自定义绑定）。
+  Future<void> resetWorkspace() async {
+    _customWorkspace = null;
+    _workspacePath = null;
+    await ensureWorkspace();
+    _agentRegistry?.rebindWorkspace(_workspacePath ?? '');
+    _workspaceChangedNotice = _workspacePath ?? '';
+    notifyListeners();
+  }
+
+  /// 本轮是否要发「工作区已更新」提示（发完清空）。
+  String? _workspaceChangedNotice;
+
+  /// 确保工作区目录存在并缓存路径（幂等，可重复调）。
   Future<String> ensureWorkspace() async {
     final cached = _workspacePath;
     if (cached != null && cached.isNotEmpty) return cached;
-    // 【复用现有 WorkspaceStore】
-    //   项目已有会话级工作区管理（lib/data/workspace_store.dart），
-    //   每会话一个目录、可重命名、可列表人手切换，
-    //   没必要另写一套。不存在时 forSession 会自动创建。
+    if (_customWorkspace != null && _customWorkspace!.isNotEmpty) {
+      _workspacePath = _customWorkspace;
+      return _customWorkspace!;
+    }
     final ws = await WorkspaceStore.instance.forSession(sessionId);
     _workspacePath = ws.path;
     return ws.path;
   }
 
-  /// 本会话的完整 system prompt（用户配置 + 工作区说明）。
+  /// 本会话的 system prompt（用户配置 + **全局恒定**的工具链说明）。
   ///
-  /// 【为什么不直接改 config.systemPrompt】
-  ///   config 是全局配置，改它会污染所有会话；
-  ///   而工作区是每会话不同的。
-  ///   所以这里只在发请求时拼一份带工作区的临时配置。
+  /// 【2026-12-07 保缓存关键】工作区路径**不再**进这里！
+  ///   以前每会话路径不同 → systemPrompt 变化 → prompt cache 全部失效。
+  ///   现在只放全局恒定的工具链段（所有会话都一样），工作区信息改走
+  ///   [_workspaceContextMessage] 补充消息。systemPrompt 稳定 → 缓存命中。
   ProviderConfig buildConfigWithWorkspace() {
-    final section = _workspacePromptSection(_workspacePath ?? '');
     final toolchainSection = _toolchainPromptSection();
-    final all = <String>[
-      if (section.isNotEmpty) section,
-      if (toolchainSection.isNotEmpty) toolchainSection,
-    ].join('\n\n');
-    if (all.isEmpty) return config;
+    if (toolchainSection.isEmpty) return config;
     final base = config.systemPrompt ?? '';
-    final merged = base.isEmpty ? all : '$base\n\n$all';
+    final merged = base.isEmpty ? toolchainSection : '$base\n\n$toolchainSection';
     return config.copyWith(systemPrompt: merged);
+  }
+
+  /// 工作区补充消息（二代 workspace-context 机制的等价物）。
+  ///
+  /// 【为什么要单独一条消息而不是拼进 systemPrompt】
+  ///   主人明确指出「提示词跟着工作区发，导致缓存丢失」。
+  ///   工作区路径每会话/每次绑定都不同，放 systemPrompt 会让 prompt cache
+  ///   每次失效。改成一条独立的 user 消息附在历史最前：
+  ///     · systemPrompt 恒定 → 缓存稳定
+  ///     · 二代也是把 workspace 作为 `application/vnd.workspace-context+xml`
+  ///       附件注入（见 reference/.../BubbleUserMessageComposable.dart:690），
+  ///       本质是「补充信息消息」，不是系统提示词。
+  ///
+  /// 【每次都发】即使路径没变也发（内容固定 → 这部分也能被缓存），
+  /// 【切换时】把「工作区已更新」的提示并入这条，让 AI 知道路径变了。
+  UIMessage? _workspaceContextMessage() {
+    final path = _workspacePath;
+    if (path == null || path.isEmpty) return null;
+    final changed = _workspaceChangedNotice != null;
+    _workspaceChangedNotice = null; // 一次性
+    final notice = changed
+        ? '\n\nThe workspace has just been changed to this directory. '
+            'Use the NEW path above from now on.'
+        : '';
+    final text = '''
+[Workspace context — supplementary info, not a user request]
+Current working directory: $path
+All relative file paths resolve against it. The terminal already starts here.
+Deliverables the user should see go in this directory.$notice''';
+    return UIMessage(role: MessageRole.user, parts: [TextPart(text)]);
   }
 
   /// 工具链全局目录段（第二全局共享目录）。
@@ -964,14 +1032,18 @@ Rules:
     final gen = ++_streamGen;
 
     try {
-      // 3. 组请求消息（历史 + 本轮）
-      final history = _messages
-          .where((m) => m.id != assistantId)
-          .map((m) => m.message)
-          .toList();
+      // 3. 组请求消息（工作区补充消息 + 历史 + 本轮）
+      // 【2026-12-07 保缓存】工作区信息作为独立补充消息放最前，
+      //   不进 systemPrompt（systemPrompt 恒定 → prompt cache 命中）。
+      final ctxMsg = _workspaceContextMessage();
+      final history = <UIMessage>[
+        if (ctxMsg != null) ctxMsg,
+        ..._messages
+            .where((m) => m.id != assistantId)
+            .map((m) => m.message),
+      ];
 
-      // 4. 订阅流
-      // 同样注入工作区提示词
+      // 4. 订阅流（systemPrompt 已无工作区路径，稳定）
       final stream = _client.stream(history, buildConfigWithWorkspace());
       // 提到字段层，让 stop() 也能完成它（否则中断后 send 永远不返回）
       final completer = Completer<void>();
@@ -1117,7 +1189,11 @@ Rules:
     //   中转站超限后静默丢图 —— 这就是「第二次收不到」的另一半原因。
     //   只让「当前这一条」带图，历史里的图缩成一行文字说明。
     //   （模型需要重新看图时，会自己 read 工作区里的文件）
+    final ctxWire = _workspaceContextMessage();
     final history = <Map<String, dynamic>>[
+      // 【2026-12-07 保缓存】工作区补充消息放最前，不进 systemPrompt。
+      if (ctxWire != null)
+        {'role': 'user', 'content': ctxWire.textContent},
       for (final m in _messages)
         if (m.id != assistantId && (!hasLastUser || m.id != lastUserMsg.id))
           _toWireMessage(m, includeImages: false),

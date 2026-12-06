@@ -54,6 +54,12 @@ class ChatToolsActions {
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
 
+  /// 【2026-12-07】绑定自定义工作区（替代死磕内置工作区）。
+  final VoidCallback? onBindWorkspace;
+
+  /// 当前工作区描述（显示用，如「/sdcard/项目」或「默认会话工作区」）。
+  final String? workspaceLabel;
+
   /// 搜索本会话的消息（手机端侧边跳转轨道隐藏后的入口）。
   final VoidCallback? onSearchMessages;
 
@@ -243,8 +249,18 @@ class _ToolsSheetState extends State<_ToolsSheet>
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 children: [
+                  // 【2026-12-07】自定义工作区入口（放最前，最常用）
                   _StaggerRow(
                     index: 0,
+                    child: _Row(
+                      icon: Icons.folder_open_outlined,
+                      label: '绑定工作区',
+                      subtitle: widget.workspaceLabel ?? '点此选择自定义工作目录',
+                      onTap: widget.actions.onBindWorkspace,
+                    ),
+                  ),
+                  _StaggerRow(
+                    index: 1,
                     child: _Row(
                       icon: Icons.search,
                       label: '搜索消息',

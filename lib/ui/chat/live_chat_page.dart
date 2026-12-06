@@ -443,6 +443,30 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
+        // 【2026-12-07】绑定自定义工作区（二代同款，不再死磕内置工作区）
+        onBindWorkspace: () async {
+          Navigator.of(context).pop(); // 先关工具面板
+          try {
+            final dir = await getDirectoryPath();
+            if (dir == null || dir.isEmpty) return;
+            await c.bindWorkspace(dir);
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('工作区已切换：$dir\n下次发消息起，AI 会使用新目录。'),
+                duration: const Duration(seconds: 5),
+              ),
+            );
+          } catch (e) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('绑定工作区失败：$e')),
+            );
+          }
+        },
+        workspaceLabel: c.hasCustomWorkspace
+            ? (c.workspacePath ?? '自定义工作区')
+            : '默认会话工作区（点此可换）',
         // 【2026-12-06 修「终端控制点不开」】
         //   onOpenTerminal 一直没传（null），点了没反应。
         //   现在 push TerminalPage：持久化模式下它自己接管常驻 shell，
