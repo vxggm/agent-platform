@@ -83,7 +83,9 @@ class DesktopPersistentShell implements TerminalExecutor {
     if (_starting) return false;
     _starting = true;
     try {
-      final args = Platform.isWindows ? <String>[] : <String>['-i'];
+      final args = Platform.isWindows
+          ? <String>['/Q'] // /Q = 关闭命令回显，避免输出里混入 "C:\path>"
+          : <String>['-i'];
       final p = await Process.start(
         _shell,
         args,
@@ -213,9 +215,17 @@ class DesktopPersistentShell implements TerminalExecutor {
     _pendingDone = done;
     _pendingOut.clear();
 
-    // 哨兵行：先 echo 标记，再 echo 退出码（分开更稳，避免被命令输出污染）
+    // 哨兵行。
+    //
+    // 【Windows 的坑（2026-12-05 修）】
+    //   cmd.exe 里 `echo X & echo %errorlevel%` 的 %errorlevel% 会在
+    //   **整行解析时**就展开（在命令执行之前），拿到的永远是旧值。
+    //   必须用 `call echo` 触发二次展开，或用 `%%errorlevel%%` 转义延迟。
+    //   这里用 call echo（cmd 标准惯用法），保证拿到刚跑完那条命令的退出码。
+    //
+    //   Linux/macOS：$? 在 shell 里是执行时求值，没有这个问题，原样保留。
     final marker = Platform.isWindows
-        ? 'echo $sentinel & echo __SHX_EXIT_%errorlevel%__'
+        ? 'echo $sentinel & call echo __SHX_EXIT_%%errorlevel%%__'
         : 'echo $sentinel; echo __SHX_EXIT_\$?__';
     try {
       p.stdin.writeln(command);
@@ -246,9 +256,7 @@ class DesktopPersistentShell implements TerminalExecutor {
   }
 
   @override
-  bool get isAvailable => !Platform.isWindows
-      ? (Platform.isLinux || Platform.isMacOS)
-      : true;
+  bool get isAvailable => Platform.isLinux || Platform.isMacOS || Platform.isWindows;
 
   @override
   String get diagnostics {
