@@ -7,14 +7,15 @@
 //   2. 外层容器：圆角 24dp + 1dp Line(alpha .5) 描边。
 //   3. 容器内 Column padding(h=8, v=4)，元素间距 2dp（比旧版更紧凑）。
 //   4. 输入框：最多 5 行高（maxHeightInLines=5），指示线全透明，容器色全透明。
-//   5. 底部工具条：左侧可横滑区（附件 / 模型 / 思考 / 定位），右侧发送。
+//   5. 底部工具条：左侧可横滑区（附件 / 模型 / 定位），右侧发送。
+//      【2026-12-07】思考已移入模型选择弹层，不再占输入区空间。
 //   6. 发送按钮三态：
 //        busy  → DangerSoft 底 + Danger 图标（Close，停止）
 //        empty → SurfaceAlt 底 + Faint 图标（ArrowUpward）
 //        ready → Accent 底 + 白图标（ArrowUpward）
 //      尺寸 30dp 正圆，图标 18dp。
-//   7. 全屏编辑器：composer 聚焦时出现全屏按钮，点开弹 0.9 屏高、
-//      32dp 圆角的编辑面板。
+//   7. 就地展开：聚焦时出现展开按钮（expand_more），点它输入框就地拉高
+//      （二代 49 版同款 minLines 1↔10 / maxLines 5↔16），不再弹 dialog。
 //
 // 【交互差异（有意保留 Android 侧行为）】
 //   · 发送按钮短按发送、长按「发送但不请求回答」。
@@ -94,6 +95,15 @@ class _AgentComposerState extends State<AgentComposer> {
   final _focusNode = FocusNode();
   bool _focused = false;
 
+  /// 【二代 49 版同款】输入框就地展开（不是弹 dialog）。
+  /// 真源 composer_chrome.dart:105-106：minLines 1→10，maxLines 5→16。
+  bool _inputExpanded = false;
+
+  void _toggleInputExpansion() {
+    setState(() => _inputExpanded = !_inputExpanded);
+    _focusNode.requestFocus(); // 真源 145 行：展开后保持焦点
+  }
+
   @override
   void initState() {
     super.initState();
@@ -162,97 +172,14 @@ class _AgentComposerState extends State<AgentComposer> {
                 ),
               ),
             ),
-            // ⚠ 全屏编辑器不放在这个 Stack 里！
-            // 这个 Stack 的高度只有「输入框 + 工具条」那么高，
-            // Positioned.fill 会被压成一条，看起来就是「全屏编辑有 bug」。
-            // 改成 showDialog 走独立路由，覆盖整屏才正常。
           ],
         );
       },
     );
   }
 
-  /// 全屏编辑：0.9 屏高 + 32dp 圆角面板。
-  ///
-  /// 【为什么用 showDialog 而不是内嵌 Stack】
-  ///   composer 自身在页面底部，宽度满屏但高度只有 ~100px。
-  ///   之前把面板 Positioned.fill 塞进它的 Stack，等于把面板压成 100px 高，
-  ///   键盘一弹就整块被顶飞。走 dialog 路由后布局与 composer 完全解耦。
-  Future<void> _openFullScreenEditor() async {
-    // 先收键盘，避免 dialog 在键盘顶起时跳位置
-    _focusNode.unfocus();
-
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.32),
-      useSafeArea: false,
-      builder: (ctx) {
-        final maxH = MediaQuery.of(ctx).size.height * 0.9;
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Container(
-            constraints: BoxConstraints(
-              maxHeight: maxH,
-              minHeight: maxH * 0.55,
-            ),
-            decoration: BoxDecoration(
-              color: AColors.surface,
-              borderRadius: BorderRadius.circular(32),
-            ),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      '全屏编辑',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AColors.ink,
-                      ),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      child: Text(
-                        '完成',
-                        style: TextStyle(color: AColors.accent),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Flexible(
-                  child: TextField(
-                    controller: widget.controller,
-                    autofocus: true,
-                    maxLines: null,
-                    expands: true,
-                    textAlignVertical: TextAlignVertical.top,
-                    keyboardType: TextInputType.multiline,
-                    cursorColor: AColors.accent,
-                    style: TextStyle(fontSize: 15, color: AColors.ink),
-                    decoration: InputDecoration(
-                      border: InputBorder.none,
-                      hintText: widget.hintText,
-                      hintStyle: TextStyle(fontSize: 15, color: AColors.faint),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-
-    // 关掉面板后把焦点还回原输入框（方便继续打字）
-    if (mounted) _focusNode.requestFocus();
-  }
+  /// 【已移除】全屏 dialog 编辑（2026-12-07 换成二代 49 版就地展开，
+  /// 见 _inputRow / _toggleInputExpansion）。不再弹 dialog。
 
   /// 外层容器：圆角 24dp + 1dp Line(alpha .5) 描边 + Surface 底色。
   Widget _containerBox() {
@@ -278,46 +205,55 @@ class _AgentComposerState extends State<AgentComposer> {
     );
   }
 
-  /// 输入行：最多 5 行，聚焦时右侧出现全屏按钮。
+  /// 输入行：二代 49 版就地展开（minLines 1↔10 / maxLines 5↔16）。
   Widget _inputRow() {
+    // 真源 composer_chrome.dart:105-106
+    final minLines = _inputExpanded ? 10 : 1;
+    final maxLines = _inputExpanded ? 16 : 5;
+    // 未展开时用 ConstrainedBox 限高（老行为，约 5×22=110）；
+    // 展开后直接让 minLines/maxLines 撑高，不再限死。
+    final field = TextField(
+      controller: widget.controller,
+      focusNode: _focusNode,
+      maxLines: maxLines,
+      minLines: minLines,
+      keyboardType: TextInputType.multiline,
+      textInputAction: TextInputAction.newline,
+      textCapitalization: TextCapitalization.sentences,
+      cursorColor: AColors.accent,
+      style: TextStyle(fontSize: 15, color: AColors.ink),
+      decoration: InputDecoration(
+        isDense: true,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: 10,
+        ),
+        hintText: widget.hintText,
+        hintStyle: TextStyle(fontSize: 15, color: AColors.faint),
+      ),
+    );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
-          child: ConstrainedBox(
-            // maxHeightInLines = 5：约 5 × 22 = 110，留一行余量给中文字形
-            constraints: const BoxConstraints(minHeight: 40, maxHeight: 120),
-            child: TextField(
-              controller: widget.controller,
-              focusNode: _focusNode,
-              maxLines: null,
-              minLines: 1,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              textCapitalization: TextCapitalization.sentences,
-              cursorColor: AColors.accent,
-              style: TextStyle(fontSize: 15, color: AColors.ink),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 10,
+          child: _inputExpanded
+              ? field
+              : ConstrainedBox(
+                  // 未展开：maxHeight 约 5 行，留一行余量给中文字形
+                  constraints: const BoxConstraints(minHeight: 40, maxHeight: 120),
+                  child: field,
                 ),
-                hintText: widget.hintText,
-                hintStyle: TextStyle(fontSize: 15, color: AColors.faint),
-              ),
-            ),
-          ),
         ),
-        // 只有聚焦且非小窗才显示全屏按钮
-        if (_focused && !widget.floatingMode)
+        // 展开/收起按钮（二代 ThemeComposerTextEditor 同款，旋转箭头）。
+        // 聚焦或非小窗时显示；展开后始终显示以便收起。
+        if ((_focused || _inputExpanded) && !widget.floatingMode)
           _ActionIconButton(
-            onTap: _openFullScreenEditor,
-            icon: Icons.fullscreen,
-            tooltip: '全屏编辑',
+            onTap: _toggleInputExpansion,
+            icon: _inputExpanded ? Icons.expand_less : Icons.expand_more,
+            tooltip: _inputExpanded ? '收起输入框' : '展开输入框',
           ),
       ],
     );
