@@ -118,11 +118,11 @@ dependencies:
   # ---- 会话迁移包（zip 导入导出，照一代 MigrationExporter）----
   archive: ^4.0.2
 
-  # ---- JS 插件引擎（AI use_skill 技能，QuickJS 全平台含 Web）----
-  # 用 jsf 而不是 flutter_js：flutter_js 的 kotlin-android 插件在
-  # Flutter 3.50 / AGP 9.3 下 JVM target 1.8≠11 编译失败（真机云构建实测）。
-  # jsf 全平台支持（Android/iOS/桌面/Web），eval() 自动转 Dart 值。
-  jsf: ^1.2.1
+  # ---- JS 插件引擎（AI use_skill 技能，纯 Dart 全平台通用）----
+  # 演进：flutter_js（Kotlin JVM target 编译失败）→ jsf（Windows arm64 无 DLL）
+  # → js_interpreter：纯 Dart 零原生依赖，Android/iOS/桌面/Web 全平台通吃，
+  #    包括 Windows arm64（jsf 在这里只带 x64 DLL 会 fail）。功能不缺失。
+  js_interpreter: ^0.0.5
 
 dev_dependencies:
   flutter_test:

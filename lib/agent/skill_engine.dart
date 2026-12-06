@@ -6,17 +6,17 @@
 //   核心 = 每个技能一个目录（manifest.json + main.js），QuickJS 引擎执行，
 //   main.js 定义 run(params) 函数，宿主把 params 注入后取回 JSON 结果。
 //
-// 二代实现：jsf —— QuickJS 引擎，**全平台通用**（Android/iOS/桌面/Web），
-//   主人 2026-12-07 明确要求「JS 全平台通用」。
-//   （原 flutter_js 在 Flutter 3.50/AGP9.3 下 Kotlin JVM target 冲突编译失败，
-//     已换成 jsf；jsf eval() 自动把 JS 对象转 Dart Map。）
+// 二代实现：js_interpreter —— **纯 Dart 零原生** JS 引擎，全平台通用
+//   （Android/iOS/桌面含 Windows arm64/Web），主人 2026-12-07 要求「JS 全平台
+//   通用 + 功能不缺失」。演进：flutter_js（Kotlin JVM target 编译失败）→
+//   jsf（Windows arm64 无 DLL）→ js_interpreter（纯 Dart，无原生 DLL 问题）。
 //
 // 【技能目录】<appSupport>/skills/<id>/manifest.json + main.js
 //   首次运行释放两个内置示例（text_tools / json_tools），之后用户可自行增删。
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:jsf/jsf.dart';
+import 'package:js_interpreter/js_interpreter.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// 技能清单（manifest.json）。
@@ -47,7 +47,7 @@ class SkillManifest {
 class _LoadedSkill {
   _LoadedSkill(this.manifest, this.runtime);
   final SkillManifest manifest;
-  final JsRuntime runtime;
+  final JSInterpreter runtime;
 }
 
 /// 技能管理器（单例，懒加载）。
@@ -88,12 +88,11 @@ class SkillManager {
           final mainFile = File('${e.path}/${manifest.main}');
           if (!await mainFile.exists()) continue;
           final js = await mainFile.readAsString();
-          final rt = JsRuntime();
+          final rt = JSInterpreter();
           try {
-            // jsf：execInitScript 定义脚本里的函数（run 等）。
-            rt.execInitScript(js);
+            // js_interpreter：eval 执行脚本，定义里面的 run 函数。
+            rt.eval(js);
           } catch (_) {
-            rt.dispose();
             continue; // 脚本语法错，跳过这个技能
           }
           _skills[manifest.id] = _LoadedSkill(manifest, rt);
@@ -121,8 +120,9 @@ class SkillManager {
       });
     }
     try {
-      // jsf：eval 返回 Dart 值。让 JS 端 JSON.stringify，拿到纯字符串再回传。
-      // params 用 jsonEncode 拼成 JS 对象字面量（JSON 是合法 JS）。
+      // js_interpreter：evalAsyncToDart 返回 Dart 值。
+      // params 用 jsonEncode 拼成 JS 对象字面量（JSON 是合法 JS），
+      // JS 端 JSON.stringify 成字符串，拿到纯字符串直接回传。
       final rt = skill.runtime;
       final paramsJs = jsonEncode(params);
       final expr = '(function(){'
@@ -130,7 +130,7 @@ class SkillManager {
           'var r = run($paramsJs);'
           'return (typeof r === "string") ? r : JSON.stringify(r);'
           '})()';
-      final res = rt.eval(expr);
+      final res = await rt.evalAsyncToDart(expr);
       if (res is String) return res;
       return jsonEncode(res);
     } catch (e) {
