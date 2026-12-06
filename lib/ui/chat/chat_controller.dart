@@ -410,6 +410,9 @@ Rules:
   ToolRegistry? _agentRegistry;
   AgentLoop? _agentLoop;
 
+  /// 公开只读入口（终端页要拿 ProotTerminal 接管常驻 shell）。
+  ToolRegistry? get agentRegistry => _agentRegistry;
+
   /// 注入工具注册表（main.dart 在部署 native 后调用）。
   /// null = 本会话没有 Agent 能力，纯流式。
   void attachAgentRegistry(ToolRegistry registry) {

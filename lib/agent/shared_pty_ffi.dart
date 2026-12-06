@@ -203,6 +203,50 @@ class SharedTerminal implements TerminalExecutor {
   /// 当前前台会话（用户正在看的那个）。null = 没开。
   PtySession? foreground;
 
+  /// 启动一条**交互式** shell 的常驻 pty（持久化终端用）。
+  ///
+  /// 【和 _runOneShot 的区别】
+  ///   _runOneShot 传的是「命令」→ 跑完就退出；
+  ///   这里传空命令 → init-sandbox.sh 起交互 shell，pty 一直活着。
+  ///   调用方（PersistentShell）持有返回的 PtySession 直到主动 restart。
+  ///
+  /// 返回 null = 启动器未注入 / pty 开失败。
+  PtySession? spawnInteractive({int cols = 80, int rows = 24}) {
+    final mk = _launcher;
+    if (mk == null) return null;
+    final TerminalLauncher l;
+    try {
+      l = mk(''); // 空命令 = 交互 shell 模式
+    } catch (_) {
+      return null;
+    }
+    final master = _bind.open();
+    if (master < 0) return null;
+
+    final exe = _cStr(l.executable);
+    final argv = _cPtrArray([
+      _cStr(l.executable),
+      for (final a in l.args) _cStr(a),
+      ffi.nullptr,
+    ]);
+    final cwd = _cStr(l.cwd);
+    final env = l.env == null
+        ? ffi.nullptr
+        : _cPtrArray([
+            for (final e in l.env!.entries) _cStr('${e.key}=${e.value}'),
+            ffi.nullptr,
+          ]);
+
+    final pid = _bind.spawn(master, exe, argv, cwd, env);
+    if (pid < 0) return null;
+
+    final s = PtySession._(_bind, master, pid, _lib);
+    s.resize(rows, cols);
+    // 让 run() 的旧路径也复用这条会话（AI 与用户同一条 shell）
+    foreground = s;
+    return s;
+  }
+
   @override
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     final session = foreground;

@@ -17,7 +17,11 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:provider/provider.dart';
 
+import '../../agent/persistent_shell.dart';
+import '../../agent/proot_terminal.dart';
+import '../chat/chat_controller.dart';
 import '../../native/terminal_backend.dart';
 import 'ansi_parser.dart';
 import 'ansi_screen.dart';
@@ -56,28 +60,107 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 原始输出累积（用于「复制全部」）。
   final StringBuffer _rawLog = StringBuffer();
 
+  /// 是否走持久化 shell（有 ProotTerminal 且 pty 可用）。
+  bool _persistent = false;
+
   @override
   void initState() {
     super.initState();
     _parser.onReply = (reply) {
       // 设备状态查询 / CPR 回报：写回 PTY
-      widget.backend.write(reply);
+      _write(reply);
     };
     _parser.onTitle = (title) {
       // OSC 标题：只打印到调试，不改 App 标题（避免被程序乱改）
     };
 
-    _stateSub = widget.backend.stateStream.listen((s) {
-      if (mounted) setState(() => _state = s);
-    });
+    // 【持久化优先（2026-12-05）】有 proot 终端就接管常驻 shell：
+    //   关掉页面 shell 不死，AI 和用户共用同一条。
+    final proot = _prootFromContext();
+    if (proot != null) {
+      _persistent = true;
+      _bindPersistent(proot);
+    } else {
+      // 旧路径（桌面 / 无 proot）
+      _stateSub = widget.backend.stateStream.listen((s) {
+        if (mounted) setState(() => _state = s);
+      });
+      _outSub = widget.backend.outputStream.listen((chunk) {
+        _rawLog.write(chunk);
+        _parser.feed(chunk);
+        _viewKey.currentState?.markDirty();
+      });
+      _bootstrap();
+    }
+  }
 
-    _outSub = widget.backend.outputStream.listen((chunk) {
+  /// 从 ChatController 拿 ProotTerminal（main 里 attachAgentRegistry 注入）。
+  ///
+  /// 【为什么不用 Provider<ToolRegistry>】
+  ///   ToolRegistry 不是 ChangeNotifier，走的是 controller.attachAgentRegistry。
+  ///   ChatController 本身是 Provider 提供的（LiveChatPage 已经在 watch 它）。
+  ProotTerminal? _prootFromContext() {
+    try {
+      final c = context.read<ChatController>();
+      final t = c.agentRegistry?.terminal;
+      return t is ProotTerminal ? t : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 绑定常驻 shell：回放历史 + 接实时流。
+  void _bindPersistent(ProotTerminal proot) {
+    final shell = PersistentShell.instance;
+    // ① 先回放历史（重开页面不空白）
+    final hist = shell.snapshot;
+    if (hist.isNotEmpty) {
+      _rawLog.write(hist);
+      _parser.feed(hist);
+    }
+    // ② 接实时流
+    _outSub = shell.outputStream.listen((chunk) {
       _rawLog.write(chunk);
       _parser.feed(chunk);
       _viewKey.currentState?.markDirty();
     });
+    _stateSub = shell.stateStream.listen((s) {
+      if (!mounted) return;
+      setState(() {
+        _state = switch (s) {
+          ShellState.running => TermSessionState.running,
+          ShellState.starting => TermSessionState.starting,
+          ShellState.error => TermSessionState.error,
+          ShellState.idle => TermSessionState.idle,
+        };
+      });
+    });
+    // ③ 启动（幂等：AI 已起过就直接接管）
+    setState(() => _state = TermSessionState.starting);
+    proot.ensurePersistent(cols: 80, rows: 24).then((ok) {
+      if (!mounted) return;
+      if (ok) {
+        // 启动后可能又有新输出（提示符），再补一次快照
+        final s2 = shell.snapshot;
+        if (s2.length > hist.length) {
+          _parser.feed(s2.substring(hist.length));
+          _viewKey.currentState?.markDirty();
+        }
+        setState(() => _state = TermSessionState.running);
+      } else {
+        setState(() => _state = TermSessionState.error);
+        _parser.feed('\r\n\u001b[31m持久化终端启动失败（检查 rootfs 是否已安装）\u001b[0m\r\n');
+      }
+    });
+  }
 
-    _bootstrap();
+  /// 统一写入口：持久化走 shell，否则走 backend。
+  void _write(String data) {
+    if (_persistent) {
+      PersistentShell.instance.write(data);
+    } else {
+      widget.backend.write(data);
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -95,7 +178,12 @@ class _TerminalPageState extends State<TerminalPage> {
   void dispose() {
     _stateSub?.cancel();
     _outSub?.cancel();
-    widget.backend.close();
+    // 【持久化关键（2026-12-05）】
+    //   持久化模式下**绝不 close**：pty 要活着，AI 和下次打开继续用同一条。
+    //   只取消本页订阅；shell 进程与缓冲由 PersistentShell 单例持有。
+    if (!_persistent) {
+      widget.backend.close();
+    }
     super.dispose();
   }
 
@@ -106,7 +194,7 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 快捷键条回调：把按键名映射成实际要发给 PTY 的字节。
   void _onExtraKey(String key, {required bool ctrl, required bool alt}) {
     final data = _keyToBytes(key, ctrl: ctrl, alt: alt);
-    if (data != null) widget.backend.write(data);
+    if (data != null) _write(data);
   }
 
   /// 键名 → 字节序列。对齐 Termux 的 keyCodes 表。
@@ -147,11 +235,69 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   void _onCtrlC() {
-    widget.backend.interrupt();
+    if (_persistent) {
+      PersistentShell.instance.interrupt();
+    } else {
+      widget.backend.interrupt();
+    }
   }
 
   Future<void> _onResize(int cols, int rows) async {
-    await widget.backend.resize(cols, rows);
+    if (_persistent) {
+      PersistentShell.instance.resize(cols, rows);
+    } else {
+      await widget.backend.resize(cols, rows);
+    }
+  }
+
+  /// 用户主动重启常驻 shell（清掉卡死的程序/恢复干净环境）。
+  Future<void> _restartShell() async {
+    final proot = _prootFromContext();
+    final shared = proot?.sharedTerminal;
+    if (proot == null || shared == null) return;
+    _clear();
+    await PersistentShell.instance.restart(shared);
+    if (mounted) {
+      _parser.feed('\r\n\u001b[32m[终端已重启]\u001b[0m\r\n');
+      _viewKey.currentState?.markDirty();
+    }
+  }
+
+  /// 用户直接输入一条命令发给常驻 shell。
+  Future<void> _sendCommandDialog() async {
+    final ctrl = TextEditingController();
+    final cmd = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: TermColors.chromeAlt,
+        title: const Text('发送命令到终端',
+            style: TextStyle(color: TermColors.fg, fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(color: TermColors.fg, fontSize: 13),
+          decoration: const InputDecoration(
+            hintText: '例如：cd /root && ls -la',
+            hintStyle: TextStyle(color: TermColors.hint),
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消', style: TextStyle(color: TermColors.muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('发送', style: TextStyle(color: TermColors.ok)),
+          ),
+        ],
+      ),
+    );
+    if (cmd == null || cmd.trim().isEmpty) return;
+    _write('$cmd\n');
+    // 让输入框重新获得焦点，方便继续敲
+    _viewKey.currentState?.markDirty();
   }
 
   // ============================================================
@@ -251,6 +397,22 @@ class _TerminalPageState extends State<TerminalPage> {
         ],
       ),
       actions: [
+        // 【用户控制终端：重启常驻 shell】
+        if (_persistent)
+          IconButton(
+            onPressed: _restartShell,
+            icon: const Icon(Icons.refresh, size: 18),
+            color: TermColors.muted,
+            tooltip: '重启终端（常驻 shell 重开）',
+          ),
+        // 【用户控制终端：直接发送一条命令】
+        if (_persistent)
+          IconButton(
+            onPressed: _sendCommandDialog,
+            icon: const Icon(Icons.send, size: 18),
+            color: TermColors.muted,
+            tooltip: '发送命令',
+          ),
         IconButton(
           onPressed: _zoomOut,
           icon: const Icon(Icons.text_decrease, size: 18),

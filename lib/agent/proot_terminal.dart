@@ -50,6 +50,7 @@ import 'dart:io';
 import 'package:flutter/services.dart' show rootBundle;
 
 import '../data/app_log.dart';
+import 'persistent_shell.dart';
 import 'shared_pty_ffi.dart';
 import 'tool_registry.dart' show TerminalExecutor;
 
@@ -483,17 +484,35 @@ class ProotTerminal implements TerminalExecutor {
     await _ensureBindDirs();
     await _ensureSandboxScript();   // ← 必须先有脚本才能进容器
 
-    // 【主通道：共享 pty（照一代 TerminalService.executeOnSharedPty）】
-    //   AI 的命令打进与用户终端 UI 相同的那条 pty：
-    //     · cwd 保留 —— 用户 cd 过后 AI 在同一目录，一代语义
-    //     · 用户实时看到 AI 在跑什么，可打断
-    //   没开过终端 UI / so 未部署 → 回退一次性 Process（旧路径）
+    // 【第一优先：持久化常驻 shell（2026-12-05 主人指令）】
+    //   pty 生命周期独立于 UI：用户关掉终端页后 shell 还活着，
+    //   cd / export / 已装工具全保留，AI 和用户在同一条 shell 里。
     final shared = this.shared;
     if (shared != null) {
-      return shared.run(command, timeoutMs: timeoutMs);
+      final shell = PersistentShell.instance;
+      if (!shell.isAlive) {
+        await shell.ensureStarted(shared);
+      }
+      if (shell.isAlive) {
+        return shell.run(command, timeoutMs: timeoutMs);
+      }
     }
     return _runViaProcess(command, timeoutMs);
   }
+
+  /// 供终端 UI 调用：确保常驻 shell 已启动（幂等）。
+  ///
+  /// 返回 true = 已在跑（UI 直接订阅 PersistentShell 即可）。
+  Future<bool> ensurePersistent({int cols = 80, int rows = 24}) async {
+    final shared = this.shared;
+    if (shared == null) return false;
+    await _ensureBindDirs();
+    await _ensureSandboxScript();
+    return PersistentShell.instance.ensureStarted(shared, cols: cols, rows: rows);
+  }
+
+  /// 供终端 UI 调用：拿到底层 SharedTerminal（restart 时要用）。
+  SharedTerminal? get sharedTerminal => shared;
 
   /// 进程路径：Process.start 起 init-sandbox.sh，收集 stdout/stderr，超时 SIGKILL。
   ///
