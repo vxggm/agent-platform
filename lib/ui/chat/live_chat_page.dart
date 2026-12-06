@@ -33,6 +33,7 @@ import 'chat_image_cache.dart';
 import 'tool_call_step.dart';
 import 'tool_group_grouper.dart';
 import 'tool_group_view.dart';
+import 'think_panel.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';
@@ -899,6 +900,13 @@ class _MsgBlockThinkTools extends _MsgBlock {
   final bool isLast;
 }
 
+/// 【49 版思考块】单段纯思考（走 ThinkPanel，不是 3.2.0 CotStep）。
+class _MsgBlockThink extends _MsgBlock {
+  const _MsgBlockThink({required this.part, required this.isStreaming});
+  final ReasoningPart part;
+  final bool isStreaming;
+}
+
 /// 一段正文（Markdown）。
 class _MsgBlockText extends _MsgBlock {
   const _MsgBlockText(this.text);
@@ -986,99 +994,13 @@ class _MessageRow extends StatelessWidget {
 
       final part = parts[(item as PartSingleItem).index];
       if (part is ReasoningPart) {
-        // 思考进当前组（3.2.0 groupMessageParts 的 ReasoningStep 分支）
-        //
-        // 【三态语义由 CotStep 承载（本轮对齐 3.2.0）】
-        //   3.2.0 的 ChatMessageReasoningStep 用 ControlledChainOfThoughtStep：
-        //     expandState = Collapsed / Preview / Expanded
-        //     contentVisible = expandState != Collapsed
-        //   我们用 CotStep 的 (initiallyExpanded, isPreview) 两个开关等价表达：
-        //     · isPreview = true（流式中）→ 容器自动展开进预览，
-        //       内容由 _ReasoningBody 限高 100dp + 上下 64px 渐隐 + 内部滚动
-        //     · isPreview = false 且用户没点开 → 只剩标题行（Collapsed）
-        //     · 用户点开 → _open = true，内容完整平铺
-        //
-        //   ⚠ initiallyExpanded 不能恒 true：
-        //     上滑加载历史时每条旧思考都会以展开态建 State，一屏全被旧思考占满。
-        //     只有「正在流式的这条消息」才进预览。
+        // 【49 版思考块】走 _ThinkPanel（psychology 图标 + 固定「思考过程」
+        // 标题 + shimmer + 折叠预览 + 限高 300 + 竖线），不再用 3.2.0 CotStep。
         if (part.reasoning.trim().isEmpty) continue;
-        final reasoningStep = CotStep(
-          // 【稳定身份】思考段没有现成 ID，用 createdAt 时间戳。
-          //   同一段思考跨流式刷新时 createdAt 不变 → key 稳定。
-          id: 'think-${part.createdAt?.millisecondsSinceEpoch ?? 0}',
-          // 【3.2.0 ChatMessageReasoning.kt:209-216】图标 16dp，tint secondary
-          icon: Icon(
-            Icons.lightbulb_outline,
-            size: 16,
-            color: AColors.violet,
-          ),
-          label: Builder(builder: (_) {
-            // 【照 3.2.0 ChatMessageReasoningStep:201-230】
-            //   · 流式中 && 思考里有 **加粗标题行** → 显示标题（shimmer）
-            //   · 其余 → 「思考了 X.X 秒」，流式中**实时走秒**（3.2.0 每 50ms 刷新）
-            final loading = part.finishedAt == null;
-            final title = _extractThinkingTitle(part.reasoning);
-            final showTitle = loading && title != null;
-            if (showTitle) {
-              return Text(
-                title!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                // 3.2.0：titleSmall = 14sp / w500
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: AColors.violet,
-                ),
-              );
-            }
-            return _ThinkingDurationText(
-              startedAt: part.createdAt,
-              finishedAt: part.finishedAt,
-              // 3.2.0：titleSmall / secondary
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: AColors.violet,
-              ),
-            );
-          }),
-          // extra：只有「流式中 + 有标题」时才显示秒数（3.2.0 :232-241）
-          //
-          //   ⚠ 必须是 null 而不是空 Widget：_StepTile 里有
-          //     `if (extra != null) [SizedBox(width: 6), extra]`，
-          //     塞 SizedBox.shrink 会白留 6dp 空隙。3.2.0 里也是
-          //     `else null`（ChatMessageTools.kt:245-247）。
-          extra: (part.finishedAt == null &&
-                  _extractThinkingTitle(part.reasoning) != null)
-              ? _ThinkingDurationText(
-                  startedAt: part.createdAt,
-                  finishedAt: part.finishedAt,
-                  compact: true,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w400,
-                    color: AColors.violet.withValues(alpha: 0.7),
-                  ),
-                )
-              : null,
-          // 流式中：进 preview（限高 100dp），不是全量展开
-          // 【2026-12-05 修复】initiallyExpanded 不能恒 true！
-          //   旧写法 initiallyExpanded: true → 上滑加载历史区块时，
-          //   每条旧思考都以展开态建 State，一屏全被旧思考占满。
-          //   正确语义：只有「正在流式的这条消息」进预览，
-          //   历史消息一律折叠（只显示「思考了 X 秒」标题行）。
-          initiallyExpanded: msg.hasStreamingReasoning,
-          isPreview: msg.hasStreamingReasoning,
-          // content 用 _ReasoningBody：
-          //   isPreview=true  → 限高 100dp + 内部滚动 + 上下 64px 渐隐
-          //   isPreview=false → 完整摊平
-          content: _ReasoningBody(
-            text: part.reasoning,
-            isPreview: msg.hasStreamingReasoning,
-          ),
-        );
-        out.add(_MsgBlockCot([reasoningStep]));
+        out.add(_MsgBlockThink(
+          part: part,
+          isStreaming: msg.hasStreamingReasoning,
+        ));
       } else if (part is ToolPart) {
         // 落单的工具（不该发生，分组器会把工具收进组）→ 单独成组渲染
         out.add(_MsgBlockThinkTools(
@@ -1205,6 +1127,11 @@ class _MessageRow extends StatelessWidget {
                 isLast: isLast,
                 isVisible: true,
               ),
+            // 【49 版思考块】单段纯思考走 ThinkPanel
+            _MsgBlockThink(:final part, :final isStreaming) => Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: ThinkPanel(part: part, isStreaming: isStreaming),
+            ),
             _MsgBlockCot(:final steps) => Padding(
                 // 3.2.0：各块之间 4dp（Column spacedBy(4.dp)）
                 padding: const EdgeInsets.only(bottom: 4),

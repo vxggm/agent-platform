@@ -211,70 +211,84 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ---- 标题行（点击切换展开，记录用户覆盖）----
-          SelectionContainer.disabled(
-            child: InkWell(
-              onTap: () => setState(() {
-                _expanded = !_expanded;
-                _userOverride = _expanded;
-              }),
-              borderRadius: BorderRadius.circular(6),
-              child: Row(
-                children: [
-                  RotationTransition(
-                    turns: Tween<double>(begin: 0, end: 0.25)
-                        .animate(_arrowCtrl),
-                    child: Icon(
-                      Icons.keyboard_arrow_right,
-                      size: 20,
-                      color: AColors.muted,
+      // 【组淡入（49 版 _ThinkToolsGroupAlpha，800ms）】
+      //   组首次出现时从透明淡入，避免流式中工具组突然弹出。
+      child: _GroupAlpha(
+        visible: widget.isVisible || widget.forceExpandGroups,
+        duration: widget.forceExpandGroups ? _kInstant : _kGroupFade,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ---- 标题行（点击切换展开，记录用户覆盖）----
+            SelectionContainer.disabled(
+              child: InkWell(
+                onTap: () => setState(() {
+                  _expanded = !_expanded;
+                  _userOverride = _expanded;
+                }),
+                borderRadius: BorderRadius.circular(6),
+                child: Row(
+                  children: [
+                    // 【箭头旋转（49 版 AnimatedRotation，300ms）】
+                    RotationTransition(
+                      turns: Tween<double>(begin: 0, end: 0.25)
+                          .animate(_arrowCtrl),
+                      child: Icon(
+                        Icons.keyboard_arrow_right,
+                        size: 20,
+                        color: AColors.muted,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  ValueListenableBuilder<int>(
-                    valueListenable: _elapsedSeconds,
-                    builder: (context, _, __) => Text(
-                      title(),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: active ? AColors.accent : AColors.muted,
+                    const SizedBox(width: 4),
+                    ValueListenableBuilder<int>(
+                      valueListenable: _elapsedSeconds,
+                      builder: (context, _, __) => Text(
+                        title(),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: active ? AColors.accent : AColors.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // ---- 展开体（49 版：竖线 + 内缩 + 限高 420 + 滚动）----
+            //   【内容淡入（49 版 _ThinkToolsContentVisibility，200ms）】
+            //   关键：折叠时不能立刻移除子树，要播完退场动画再摘掉，
+            //   否则收起会「啪」地跳一下（49 版用 _present 标志做这件事）。
+            _ContentVisibility(
+              visible: _expanded,
+              duration: widget.forceExpandGroups ? _kInstant : _kContentFade,
+              builder: (context) => Padding(
+                padding: const EdgeInsets.only(top: 2, bottom: 4, left: 10),
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: AColors.line,
+                        width: 1.5,
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          // ---- 展开体（49 版：竖线 + 内缩 + 限高 420 + 滚动）----
-          if (_expanded)
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 4, left: 10),
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(
-                    left: BorderSide(
-                      color: AColors.line,
-                      width: 1.5,
+                  padding: const EdgeInsets.only(left: 12),
+                  child: ConstrainedBox(
+                    constraints:
+                        const BoxConstraints(maxHeight: _maxBodyHeight),
+                    child: ListView(
+                      shrinkWrap: true,
+                      primary: false,
+                      padding: const EdgeInsets.only(right: 14),
+                      children: pieces,
                     ),
                   ),
                 ),
-                padding: const EdgeInsets.only(left: 12),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: _maxBodyHeight),
-                  child: ListView(
-                    shrinkWrap: true,
-                    primary: false,
-                    padding: const EdgeInsets.only(right: 14),
-                    children: pieces,
-                  ),
-                ),
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -303,5 +317,145 @@ class _GroupReasoningRow extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+/// 【组淡入（49 版 _ThinkToolsGroupAlpha 原样移植）】
+///
+/// 首次出现时 0→1 淡入（800ms）；forceExpand 时用 Duration.zero 直接显示。
+/// 包 RepaintBoundary：淡入期间组内内容不重绘，省一帧。
+class _GroupAlpha extends StatefulWidget {
+  const _GroupAlpha({
+    required this.visible,
+    required this.duration,
+    required this.child,
+  });
+
+  final bool visible;
+  final Duration duration;
+  final Widget child;
+
+  @override
+  State<_GroupAlpha> createState() => _GroupAlphaState();
+}
+
+class _GroupAlphaState extends State<_GroupAlpha>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _alpha;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: widget.visible ? 1 : 0,
+    );
+    _alpha = CurvedAnimation(parent: _controller, curve: Curves.linear);
+  }
+
+  @override
+  void didUpdateWidget(covariant _GroupAlpha oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.duration = widget.duration;
+    if (oldWidget.visible == widget.visible) return;
+    if (widget.visible) {
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _alpha,
+      child: RepaintBoundary(child: widget.child),
+    );
+  }
+}
+
+/// 【内容淡入/淡出（49 版 _ThinkToolsContentVisibility 原样移植）】
+///
+/// 【为什么不能直接用 if (visible) child】
+///   那样折叠时子树瞬间消失 → 视觉上「啪」一下跳掉，没有退场。
+///   这里用 _present 标志：
+///     · 展开：先 setState(_present=true) 再 forward()
+///     · 折叠：reverse()，等动画 dismissed 才把 _present 置 false 摘掉子树
+///   代价是折叠期间子树还在（动画完才释放），换来顺滑的退场。
+class _ContentVisibility extends StatefulWidget {
+  const _ContentVisibility({
+    required this.visible,
+    required this.duration,
+    required this.builder,
+  });
+
+  final bool visible;
+  final Duration duration;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ContentVisibility> createState() => _ContentVisibilityState();
+}
+
+class _ContentVisibilityState extends State<_ContentVisibility>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _alpha;
+  late bool _present;
+
+  /// 缓存最后一次构建的子树：退场动画期间复用同一棵，不重建。
+  Widget? _body;
+
+  @override
+  void initState() {
+    super.initState();
+    _present = widget.visible;
+    _controller = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: widget.visible ? 1 : 0,
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed && _present) {
+          setState(() => _present = false);
+        }
+      });
+    _alpha = CurvedAnimation(parent: _controller, curve: Curves.linear);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ContentVisibility oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.duration = widget.duration;
+    if (oldWidget.visible == widget.visible) return;
+    if (widget.visible) {
+      setState(() => _present = true);
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_present) {
+      _body = null;
+      return const SizedBox.shrink();
+    }
+    // 展开中（含退场动画期间）才重建子树；折叠后不重建，省性能。
+    if (widget.visible) _body = widget.builder(context);
+    return FadeTransition(opacity: _alpha, child: _body);
   }
 }
