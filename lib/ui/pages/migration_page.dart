@@ -117,7 +117,7 @@ class _MigrationPageState extends State<MigrationPage> {
                       ),
                     ),
                     const SizedBox(width: QSpace.md),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '导出会话',
                         style: TextStyle(
@@ -171,7 +171,7 @@ class _MigrationPageState extends State<MigrationPage> {
                       ),
                     ),
                     const SizedBox(width: QSpace.md),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '导入会话',
                         style: TextStyle(

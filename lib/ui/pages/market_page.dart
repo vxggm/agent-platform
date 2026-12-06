@@ -133,10 +133,11 @@ class _MarketPageState extends State<MarketPage> {
         );
         list = r.list;
       } else {
-        list = await api.search(
+        final r = await api.search(
           sort: _sortValues[_sort],
           pageSize: 100,
         );
+        list = r.list;
       }
       if (!mounted) return;
       setState(() {
@@ -228,20 +229,18 @@ class _MarketPageState extends State<MarketPage> {
                 label: Text(
                   zipPath == null
                       ? '选择插件包（zip，≤20MB）'
-                      : '已选：${zipPath.split(Platform.pathSeparator).last}',
+                      : '已选：${zipPath!.split(Platform.pathSeparator).last}',
                   overflow: TextOverflow.ellipsis,
                 ),
                 onPressed: () async {
-                  const group = XTypeGroup(
-                    label: '插件包',
-                    extensions: ['zip', 'plugin'],
-                  );
-                  final f = await openFile(types: [group]);
+                  // file_selector 1.0.3：openFile() 无参即可选任意文件。
+                  // 不传 types（那是 file_selector 旧版/其它库的写法）。
+                  final f = await openFile();
                   if (f != null) setDlg(() => zipPath = f.path);
                 },
               ),
               const SizedBox(height: QSpace.xs),
-              const Text(
+              Text(
                 '包内根目录必须含 manifest.json；免审核，上传即上架。',
                 style: TextStyle(fontSize: 11, color: AColors.muted),
               ),
@@ -386,8 +385,8 @@ class _MarketPageState extends State<MarketPage> {
                   _searchCtrl.clear();
                   _load();
                 },
-                child: const Padding(
-                  padding: EdgeInsets.only(right: QSpace.md),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: QSpace.md),
                   child: Icon(Icons.close, size: 16, color: AColors.muted),
                 ),
               ),
@@ -566,7 +565,7 @@ class _MarketPageState extends State<MarketPage> {
                   ),
                 ),
                 if (_mineOnly && p.status == 9)
-                  const Icon(Icons.visibility_off, size: 14, color: AColors.faint),
+                  Icon(Icons.visibility_off, size: 14, color: AColors.faint),
               ],
             ),
             const SizedBox(height: QSpace.sm),

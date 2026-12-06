@@ -192,8 +192,9 @@ class ToolchainInstaller {
         } catch (_) {
           // 软链失败就写个 wrapper 脚本兜底（真实路径内联，不依赖 shell 变量）
           try {
+            final d = '\$'; // Kotlin 式转义：Dart 里 \$ 才输出字面 $
             File('${binDir.path}/$name').writeAsStringSync(
-                '#!/system/bin/sh\nexec "$src" "$@"\n');
+                '#!/system/bin/sh\nexec "$src" "${d}@"\n');
           } catch (_) {}
         }
       }

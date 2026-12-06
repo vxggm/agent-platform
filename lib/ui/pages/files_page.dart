@@ -226,7 +226,7 @@ class _FilesPageState extends State<FilesPage> {
                       background: Colors.transparent,
                     ),
                   const SizedBox(width: QSpace.xs),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       '文件',
                       style: TextStyle(

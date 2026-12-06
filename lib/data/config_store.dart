@@ -41,13 +41,13 @@ import '../ai/ai_client.dart';
 ///   [models] 是该渠道下可选的全部模型（家族分组在 UI 层按 id 前缀算）。
 ///   向后兼容：旧 JSON 没有 models 字段 → 自动退化成 [config.model]。
 class ProviderProfile {
-  const ProviderProfile({
+  ProviderProfile({
     required this.name,
     required this.config,
     List<String>? models,
-  }) : models = models == null
+  }) : models = (models == null || models.isEmpty)
             ? const []
-            : (models.isEmpty ? const [] : List.unmodifiable(models));
+            : List<String>.unmodifiable(models);
 
   final String name;
   final ProviderConfig config;
