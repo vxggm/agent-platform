@@ -43,6 +43,8 @@ class ChatToolsActions {
     this.onPickFiles,
     this.onOpenTerminal,
     this.onOpenPlan,
+    this.onBindWorkspace,
+    this.workspaceLabel,
     this.onClearChat,
     this.onSearchMessages,
     this.showTimestamp,
@@ -255,7 +257,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
                     child: _Row(
                       icon: Icons.folder_open_outlined,
                       label: '绑定工作区',
-                      subtitle: widget.workspaceLabel ?? '点此选择自定义工作目录',
+                      subtitle: widget.actions.workspaceLabel ?? '点此选择自定义工作目录',
                       onTap: widget.actions.onBindWorkspace,
                     ),
                   ),
