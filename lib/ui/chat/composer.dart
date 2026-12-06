@@ -22,6 +22,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart'
     show SpringDescription, SpringSimulation, Tolerance;
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../theme/theme_store.dart';
 import '../auto_model_logo.dart';
