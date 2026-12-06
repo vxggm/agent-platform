@@ -62,6 +62,9 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 是否走持久化 shell（Android 用 proot pty / 桌面用常驻 bash 进程）。
   bool _persistent = false;
 
+  /// 终端字号（顶栏可调；默认 13——主人反馈 16 偏大）。
+  int _fontSize = 13;
+
   /// 桌面持久化标记（走 PersistentDesktop 而不是 PersistentShell）。
   bool _desktopPersistent = false;
 
@@ -311,6 +314,8 @@ class _TerminalPageState extends State<TerminalPage> {
             child: xt.TerminalView(
               _terminal,
               autofocus: true,
+              // 【字号可调】顶栏 +/- 改这里的 fontSize。
+              textStyle: xt.TerminalStyle(fontSize: _fontSize.toDouble()),
             ),
           ),
           ExtraKeysBar(
@@ -371,6 +376,29 @@ class _TerminalPageState extends State<TerminalPage> {
             color: TermColors.muted,
             tooltip: '发送命令',
           ),
+        // 【字号可调】xterm 版恢复字号控制。
+        IconButton(
+          onPressed: () {
+            final next = _fontSize - 1;
+            if (next >= 9) setState(() => _fontSize = next);
+          },
+          icon: const Icon(Icons.text_decrease, size: 18),
+          color: TermColors.muted,
+          tooltip: '缩小字号',
+        ),
+        Text(
+          '$_fontSize',
+          style: const TextStyle(fontSize: 11, color: TermColors.muted),
+        ),
+        IconButton(
+          onPressed: () {
+            final next = _fontSize + 1;
+            if (next <= 24) setState(() => _fontSize = next);
+          },
+          icon: const Icon(Icons.text_increase, size: 18),
+          color: TermColors.muted,
+          tooltip: '放大字号',
+        ),
         PopupMenuButton<String>(
           icon: const Icon(Icons.more_vert, size: 18),
           color: TermColors.chromeAlt,

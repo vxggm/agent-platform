@@ -223,9 +223,18 @@ class PersistentShell {
     _pendingDone = done;
     _pendingCmdOut.clear();
 
-    // 命令 + 哨兵写进同一条 pty（用户在 UI 能看到命令在跑）
+    // 命令 + 哨兵写进同一条 pty（用户在 UI 能看到命令在跑）。
+    //
+    // 【2026-12-06 修「AI 只收到 printf "\n」——回显截断】
+    //   pty 的 echo 会把写入行原样回显。旧写法
+    //     printf "\n__SHX_DONE_1__\n"
+    //   的回显文本里**就含哨兵串**，pump 读到回显块就误判命令结束，
+    //   把回显截断处（printf "\n）当成结果返回，真输出被丢。
+    //   修法：shell 字符串拼接让「回显形态 ≠ 输出形态」——
+    //     echo "__SHX""_DONE_1__"
+    //   回显含引号（连续哨兵串不出现），输出是拼接后的完整哨兵（唯一命中）。
     s.write('$command\n');
-    s.write('printf "\\n$sentinel\\n"\n');
+    s.write('echo "__SHX""_DONE_${n}__"\n');
 
     try {
       return await done.future.timeout(
