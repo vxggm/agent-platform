@@ -183,58 +183,65 @@ class _ThinkPanelState extends State<ThinkPanel>
             ),
           ),
           // ---- 展开体 ----
-          if (_expanded && content.isNotEmpty)
-            Padding(
-              key: ValueKey<int>(_expandSession),
-              padding: const EdgeInsets.only(top: 2, bottom: 4),
-              child: Stack(
-                children: [
-                  PositionedDirectional(
-                    start: 10,
-                    top: 0,
-                    bottom: 0,
-                    child: Container(
-                      width: 1,
-                      decoration: BoxDecoration(
-                        color: AColors.line.withValues(alpha: 0.5),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 22),
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: _onBodyTap,
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: AnimatedSize(
-                          alignment: Alignment.topCenter,
-                          duration: const Duration(milliseconds: 240),
-                          curve: Curves.easeOutCubic,
-                          child: ConstrainedBox(
-                            constraints: constraints,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: _onScroll,
-                              child: SingleChildScrollView(
-                                controller: _scrollController,
-                                physics: _bodyFullHeight
-                                    ? const NeverScrollableScrollPhysics()
-                                    : null,
-                                child: MdView(
-                                  data: content,
-                                  streaming: false,
+          // ---- 展开体（49 版 ChatActivityDisclosure：AnimatedSwitcher +
+          //   SizeTransition + FadeTransition，220ms，插入/移除都有动画）----
+          _Disclosure(
+            child: (_expanded && content.isNotEmpty)
+                ? Padding(
+                    key: ValueKey<int>(_expandSession),
+                    padding: const EdgeInsets.only(top: 2, bottom: 4),
+                    child: Stack(
+                      children: [
+                        PositionedDirectional(
+                          start: 10,
+                          top: 0,
+                          bottom: 0,
+                          child: Container(
+                            width: 1,
+                            decoration: BoxDecoration(
+                              color: AColors.line.withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding:
+                              const EdgeInsetsDirectional.only(start: 22),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: _onBodyTap,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: AnimatedSize(
+                                alignment: Alignment.topCenter,
+                                duration: const Duration(milliseconds: 240),
+                                curve: Curves.easeOutCubic,
+                                child: ConstrainedBox(
+                                  constraints: constraints,
+                                  child: NotificationListener<
+                                      ScrollNotification>(
+                                    onNotification: _onScroll,
+                                    child: SingleChildScrollView(
+                                      controller: _scrollController,
+                                      physics: _bodyFullHeight
+                                          ? const NeverScrollableScrollPhysics()
+                                          : null,
+                                      child: MdView(
+                                        data: content,
+                                        streaming: false,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
-            ),
+                  )
+                : null,
+          ),
         ],
       ),
     );
@@ -403,4 +410,30 @@ class _PreviewTickerState extends State<_PreviewTicker> {
       ),
     );
   }
+}
+
+/// 【展开/折叠动画（49 版 ChatActivityDisclosure 原样移植）】
+///
+/// AnimatedSwitcher + SizeTransition + FadeTransition：插入和移除都有
+/// 220ms 动画，避免内容「啪」地出现/消失。anchored 在 header 边缘。
+class _Disclosure extends StatelessWidget {
+  const _Disclosure({this.child});
+
+  static const duration = Duration(milliseconds: 220);
+  static const curve = Curves.easeOutCubic;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+        duration: duration,
+        reverseDuration: duration,
+        switchInCurve: curve,
+        switchOutCurve: curve,
+        transitionBuilder: (widget, animation) => SizeTransition(
+          sizeFactor: animation,
+          axisAlignment: -1,
+          child: FadeTransition(opacity: animation, child: widget),
+        ),
+        child: child ?? const SizedBox.shrink(key: ValueKey('empty')),
+      );
 }

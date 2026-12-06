@@ -145,29 +145,37 @@ class PersistentShell {
 
   /// 执行一条命令并收集输出（给 AI 工具用）。
   ///
-  /// 【和 SharedTerminal.run 的区别】
-  ///   这里直接打常驻 pty，收「安静 800ms」后的增量输出，
-  ///   cwd/环境由常驻 shell 保留 —— 这就是持久化的收益。
+  /// 【2026-12-06 修「终端输出不返回 AI/UI」】
+  ///   旧实现里 run() 自己轮询 readText()，和 _pump 抢同一条 pty ——
+  ///   pump 每 40ms 先把数据读走喂 UI，run() 永远读到空 → AI 拿到「无输出」。
+  ///   现在只有一个消费者（_pump），输出统一进 _buffer；run() 记下起始
+  ///   offset，命令写完后从 _buffer 切增量返回。UI 和 AI 看到同一份流，
+  ///   既不丢也不重复。
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     final s = _session;
     if (s == null) return '错误：持久化终端尚未启动';
-    // 清空接收游标：先排掉积压
-    while (s.readText() != null) {}
+
+    // 记录起始位置（只从新内容开始算，不吞掉之前的历史）
+    final startOffset = _bufferLen;
     s.write('$command\n');
-    final out = StringBuffer();
+
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
+    var lastLen = startOffset;
     var quiet = 0;
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      final t = s.readText();
-      if (t != null) {
-        out.write(t);
-        quiet = 0;
+      final cur = _bufferLen;
+      if (cur > lastLen) {
+        lastLen = cur;
+        quiet = 0; // 有新输出，重置安静计时
       } else if (++quiet >= 16) {
-        break; // 800ms 安静
+        break; // 800ms 无新输出 → 认为命令结束
       }
     }
-    final text = out.toString();
+    // 从缓冲里切出本次命令的增量（注意环形缓冲可能已裁剪，需兜底）
+    final all = _buffer.toString();
+    if (all.length <= startOffset) return '（无输出）';
+    final text = all.substring(startOffset);
     return text.trim().isEmpty ? '（无输出）' : text;
   }
 }

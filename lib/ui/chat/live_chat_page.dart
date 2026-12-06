@@ -411,9 +411,15 @@ class _LiveChatPageState extends State<LiveChatPage> {
   ///   面板动作要碰 controller（清聊天记录/任务规划）和页面级能力
   ///   （终端页跳转），composer 只是个输入组件，不该知道这些。
   Future<void> _openToolsSheet(ChatController c) async {
+    // 【2026-12-06 修「加号终端一直提示没下载环境」】
+    //   原来写死 false，现在读真实执行器可用性：
+    //     Android = ProotTerminal.isAvailable（rootfs 装没装）
+    //     桌面   = DesktopShellExecutor.isAvailable（恒 true）
+    final term = c.agentRegistry?.terminal;
+    final terminalAvailable = term?.isAvailable ?? false;
     await showChatToolsSheet(
       context,
-      terminalAvailable: false, // TODO(P2): proot 环境就位后接 ProotTerminal.isAvailable
+      terminalAvailable: terminalAvailable,
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
