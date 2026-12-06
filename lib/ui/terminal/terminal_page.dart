@@ -55,7 +55,7 @@ class _TerminalPageState extends State<TerminalPage> {
 
   int _fontSize = TermTextSize.defaultSize;
   TermSessionState _state = TermSessionState.idle;
-  StreamSubscription<TermSessionState>? _stateSub;
+  StreamSubscription<dynamic>? _stateSub;
   StreamSubscription<String>? _outSub;
 
   /// 原始输出累积（用于「复制全部」）。

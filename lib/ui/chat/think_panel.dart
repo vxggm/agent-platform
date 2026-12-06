@@ -172,8 +172,8 @@ class _ThinkPanelState extends State<ThinkPanel>
                       color: widget.isStreaming ? AColors.accent : AColors.muted,
                     ),
                     if (!_expanded && preview.isNotEmpty) ...[
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 6),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Text('·', style: TextStyle(color: AColors.faint)),
                       ),
                       Expanded(
