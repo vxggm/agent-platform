@@ -113,6 +113,37 @@ class PersistentShell {
       for (var i = 0; i < 16; i++) {
         final text = s.readText();
         if (text == null) break;
+        // 先看是不是 AI 命令的输出（哨兵协议）——命令输出同样喂 UI，
+        // 让用户在终端里实时看到 AI 在跑什么（共享）。
+        final isCmd = _pendingSentinel != null;
+        if (isCmd) {
+          final sentinel = _pendingSentinel!;
+          final idx = text.indexOf(sentinel);
+          if (idx < 0) {
+            // 命令输出：攒给 AI + 喂 UI
+            _pendingCmdOut.write(text);
+            _append(text);
+            continue;
+          }
+          // 哨兵到达：前半是命令输出，后半是提示符
+          final head = text.substring(0, idx);
+          final tail = text.substring(idx + sentinel.length);
+          if (head.isNotEmpty) {
+            _pendingCmdOut.write(head);
+            _append(head);
+          }
+          final result = _pendingCmdOut.toString();
+          _pendingCmdOut.clear();
+          _pendingSentinel = null;
+          final done = _pendingDone;
+          _pendingDone = null;
+          if (done != null && !done.isCompleted) {
+            done.complete(result.trim().isEmpty ? '（无输出）' : result);
+          }
+          // 哨兵后的提示符照常喂 UI（tail 里可能含换行，保留）
+          if (tail.isNotEmpty) _append(tail);
+          continue;
+        }
         _append(text);
       }
     });
@@ -130,7 +161,26 @@ class PersistentShell {
   }
 
   /// 中断当前前台程序（^C）。
-  void interrupt() => write('\u0003');
+  ///
+  /// 【共享终端】用户在终端 UI 按 ^C → 打断 AI 正在跑的命令。
+  /// 发 ^C 后，若哨兵在 800ms 内没到（命令被 ^C 打断可能导致哨兵行丢失），
+  /// 主动完成 pending completer，让 AI 的 run() 拿到「已中断」而不是干等超时。
+  void interrupt() {
+    write('\u0003');
+    final done = _pendingDone;
+    if (done != null && !done.isCompleted) {
+      final partial = _pendingCmdOut.toString();
+      Timer(const Duration(milliseconds: 800), () {
+        if (done.isCompleted) return;
+        _pendingSentinel = null;
+        if (_pendingDone == done) _pendingDone = null;
+        _pendingCmdOut.clear();
+        done.complete(
+          (partial.trim().isEmpty ? '' : '$partial\n') + '（已被用户 ^C 中断）',
+        );
+      });
+    }
+  }
 
   /// 用户主动重置：杀掉当前 shell 再起一条新的。
   Future<void> restart(SharedTerminal shared, {int cols = 80, int rows = 24}) async {
@@ -145,40 +195,58 @@ class PersistentShell {
 
   /// 执行一条命令并收集输出（给 AI 工具用）。
   ///
-  /// 【2026-12-06 修「终端输出不返回 AI/UI」】
-  ///   旧实现里 run() 自己轮询 readText()，和 _pump 抢同一条 pty ——
-  ///   pump 每 40ms 先把数据读走喂 UI，run() 永远读到空 → AI 拿到「无输出」。
-  ///   现在只有一个消费者（_pump），输出统一进 _buffer；run() 记下起始
-  ///   offset，命令写完后从 _buffer 切增量返回。UI 和 AI 看到同一份流，
-  ///   既不丢也不重复。
+  /// 【2026-12-06 按 Operit 一代 Terminal.executeCommandFlow 重写】
+  ///   一代做法是给每个命令一个 commandId，pty 输出带 isCompleted 事件，
+  ///   收到完成事件才结束 —— 不是靠"安静 800ms"猜。
+  ///   我们的 pty 没有 commandId 协议，用等价的**哨兵标记**：
+  ///     命令写完后紧跟 `echo __SHX_DONE_<n>__`，
+  ///     pump 读到哨兵时把「命令输出」和「哨兵后内容」分开，
+  ///     用一个 Completer 精确通知 run() 命令已结束。
+  ///   这既保留共享（用户在终端 UI 看得到、^C 能中断），
+  ///   又能精确收集输出（不靠超时猜测）。
+  int _seq = 0;
+  String? _pendingSentinel;
+  Completer<String>? _pendingDone;
+  final StringBuffer _pendingCmdOut = StringBuffer();
+
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     final s = _session;
     if (s == null) return '错误：持久化终端尚未启动';
+    if (_pendingDone != null && !_pendingDone!.isCompleted) {
+      return '错误：上一条命令仍在执行（可用 ^C 中断）';
+    }
 
-    // 记录起始位置（只从新内容开始算，不吞掉之前的历史）
-    final startOffset = _bufferLen;
+    final n = ++_seq;
+    final sentinel = '__SHX_DONE_${n}__';
+    final done = Completer<String>();
+    _pendingSentinel = sentinel;
+    _pendingDone = done;
+    _pendingCmdOut.clear();
+
+    // 命令 + 哨兵写进同一条 pty（用户在 UI 能看到命令在跑）
     s.write('$command\n');
+    s.write('printf "\\n$sentinel\\n"\n');
 
-    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
-    var lastLen = startOffset;
-    var quiet = 0;
-    while (DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      final cur = _bufferLen;
-      if (cur > lastLen) {
-        lastLen = cur;
-        quiet = 0; // 有新输出，重置安静计时
-      } else if (++quiet >= 16) {
-        break; // 800ms 无新输出 → 认为命令结束
+    try {
+      return await done.future.timeout(
+        Duration(milliseconds: timeoutMs),
+        onTimeout: () {
+          // 超时：清掉等待状态，把已收到部分返回（一代超时也这样）
+          _pendingSentinel = null;
+          _pendingDone = null;
+          final partial = _pendingCmdOut.toString();
+          return partial.trim().isEmpty
+              ? '（超时 ${timeoutMs}ms，无输出）'
+              : '$partial\n（超时 ${timeoutMs}ms）';
+        },
+      );
+    } finally {
+      if (_pendingDone == done) {
+        _pendingDone = null;
+        _pendingSentinel = null;
       }
     }
-    // 从缓冲里切出本次命令的增量（注意环形缓冲可能已裁剪，需兜底）
-    final all = _buffer.toString();
-    if (all.length <= startOffset) return '（无输出）';
-    final text = all.substring(startOffset);
-    return text.trim().isEmpty ? '（无输出）' : text;
   }
-}
 
 /// 常驻 shell 状态。
 enum ShellState { idle, starting, running, error }

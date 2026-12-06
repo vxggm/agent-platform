@@ -12,6 +12,7 @@ import 'dart:convert' show utf8;
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
+import 'persistent_shell.dart' show PersistentDesktop;
 import 'tool_registry.dart' show TerminalExecutor;
 
 class DesktopShellExecutor implements TerminalExecutor {
@@ -53,10 +54,18 @@ class DesktopShellExecutor implements TerminalExecutor {
   @override
   Future<String> run(String command, {int timeoutMs = 30000}) async {
     if (!isAvailable) return '错误：当前平台不支持桌面终端';
-    // 【2026-12-06 按参考源码修正】AI 命令走隐藏通道（一次性 Process），
-    // 不与用户可见的常驻 shell（PersistentDesktop）共享 stdout ——
-    // 否则两边抢读输出，AI 拿不到真实执行结果。
-    // 桌面端用户 pty 只服务终端 UI，AI 工具独立执行。
+    // 【共享终端】AI 命令走桌面常驻 shell（和 UI 同一条），
+    // 用户在终端 UI 看得到、^C 可中断，哨兵精确收集输出。
+    try {
+      final pd = PersistentDesktop.instance;
+      if (!pd.isAlive) {
+        final ok = await pd.ensureStarted(cwd: workingDirectory);
+        if (!ok) return '错误：桌面 shell 启动失败';
+      }
+      return await pd.run(command, timeoutMs: timeoutMs);
+    } catch (_) {
+      // 常驻 shell 出问题 → 回退一次性 Process
+    }
     try {
       final shell = _shell();
       final args = Platform.isWindows

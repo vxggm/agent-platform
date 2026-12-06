@@ -484,18 +484,28 @@ class ProotTerminal implements TerminalExecutor {
     await _ensureBindDirs();
     await _ensureSandboxScript();   // ← 必须先有脚本才能进容器
 
-    // 【2026-12-06 按参考源码修正：AI 命令走隐藏通道，绝不打进用户 pty】
+    // 【共享终端（主人 2026-12-06 定案）：AI 命令打进用户可见的常驻 pty】
     //
-    // 参考 Operit2 StandardTerminalTools.rs:290 executeHiddenCommand：
-    //   AI 的 terminal 工具用 host.executeHiddenCommand() 在交互会话**之外**
-    //   起一个隐藏进程，一次性收集 stdout/stderr/exitCode。
-    //   用户可见的 pty 是给用户手动操作的，两者**不共享**。
+    // 为什么共享而不是隐藏进程：
+    //   · 用户在终端 UI 里实时看到 AI 跑的命令和输出
+    //   · 用户按 ^C 能中断 AI 正在跑的命令（隐藏进程做不到）
+    //   · cwd / export 保留 —— AI 接着用户 cd 过的目录干活
     //
-    // 之前的错误实现：把 AI 命令打进 PersistentShell（用户 pty），
-    //   结果只拿到命令回显、没有执行结果 —— 因为 pty 的 echo 层在回显
-    //   写入字节，而真正 shell 的输出被 UI pump 抢走。
-    // 现在 AI 直接走 _runViaProcess（init-sandbox.sh 命令模式），
-    //   Process.start 独占 stdout/stderr，结果干净返回给模型。
+    // 【上次"只回显不执行"的真正根因已修】
+    //   不是共享本身错，而是 run() 和 _pump 抢读同一条 pty。
+    //   现在 PersistentShell.run() 已从 buffer 读增量（单一消费者），
+    //   输出既进 UI 又返回 AI，不再冲突。
+    final shared = this.shared;
+    if (shared != null) {
+      final shell = PersistentShell.instance;
+      if (!shell.isAlive) {
+        await shell.ensureStarted(shared);
+      }
+      if (shell.isAlive) {
+        return shell.run(command, timeoutMs: timeoutMs);
+      }
+    }
+    // pty 不可用（so 缺失等）→ 回退隐藏进程，保证 AI 还能干活
     return _runViaProcess(command, timeoutMs);
   }
 
