@@ -96,8 +96,13 @@ class _ThinkPanelState extends State<ThinkPanel>
       if (!mounted || !_scrollController.hasClients || !_autoScrollEnabled) {
         return;
       }
+      // 【2026-12-06 崩溃修复】AnimatedSwitcher 退场时旧 body 还挂着
+      // controller，positions 可能有多个 → 直接读 .position 抛
+      // "Too many elements"（真机崩溃报告 think_panel.dart:100）。
+      // 49 版原码就是用 positions.last 防这个，照抄。
+      final position = _scrollController.positions.last;
       _isProgrammaticScroll = true;
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      position.jumpTo(position.maxScrollExtent);
       _isProgrammaticScroll = false;
     });
   }
@@ -110,7 +115,8 @@ class _ThinkPanelState extends State<ThinkPanel>
         (n is ScrollUpdateNotification && n.dragDetails != null);
     if (!isUser) return false;
     _userHasInteracted = true;
-    final p = _scrollController.position;
+    // 【同上崩溃修复】多 position 时用最后一个（49 版同款写法）
+    final p = _scrollController.positions.last;
     _autoScrollEnabled = p.pixels >= p.maxScrollExtent - 80;
     return false;
   }

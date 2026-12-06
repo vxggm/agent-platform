@@ -21,6 +21,7 @@ import 'package:xterm/xterm.dart' as xt;
 import '../../agent/desktop_shell_executor.dart';
 import '../../agent/persistent_shell.dart';
 import '../../agent/proot_terminal.dart';
+import '../../data/terminal_prefs.dart';
 import 'extra_keys_bar.dart';
 import 'term_colors.dart';
 import '../../native/terminal_backend.dart';
@@ -62,8 +63,11 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 是否走持久化 shell（Android 用 proot pty / 桌面用常驻 bash 进程）。
   bool _persistent = false;
 
-  /// 终端字号（顶栏可调；默认 13——主人反馈 16 偏大）。
+  /// 终端字号（顶栏可调；从设置读，默认 13——主人反馈 16 偏大）。
   int _fontSize = 13;
+
+  /// 终端字体 family（从设置读，默认 monospace）。
+  String _fontFamily = 'monospace';
 
   /// 桌面持久化标记（走 PersistentDesktop 而不是 PersistentShell）。
   bool _desktopPersistent = false;
@@ -71,6 +75,14 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void initState() {
     super.initState();
+
+    // 【设置生效】读持久化的字号/字体（主人 2026-12-06：设置里的终端字号一直没用）。
+    TerminalPrefs.loadFontSize().then((v) {
+      if (mounted) setState(() => _fontSize = v);
+    });
+    TerminalPrefs.loadFontFamily().then((v) {
+      if (mounted) setState(() => _fontFamily = v);
+    });
 
     // 【xterm 4.0】用户键入 → pty（Terminal.onOutput 是 Terminal 的属性）
     _terminal.onOutput = (output) => _ptyWrite(output);
@@ -315,7 +327,10 @@ class _TerminalPageState extends State<TerminalPage> {
               _terminal,
               autofocus: true,
               // 【字号可调】顶栏 +/- 改这里的 fontSize。
-              textStyle: xt.TerminalStyle(fontSize: _fontSize.toDouble()),
+              textStyle: xt.TerminalStyle(
+                fontSize: _fontSize.toDouble(),
+                fontFamily: _fontFamily,
+              ),
             ),
           ),
           ExtraKeysBar(
@@ -380,7 +395,10 @@ class _TerminalPageState extends State<TerminalPage> {
         IconButton(
           onPressed: () {
             final next = _fontSize - 1;
-            if (next >= 9) setState(() => _fontSize = next);
+            if (next >= TerminalPrefs.minFontSize) {
+              setState(() => _fontSize = next);
+              TerminalPrefs.saveFontSize(next);
+            }
           },
           icon: const Icon(Icons.text_decrease, size: 18),
           color: TermColors.muted,
@@ -393,7 +411,10 @@ class _TerminalPageState extends State<TerminalPage> {
         IconButton(
           onPressed: () {
             final next = _fontSize + 1;
-            if (next <= 24) setState(() => _fontSize = next);
+            if (next <= TerminalPrefs.maxFontSize) {
+              setState(() => _fontSize = next);
+              TerminalPrefs.saveFontSize(next);
+            }
           },
           icon: const Icon(Icons.text_increase, size: 18),
           color: TermColors.muted,

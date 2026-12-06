@@ -413,6 +413,23 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 【为什么放在 LiveChatPage 而不是 composer 里】
   ///   面板动作要碰 controller（清聊天记录/任务规划）和页面级能力
   ///   （终端页跳转），composer 只是个输入组件，不该知道这些。
+  /// 打开终端页（加号「终端控制」和输入区终端图标共用）。
+  Future<void> _openTerminalPage(ChatController c) async {
+    // 执行器直接传入（ChatController 没注册 Provider，
+    // TerminalPage 内部拿不到——必须由调用方喂进来）。
+    final term = c.agentRegistry?.terminal;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TerminalPage(
+          title: '终端',
+          proot: term is ProotTerminal ? term : null,
+          desktop: term is DesktopShellExecutor ? term : null,
+          onBack: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openToolsSheet(ChatController c) async {
     // 【2026-12-06 修「加号终端一直提示没下载环境」】
     //   原来写死 false，现在读真实执行器可用性：
@@ -432,19 +449,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
         //   backend 传 null（TerminalPage 已改可选）。
         onOpenTerminal: () {
           Navigator.of(context).pop(); // 先关工具面板
-          // 【2026-12-06】执行器直接传入（ChatController 没注册 Provider，
-          //   TerminalPage 内部拿不到——必须由调用方喂进来）。
-          final term = c.agentRegistry?.terminal;
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => TerminalPage(
-                title: '终端',
-                proot: term is ProotTerminal ? term : null,
-                desktop: term is DesktopShellExecutor ? term : null,
-                onBack: () => Navigator.of(context).pop(),
-              ),
-            ),
-          );
+          _openTerminalPage(c);
         },
         // 【显示时间戳开关】
         showTimestamp: _showTimestamp,
@@ -766,6 +771,8 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 // 【加号 = ChatToolsSheet】照一代 toggleSidebar：
                 //   图片 / 文件双按钮 + 功能列表（终端/任务规划/清记录）。
                 onAttach: () => _openToolsSheet(c),
+                // 【2026-12-06 主人定案】加号旁终端图标：一键切终端
+                onOpenTerminal: () => _openTerminalPage(c),
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),
@@ -826,23 +833,17 @@ class _LiveChatPageState extends State<LiveChatPage> {
   ///   中文约 1 字 ≈ 1.6 token（含标点与 BPE 合并差异），
   ///   英文约 4 字符 ≈ 1 token。这里的 2.2 是偏保守的上取，
   ///   宁可高估一点也别让用户以为「消耗比实际少」。
+  /// 顶栏副标题：【2026-12-06 主人定案】只显示**模型名**。
+  ///
+  /// 旧版拼了「兼容openai端口 (openai) · 模型名  ·  ↑123 ↓456」一长串，
+  /// token 统计（↑↓）不属于顶栏 —— 消息下方的 nerd_line 已有完整统计。
+  /// 渠道类型（kind.label）是给配置页看的，日常顶栏只留模型名。
   String _subtitleWithUsage(ChatController c) {
-    final u = c.lastUsage;
-    if (u != null && (u.promptTokens > 0 || u.completionTokens > 0)) {
-      return '${widget.subtitle}  ·  ↑${u.promptTokens} ↓${u.completionTokens}';
-    }
-
-    // 兜底估算：整段会话的字符数
-    var chars = 0;
-    for (final m in c.messages) {
-      chars += m.text.length;
-    }
-    if (chars == 0) return widget.subtitle;
-    final est = (chars * 1.6 / 1000);
-    final label = est < 1
-        ? '${(chars * 1.6).round()}'
-        : '${est.toStringAsFixed(1)}k';
-    return '${widget.subtitle}  ·  ≈$label tokens';
+    // 从原 subtitle（"kind · model"）里取最后一段作为模型名；
+    // 若本来就只有一段则原样返回。
+    final s = widget.subtitle;
+    final idx = s.lastIndexOf(' · ');
+    return idx >= 0 ? s.substring(idx + 3) : s;
   }
 
   Widget _emptyState() {

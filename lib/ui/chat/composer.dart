@@ -51,6 +51,7 @@ class AgentComposer extends StatefulWidget {
     required this.onAttach,
     required this.onPickModel,
     required this.onPickReasoning,
+    this.onOpenTerminal,
     this.attachments = const [],
     this.onRemoveAttachment,
     this.onOpenLocator,
@@ -69,6 +70,9 @@ class AgentComposer extends StatefulWidget {
   final VoidCallback onAttach;
   final VoidCallback onPickModel;
   final VoidCallback onPickReasoning;
+
+  /// 【2026-12-06 主人定案】加号旁的终端图标：点击直接切终端页。
+  final VoidCallback? onOpenTerminal;
   final List<ComposerAttachment> attachments;
   final void Function(int index)? onRemoveAttachment;
   final VoidCallback? onOpenLocator;
@@ -334,6 +338,13 @@ class _AgentComposerState extends State<AgentComposer> {
                     onTap: widget.onAttach,
                     icon: Icons.add,
                     tooltip: '添加附件',
+                  ),
+                // 【2026-12-06 主人定案】加号旁终端图标：一键切终端
+                if (!widget.floatingMode && widget.onOpenTerminal != null)
+                  _ActionIconButton(
+                    onTap: widget.onOpenTerminal!,
+                    icon: Icons.terminal_outlined,
+                    tooltip: '终端',
                   ),
                 // 模型：只显示 LOGO（模型名已在顶栏副标题）
                 _ModelChip(name: widget.modelName, onTap: widget.onPickModel),
