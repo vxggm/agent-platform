@@ -30,7 +30,7 @@ import re
 import sys
 
 APP_ID = "com.agentpad.workspace2"
-LABEL = "Workspace2"
+LABEL = "Cocoon AI"
 SIGNING_NAME = "workspace2Release"
 
 # AGP 9.3.2 修了 JDK17 下 lint 的 JavaDocParser 崩溃
@@ -521,7 +521,7 @@ FLOATING_MANIFEST_SERVICE = (
     '        <service\n'
     '            android:name="com.agentpad.workspace2.screencontrol.ScreenControlService"\n'
     '            android:exported="false"\n'
-    '            android:label="Workspace2 屏幕控制"\n'
+    '            android:label="Cocoon AI 屏幕控制"\n'
     '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n'
     '            <intent-filter>\n'
     '                <action android:name="android.accessibilityservice.AccessibilityService"/>\n'

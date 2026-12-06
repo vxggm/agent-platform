@@ -32,7 +32,7 @@ class AboutPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'AgentPlatform Workspace2',
+                  'Cocoon AI',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,

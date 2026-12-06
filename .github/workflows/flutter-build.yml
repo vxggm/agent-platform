@@ -751,7 +751,7 @@ jobs:
 
       - name: Rename artifact (按 ABI 分开)
         run: |
-          # 【命名规范】AgentPlatform-<日期>-<abi>.apk
+          # 【命名规范】CocoonAI-<日期>-<abi>.apk
           #   名字里带 ABI，主人下载时一眼知道该装哪个，
           #   不会拿错包导致装完打不开。
           mkdir -p out
@@ -759,8 +759,8 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             if [ -f "build/app/outputs/flutter-apk/app-$abi-release.apk" ]; then
               cp "build/app/outputs/flutter-apk/app-$abi-release.apk" \
-                 "out/AgentPlatform-$STAMP-$abi.apk"
-              echo "ok: $abi ($(stat -c%s "out/AgentPlatform-$STAMP-$abi.apk") B)"
+                 "out/CocoonAI-$STAMP-$abi.apk"
+              echo "ok: $abi ($(stat -c%s "out/CocoonAI-$STAMP-$abi.apk") B)"
             else
               echo "::error::缺少 $abi 分包（--split-per-abi 没产出该 ABI）"
               exit 1
@@ -800,11 +800,11 @@ jobs:
           fi
 
           # 【多 APK：逐个验，全部必须是一代身份】
-          #   只验正式分包（AgentPlatform-*.apk），
+          #   只验正式分包（CocoonAI-*.apk），
           #   _UNUSABLE-universal-* 是构建异常证据，不参与验签与分发。
           FAIL=0
           COUNT=0
-          for A in out/AgentPlatform-*.apk; do
+          for A in out/CocoonAI-*.apk; do
             [ -f "$A" ] || continue
             COUNT=$((COUNT+1))
             echo "=== $A ($(stat -c%s "$A") B) ==="

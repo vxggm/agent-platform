@@ -21,7 +21,7 @@ permissions:
 
 env:
   # 自定义版本标识：aapt2 --version 会打出来，而不是上游占位符
-  AAPT2_TAG: 'AgentPlatform-1.0'
+  AAPT2_TAG: 'Cocoon AI 1.0'
   AAPT2_SOURCE: 'platform_frameworks_base'
 
 jobs:
