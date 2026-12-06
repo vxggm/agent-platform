@@ -22,7 +22,7 @@ import 'agent/native_deployer.dart';
 import 'agent/proot_terminal.dart';
 import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
-import 'ui/terminal/terminal_page.dart';
+import 'ui/pages/terminal_settings_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/tool_registry.dart';
 import 'data/app_log.dart';
@@ -1189,17 +1189,13 @@ class _RootHostState extends State<_RootHost> {
               onOpenAbout: () => _pushRoute(AppRoute.about),
               // 【下载环境接真实路由】2026-12-03：Cocoon AI OS rootfs 入口
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
-              // 【2026-12-06 修「终端设置点不开」】
-              //   onOpenTerminal 一直没传（null）。现在接真正的 TerminalPage
-              //   （执行器从 _chat 的 registry 拿，和聊天页加号同一跳转）。
+              // 【2026-12-06 修「终端设置点不开」+ 主人指正】
+              //   终端设置是「自定义字号/字体」的设置页，
+              //   不是跳终端本身。TerminalSettingsPage 读写 TerminalPrefs。
               onOpenTerminal: () {
-                final term = _chat?.agentRegistry?.terminal;
                 Navigator.of(_shellKey.currentContext!).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => TerminalPage(
-                      title: '终端设置',
-                      proot: term is ProotTerminal ? term : null,
-                      desktop: term is DesktopShellExecutor ? term : null,
+                    builder: (_) => TerminalSettingsPage(
                       onBack: () => Navigator.of(_shellKey.currentContext!).pop(),
                     ),
                   ),
