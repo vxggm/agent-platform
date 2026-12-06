@@ -123,6 +123,32 @@ class CocoonToolchainCatalog {
     return d.startsWith('/storage/') || d.startsWith('/sdcard');
   }
 
+  /// 当前 ABI 对应的 JRE 17 网盘文件名匹配片段。
+  ///   arm64→aarch64, arm32→arm32, x86_64→x64（与 jre17-*.tar.gz 对应）。
+  static String? get jreFileMatch {
+    final a = Abi.current();
+    if (a == Abi.androidArm64) return 'jre17-linux-aarch64.tar.gz';
+    if (a == Abi.androidArm) return 'jre17-linux-arm32.tar.gz';
+    if (a == Abi.androidX64) return 'jre17-linux-x64.tar.gz';
+    return null;
+  }
+
+  /// JRE 17 卡片（运行时，装进 rootfs /usr/local/jre17）。
+  static ToolchainCard? jreCard() {
+    final match = jreFileMatch;
+    if (match == null) return null;
+    return ToolchainCard(
+      id: 'cocoon-jre17',
+      title: 'Java 17 运行时（JRE）',
+      desc: 'Temurin JRE 17，当前 ABI 专用。装进 rootfs /usr/local/jre17，'
+          'AI 编译 APK 需要 java/javac。',
+      shareUrl: 'https://share.feijipan.com/s/cmgOCDwH',
+      fileMatch: match,
+      sizeText: '44 MB',
+      kind: 'jre',
+    );
+  }
+
   /// 安装判据：toolchain 根目录有 compiler/ 且 platform/android.jar 在。
   static bool isInstalled(String dir) {
     try {

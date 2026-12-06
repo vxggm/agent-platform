@@ -133,6 +133,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   // ---------------- 编译工具链（第二全局共享目录）----------------
   bool _toolchainInstalled = false;
   bool _aapt2Installed = false;
+  bool _jreInstalled = false;
   bool _toolchainBusy = false;
   String _toolchainStatus = '';
   String? _toolchainError;
@@ -145,10 +146,14 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     if (_toolchainDir.isEmpty) return;
     final ok = CocoonToolchainCatalog.isInstalled(_toolchainDir);
     final aapt2 = File('$_toolchainDir/aapt2').existsSync();
+    final jre = _rootfsDir.isNotEmpty &&
+        (File('$_rootfsDir/usr/local/bin/java').existsSync() ||
+         Directory('$_rootfsDir/usr/local/jre17').existsSync());
     if (mounted) {
       setState(() {
         _toolchainInstalled = ok;
         _aapt2Installed = aapt2;
+        _jreInstalled = jre;
       });
     }
   }
@@ -171,6 +176,7 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       await ToolchainInstaller.install(
         kind: kind,
         appSupportDir: _supportDir!,
+        rootfsDir: _rootfsDir.isEmpty ? null : _rootfsDir,
         cacheDir: cacheDir,
         xzToolPath: xzPath,
         onProgress: (p) {
@@ -486,6 +492,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                     color: _toolchainInstalled ? AColors.success : AColors.amber),
                 _chip('aapt2 ${_aapt2Installed ? "已装" : "未装"}',
                     color: _aapt2Installed ? AColors.success : AColors.amber),
+                _chip('JRE17 ${_jreInstalled ? "已装" : "未装"}',
+                    color: _jreInstalled ? AColors.success : AColors.amber),
                 if (_toolchainBusy) _chip('安装中…', color: AColors.accent),
               ]),
               if (_toolchainStatus.isNotEmpty) ...[
@@ -499,22 +507,32 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                     style: TextStyle(fontSize: 12, color: AColors.danger)),
               ],
               const SizedBox(height: QSpace.md),
-              Row(children: [
-                Expanded(
+              Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
+                SizedBox(
+                  width: (MediaQuery.of(context).size.width - 80) / 3,
                   child: OutlinedButton.icon(
-                    icon: const Icon(Icons.inventory_2_outlined, size: 16),
-                    label: const Text('装 jar 核心', maxLines: 1,
+                    icon: const Icon(Icons.inventory_2_outlined, size: 15),
+                    label: const Text('jar 核心', maxLines: 1,
                         overflow: TextOverflow.ellipsis),
                     onPressed: _toolchainBusy ? null : () => _installToolchain('jar'),
                   ),
                 ),
-                const SizedBox(width: QSpace.sm),
-                Expanded(
+                SizedBox(
+                  width: (MediaQuery.of(context).size.width - 80) / 3,
                   child: OutlinedButton.icon(
-                    icon: const Icon(Icons.build_outlined, size: 16),
-                    label: const Text('装 aapt2', maxLines: 1,
+                    icon: const Icon(Icons.build_outlined, size: 15),
+                    label: const Text('aapt2', maxLines: 1,
                         overflow: TextOverflow.ellipsis),
                     onPressed: _toolchainBusy ? null : () => _installToolchain('aapt2'),
+                  ),
+                ),
+                SizedBox(
+                  width: (MediaQuery.of(context).size.width - 80) / 3,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.code, size: 15),
+                    label: const Text('JRE17', maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    onPressed: _toolchainBusy ? null : () => _installToolchain('jre'),
                   ),
                 ),
               ]),

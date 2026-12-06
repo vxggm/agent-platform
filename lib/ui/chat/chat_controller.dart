@@ -113,10 +113,49 @@ class ChatController extends ChangeNotifier {
   ///   所以这里只在发请求时拼一份带工作区的临时配置。
   ProviderConfig buildConfigWithWorkspace() {
     final section = _workspacePromptSection(_workspacePath ?? '');
-    if (section.isEmpty) return config;
+    final toolchainSection = _toolchainPromptSection();
+    final all = <String>[
+      if (section.isNotEmpty) section,
+      if (toolchainSection.isNotEmpty) toolchainSection,
+    ].join('\n\n');
+    if (all.isEmpty) return config;
     final base = config.systemPrompt ?? '';
-    final merged = base.isEmpty ? section : '$base\n\n$section';
+    final merged = base.isEmpty ? all : '$base\n\n$all';
     return config.copyWith(systemPrompt: merged);
+  }
+
+  /// 工具链全局目录段（第二全局共享目录）。
+  ///
+  /// 【为什么要写进提示词】
+  ///   之前只做了 /toolchain 路径映射，没告诉 AI 这个目录存在，
+  ///   AI 根本不知道有编译工具、也不知道该去读提示文档 —— 主人实测发现。
+  ///   这里明确告诉它：工具链在哪、怎么用、JRE/aapt2 在哪。
+  String _toolchainPromptSection() {
+    final reg = _agentRegistry;
+    if (reg == null || reg.toolchainDir.isEmpty) return '';
+    final d = reg.toolchainDir;
+    return '''
+## Build Toolchain (global, shared)
+
+A global build toolchain is mounted at `/toolchain` (real path: `$d`).
+It is shared by all conversations, NOT your workspace. Read `/toolchain/不要乱读写目录.md` for rules.
+
+Available tools (read-only, never modify/delete):
+- `/toolchain/aapt2` — Android resource compiler (2.19 / AOSP 35, Cocoon AI build).
+- `/toolchain/compiler/ecj.jar`, `d8.jar`, `apksigner.jar`, `dexlib2.jar`, `guava.jar`, `util.jar` — Java compile / dex / sign.
+- `/toolchain/platform/android.jar` — Android API 35 platform jar (use with aapt2 link `-I`).
+- `/toolchain/debug.keystore` — standard debug signing key.
+
+Java 17 runtime (`java`) is installed into the proot rootfs at `/usr/local/jre17`
+with a symlink at `/usr/local/bin/java`. Java source is compiled with ecj.jar
+(a JRE has no javac by design). If `java -version` fails, tell the user to
+install "Java 17 runtime (JRE)" via Settings → Download Environment.
+
+Rules:
+1. These are compile tools — use them, but never write into `/toolchain`.
+2. Put your project sources and APK outputs in the Session Workspace above.
+3. To build an APK: aapt2 compile/link (with `-I /toolchain/platform/android.jar`) → ecj → d8 → zip → apksigner.
+''';
   }
 
   /// 生成注入到 system prompt 的工作区说明段。

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'cocoon_env_catalog.dart';
 import 'cocoon_toolchain_catalog.dart';
 import 'feijipan_parser.dart';
 import 'rootfs_installer.dart' show InstallPhase, InstallProgress, RootfsInstallException;
@@ -19,8 +20,9 @@ class ToolchainInstaller {
 
   /// 主入口。
   ///
-  /// [kind] = 'jar'（jar 工具包）或 'aapt2'（当前 ABI 的 aapt2）。
+  /// [kind] = 'jar' / 'aapt2' / 'jre'（JRE 装进 rootfs/usr/local/jre17）。
   /// [appSupportDir] 决定落点 = <appSupportDir>/toolchain（全局共享）。
+  /// [rootfsDir] JRE 部署目标 rootfs；null 时用 <appSupportDir>/rootfs。
   /// [cacheDir] 下载包暂存（App 私有缓存）。
   static Future<void> install({
     required String kind,
@@ -28,6 +30,7 @@ class ToolchainInstaller {
     required void Function(InstallProgress) onProgress,
     String? cacheDir,
     String? xzToolPath,
+    String? rootfsDir,
     bool Function()? isCancelled,
   }) async {
     final base = CocoonToolchainCatalog.globalToolchainDir(appSupportDir);
@@ -37,16 +40,21 @@ class ToolchainInstaller {
     }
     await Directory(base).create(recursive: true);
 
+    // JRE 装进 rootfs，不占 toolchain 目录
+    final jreBase = rootfsDir ?? CocoonEnvCatalog.globalRootfsDir(appSupportDir);
+
     // ---- 1) 选卡片：jar 或当前 ABI 的 aapt2（自动筛选运行环境）----
     ToolchainCard? card;
     if (kind == 'jar') {
       card = CocoonToolchainCatalog.jarCard;
+    } else if (kind == 'jre') {
+      card = CocoonToolchainCatalog.jreCard();
     } else {
       card = CocoonToolchainCatalog.aapt2Card();
     }
     if (card == null) {
-      throw const RootfsInstallException(
-          '当前设备架构不支持自动选择 aapt2（32 位 x86 模拟器降级）。');
+      throw RootfsInstallException(
+          '当前设备架构不支持自动选择 $kind（32 位 x86 模拟器降级）。');
     }
 
     // ---- 2) 4 个分链接逐个尝试解析，找到含 fileMatch 的那个 ----
@@ -94,9 +102,11 @@ class ToolchainInstaller {
 
     // ---- 4) 按 kind 处理 ----
     onProgress(const InstallProgress(InstallPhase.extracting,
-        message: '部署工具链…'));
+        message: '部署 $kind…'));
     if (kind == 'jar') {
       await _deployJar(dlFile, base, xzToolPath);
+    } else if (kind == 'jre') {
+      await _deployJre(dlFile, jreBase);
     } else {
       await _deployAapt2(dlFile, base);
     }
@@ -132,6 +142,42 @@ class ToolchainInstaller {
       await _untar(dlFile.path, base);
     }
     await CocoonToolchainCatalog.arrangeJarExtract(base);
+  }
+
+  /// JRE：tar.gz 解压到 <rootfs>/usr/local/jre17，然后建 java/javac 软链到 /usr/local/bin。
+  static Future<void> _deployJre(File dlFile, String rootfsDir) async {
+    final target = '$rootfsDir/usr/local/jre17';
+    await Directory(target).create(recursive: true);
+    final lower = dlFile.path.toLowerCase();
+    if (lower.endsWith('.tar.gz') || lower.endsWith('.gz')) {
+      final tar = File('${dlFile.path.substring(0, dlFile.path.length - 3)}.tar');
+      final src = dlFile.openRead();
+      final sink = tar.openWrite();
+      await src.transform(gzip.decoder).pipe(sink);
+      await sink.flush();
+      await sink.close();
+      await _untar(tar.path, target);
+      try {
+        await tar.delete();
+      } catch (_) {}
+    } else {
+      await _untar(dlFile.path, target);
+    }
+    // Temurin JRE 解压后顶层常是 jdk-17...-jre/，java 在子目录 bin/。
+    // 用 find 找真正的 java，建软链到 /usr/local/bin 让 PATH 可直接用。
+    const sh = '/system/bin/sh';
+    try {
+      await Process.run(sh, [
+        '-c',
+        'mkdir -p "$rootfsDir/usr/local/bin" && '
+            'J=$(find "$target" -type f -name java -path "*/bin/java" | head -1) && '
+            'if [ -n "\$J" ]; then '
+            '  ln -sf "\$J" "$rootfsDir/usr/local/bin/java" 2>/dev/null; '
+            '  K="\$(dirname "\$J")/keytool"; '
+            '  [ -f "\$K" ] && ln -sf "\$K" "$rootfsDir/usr/local/bin/keytool" 2>/dev/null; '
+            'fi',
+      ]);
+    } catch (_) {}
   }
 
   /// aapt2：下载的是裸 ELF（.elf 或 .bin），直接放到 base/aapt2 并 chmod +x。
