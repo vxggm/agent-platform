@@ -484,19 +484,18 @@ class ProotTerminal implements TerminalExecutor {
     await _ensureBindDirs();
     await _ensureSandboxScript();   // ← 必须先有脚本才能进容器
 
-    // 【第一优先：持久化常驻 shell（2026-12-05 主人指令）】
-    //   pty 生命周期独立于 UI：用户关掉终端页后 shell 还活着，
-    //   cd / export / 已装工具全保留，AI 和用户在同一条 shell 里。
-    final shared = this.shared;
-    if (shared != null) {
-      final shell = PersistentShell.instance;
-      if (!shell.isAlive) {
-        await shell.ensureStarted(shared);
-      }
-      if (shell.isAlive) {
-        return shell.run(command, timeoutMs: timeoutMs);
-      }
-    }
+    // 【2026-12-06 按参考源码修正：AI 命令走隐藏通道，绝不打进用户 pty】
+    //
+    // 参考 Operit2 StandardTerminalTools.rs:290 executeHiddenCommand：
+    //   AI 的 terminal 工具用 host.executeHiddenCommand() 在交互会话**之外**
+    //   起一个隐藏进程，一次性收集 stdout/stderr/exitCode。
+    //   用户可见的 pty 是给用户手动操作的，两者**不共享**。
+    //
+    // 之前的错误实现：把 AI 命令打进 PersistentShell（用户 pty），
+    //   结果只拿到命令回显、没有执行结果 —— 因为 pty 的 echo 层在回显
+    //   写入字节，而真正 shell 的输出被 UI pump 抢走。
+    // 现在 AI 直接走 _runViaProcess（init-sandbox.sh 命令模式），
+    //   Process.start 独占 stdout/stderr，结果干净返回给模型。
     return _runViaProcess(command, timeoutMs);
   }
 

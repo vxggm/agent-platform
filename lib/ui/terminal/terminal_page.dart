@@ -420,6 +420,7 @@ class _TerminalPageState extends State<TerminalPage> {
                 // 点终端区域：让软键盘弹出（终端需要它输入）
                 FocusScope.of(context).requestFocus(FocusNode());
               },
+              onLongPress: _copyAll,
             ),
           ),
           ExtraKeysBar(

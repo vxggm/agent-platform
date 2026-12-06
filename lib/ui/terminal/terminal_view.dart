@@ -36,12 +36,16 @@ class TerminalView extends StatefulWidget {
     required this.screen,
     this.fontSize = TermTextSize.defaultSize,
     this.onTap,
+    this.onLongPress,
     this.showCursor = true,
   });
 
   final AnsiScreen screen;
   final int fontSize;
   final VoidCallback? onTap;
+
+  /// 长按复制（一代终端：长按 = 复制当前屏幕）。
+  final VoidCallback? onLongPress;
   final bool showCursor;
 
   @override
@@ -70,6 +74,7 @@ class TerminalViewState extends State<TerminalView>
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: Container(
         color: TermColors.bg,
         child: AnimatedBuilder(
