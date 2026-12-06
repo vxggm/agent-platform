@@ -630,6 +630,8 @@ class _LiveChatPageState extends State<LiveChatPage> {
         onClickTitle: widget.onClickTitle ?? () {},
         onOpenMenu: widget.onOpenMenu ?? () {},
         onNewChat: widget.onNewChat,
+        // 【2026-12-06 主人定案】顶栏新对话加号旁的终端图标
+        onOpenTerminal: () => _openTerminalPage(c),
       ),
       body: Stack(
         children: [
@@ -771,8 +773,6 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 // 【加号 = ChatToolsSheet】照一代 toggleSidebar：
                 //   图片 / 文件双按钮 + 功能列表（终端/任务规划/清记录）。
                 onAttach: () => _openToolsSheet(c),
-                // 【2026-12-06 主人定案】加号旁终端图标：一键切终端
-                onOpenTerminal: () => _openTerminalPage(c),
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),

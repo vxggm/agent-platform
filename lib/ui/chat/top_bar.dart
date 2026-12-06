@@ -48,6 +48,7 @@ class RikkaChatTopBar extends StatelessWidget implements PreferredSizeWidget {
     required this.onClickTitle,
     required this.onOpenMenu,
     this.onNewChat,
+    this.onOpenTerminal,
   });
 
   final String title;
@@ -58,6 +59,9 @@ class RikkaChatTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onClickTitle;
   final VoidCallback onOpenMenu;
   final VoidCallback? onNewChat;
+
+  /// 【2026-12-06 主人定案】顶栏新对话加号旁的终端图标：一键切终端。
+  final VoidCallback? onOpenTerminal;
 
   @override
   Size get preferredSize => const Size.fromHeight(kToolbarHeight);
@@ -134,6 +138,17 @@ class RikkaChatTopBar extends StatelessWidget implements PreferredSizeWidget {
         ),
       ),
       actions: [
+        // 【2026-12-06 主人定案】新对话加号旁的终端图标：一键切终端。
+        // 字形用 Operit AI 顶栏同款 —— Material Icons 的 filled Terminal
+        // （Operit 是 Compose 应用，Icons.Default.Terminal 即此字形，
+        //  APK 内无独立图标资源，视觉等价 = filled 版）。
+        if (onOpenTerminal != null)
+          IconButton(
+            onPressed: onOpenTerminal,
+            icon: const Icon(Icons.terminal),
+            color: AColors.inkSoft,
+            tooltip: '终端',
+          ),
         if (legacyUi)
           IconButton(
             onPressed: onOpenMenu,

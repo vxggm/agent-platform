@@ -339,13 +339,6 @@ class _AgentComposerState extends State<AgentComposer> {
                     icon: Icons.add,
                     tooltip: '添加附件',
                   ),
-                // 【2026-12-06 主人定案】加号旁终端图标：一键切终端
-                if (!widget.floatingMode && widget.onOpenTerminal != null)
-                  _ActionIconButton(
-                    onTap: widget.onOpenTerminal!,
-                    icon: Icons.terminal_outlined,
-                    tooltip: '终端',
-                  ),
                 // 模型：只显示 LOGO（模型名已在顶栏副标题）
                 _ModelChip(name: widget.modelName, onTap: widget.onPickModel),
                 _ActionIconButton(
