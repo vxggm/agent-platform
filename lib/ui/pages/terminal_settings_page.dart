@@ -98,7 +98,7 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      '~ $ ls -la\nbuild/  lib/  pubspec.yaml\n~ $ python3 -V\nPython 3.11',
+                      '~ \$ ls -la\nbuild/  lib/  pubspec.yaml\n~ \$ python3 -V\nPython 3.11',
                       style: TextStyle(
                         fontSize: _fontSize.toDouble(),
                         fontFamily: _fontFamily,
@@ -137,7 +137,7 @@ class _TerminalSettingsPageState extends State<TerminalSettingsPage> {
         children: [
           Text(
             title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: AColors.ink,
