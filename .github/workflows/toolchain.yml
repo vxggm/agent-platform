@@ -126,6 +126,8 @@ jobs:
             --with-debug-level=release \
             --with-jvm-features=zero,minimum \
             --disable-hotspot-gtest \
+            --with-x=no --with-cups=no --with-fontconfig=no \
+            --enable-headless-only --disable-warnings-as-errors \
             --with-extra-cflags='-Wno-error' \
             --with-extra-cxxflags='-Wno-error'
 
@@ -164,18 +166,27 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - name: Install Android SDK build-tools
+      - name: Fetch official build-tools (win)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # 官方 build-tools zip 直下（sdkmanager 在 bash PATH 里不存在）
+          $u = 'https://dl.google.com/android/repository/build-tools_r35-windows.zip'
+          Invoke-WebRequest -Uri $u -OutFile bt.zip
+          Expand-Archive bt.zip -DestinationPath bt
+          $a = Get-ChildItem -Recurse -Filter aapt2.exe bt | Select-Object -First 1
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item $a.FullName out/aapt2.exe
+      - name: Fetch official build-tools (mac)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
-          # sdkmanager 拉一个 build-tools 版本，抽取 aapt2
-          yes | sdkmanager --licenses || true
-          sdkmanager 'build-tools;35.0.0' || true
-          BT=$ANDROID_HOME/build-tools/35.0.0
-          ls -la $BT/aapt2*
-          mkdir -p out
-          cp $BT/aapt2* out/ 2>/dev/null || cp $BT/aapt2 out/
-          # 记录原生版本串（macOS 的 aapt2 是 universal binary，win/mac 双架构通吃）
-          file out/aapt2* || true
+          curl -fL -o bt.dmg 'https://dl.google.com/android/repository/build-tools_r35-macosx.zip'
+          unzip -o bt.dmg -d bt
+          A=$(find bt -name aapt2 -type f | head -1)
+          mkdir -p out && cp "$A" out/aapt2
+          chmod +x out/aapt2
+          file out/aapt2 || true
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
