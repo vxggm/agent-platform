@@ -18,6 +18,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'ai/ai_client.dart';
 import 'ai/cocoon_env_catalog.dart';
+import 'ai/cocoon_toolchain_catalog.dart';
 import 'agent/native_deployer.dart';
 import 'agent/proot_terminal.dart';
 import 'agent/storage_permission.dart';
@@ -685,10 +686,13 @@ class _RootHostState extends State<_RootHost> {
     try {
       final support = await getApplicationSupportDirectory();
 
-      // ---- 两件不同的事，别混 ----
+      // ---- 三件不同的事，别混 ----
       //   ① rootfs：全局共享一份（系统底座，177MB 只装一次）
-      //   ② workspace：每个对话一个（项目文件，彼此隔离）
+      //   ② toolchain：第二全局共享目录（编译工具，所有对话共用）
+      //   ③ workspace：每个对话一个（项目文件，彼此隔离）
       final rootfs = CocoonEnvCatalog.globalRootfsDir(support.path);
+      final toolchainDir =
+          CocoonToolchainCatalog.globalToolchainDir(support.path);
       final workspaceRoot = await _workspaceRoot(c.sessionId);
 
       final wsDir = Directory(workspaceRoot);
@@ -715,6 +719,7 @@ class _RootHostState extends State<_RootHost> {
             '$support.path/workspaces/rootfs',
           ],
           cacheDirHint: cacheDir.isEmpty ? null : cacheDir,
+          toolchainDir: toolchainDir,
           terminal: ProotTerminal(
             prootPath: d.prootPath,
             rootfsPath: rootfs,       // ← 全局共享
@@ -725,11 +730,12 @@ class _RootHostState extends State<_RootHost> {
           ),
         )..registerScreenControl(ScreenControlTool.create()));
         appLog.i('agent',
-            'Agent 已接入（Android proot, rootfs=$rootfs, ws=$workspaceRoot）');
+            'Agent 已接入（Android proot, rootfs=$rootfs, toolchain=$toolchainDir, ws=$workspaceRoot）');
       } else if (!kIsWeb) {
         // ---- 桌面：本机 shell（Linux/macOS/Windows）----
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
+          toolchainDir: toolchainDir,
           terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));
         appLog.i('agent', 'Agent 已接入（桌面 shell, ws=$workspaceRoot）');

@@ -15,7 +15,9 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../ai/cocoon_env_catalog.dart';
+import '../../ai/cocoon_toolchain_catalog.dart';
 import '../../ai/rootfs_installer.dart';
+import '../../ai/toolchain_installer.dart';
 import '../../agent/native_deployer.dart';
 import '../design/q_design.dart';
 import '../design/snake_progress.dart';
@@ -67,7 +69,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         final d = await getApplicationSupportDirectory();
         _supportDir = d.path;
       } catch (_) {}
-      _check();
+       _check();
+       _checkToolchain();
     });
   }
 
@@ -126,6 +129,79 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
   }
 
   String _diagText = '';
+
+  // ---------------- 编译工具链（第二全局共享目录）----------------
+  bool _toolchainInstalled = false;
+  bool _aapt2Installed = false;
+  bool _toolchainBusy = false;
+  String _toolchainStatus = '';
+  String? _toolchainError;
+
+  String get _toolchainDir => _supportDir == null
+      ? ''
+      : CocoonToolchainCatalog.globalToolchainDir(_supportDir!);
+
+  void _checkToolchain() {
+    if (_toolchainDir.isEmpty) return;
+    final ok = CocoonToolchainCatalog.isInstalled(_toolchainDir);
+    final aapt2 = File('$_toolchainDir/aapt2').existsSync();
+    if (mounted) {
+      setState(() {
+        _toolchainInstalled = ok;
+        _aapt2Installed = aapt2;
+      });
+    }
+  }
+
+  /// 安装工具链（kind='jar' 或 'aapt2'）。自动筛选 ABI + 自动解压 jar。
+  Future<void> _installToolchain(String kind) async {
+    if (_toolchainBusy || _supportDir == null) return;
+    setState(() {
+      _toolchainBusy = true;
+      _toolchainStatus = '准备中…';
+      _toolchainError = null;
+    });
+    String? cacheDir;
+    String? xzPath;
+    try {
+      cacheDir = (await getTemporaryDirectory()).path;
+      xzPath = (await NativeDeployer.deploy())?.xzPath;
+    } catch (_) {}
+    try {
+      await ToolchainInstaller.install(
+        kind: kind,
+        appSupportDir: _supportDir!,
+        cacheDir: cacheDir,
+        xzToolPath: xzPath,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() {
+            if (p.message.isNotEmpty) _toolchainStatus = p.message;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _toolchainStatus = '';
+      });
+      _checkToolchain();
+    } on RootfsInstallException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _toolchainBusy = false;
+        _toolchainError = e.message;
+        _toolchainStatus = '';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _toolchainBusy = false;
+        _toolchainError = '安装失败：$e';
+        _toolchainStatus = '';
+      });
+    }
+    if (mounted) setState(() => _toolchainBusy = false);
+  }
 
   /// rootfs 是**全局共享**的（App 私有 ext4），与当前工作区无关。
   String? _supportDir;
@@ -383,8 +459,67 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                     ],
                   ]),
                 ),
+               ]),
+             ),
+           const SizedBox(height: QSpace.lg),
+           const QSectionTitle('编译工具链（全局共享 · 编译 APK 用）'),
+          QCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Icon(Icons.build_circle_outlined, color: AColors.violet, size: 22),
+                const SizedBox(width: QSpace.sm),
+                Expanded(
+                  child: Text('Cocoon AI 编译工具链',
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: AColors.ink)),
+                ),
               ]),
-            ),
+              const SizedBox(height: QSpace.sm),
+              Text('ecj / d8 / apksigner + android.jar(API35) + 当前 ABI 的 aapt2，'
+                  '全局共享一份，AI 可用 /toolchain 路径访问。',
+                  style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
+              const SizedBox(height: QSpace.md),
+              Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
+                _chip('jar 核心 ${_toolchainInstalled ? "已装" : "未装"}',
+                    color: _toolchainInstalled ? AColors.success : AColors.amber),
+                _chip('aapt2 ${_aapt2Installed ? "已装" : "未装"}',
+                    color: _aapt2Installed ? AColors.success : AColors.amber),
+                if (_toolchainBusy) _chip('安装中…', color: AColors.accent),
+              ]),
+              if (_toolchainStatus.isNotEmpty) ...[
+                const SizedBox(height: QSpace.sm),
+                Text(_toolchainStatus,
+                    style: TextStyle(fontSize: 12, color: AColors.muted)),
+              ],
+              if (_toolchainError != null) ...[
+                const SizedBox(height: QSpace.sm),
+                Text(_toolchainError!,
+                    style: TextStyle(fontSize: 12, color: AColors.danger)),
+              ],
+              const SizedBox(height: QSpace.md),
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.inventory_2_outlined, size: 16),
+                    label: const Text('装 jar 核心', maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    onPressed: _toolchainBusy ? null : () => _installToolchain('jar'),
+                  ),
+                ),
+                const SizedBox(width: QSpace.sm),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.build_outlined, size: 16),
+                    label: const Text('装 aapt2', maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    onPressed: _toolchainBusy ? null : () => _installToolchain('aapt2'),
+                  ),
+                ),
+              ]),
+            ]),
+          ),
           const SizedBox(height: QSpace.lg),
           const QSectionTitle('说明'),
           QCard(

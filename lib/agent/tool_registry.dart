@@ -67,6 +67,7 @@ class ToolRegistry {
     this.rootfsHint = '',
     this.rootfsAlternatives = const [],
     this.cacheDirHint,
+    this.toolchainDir = '',
   });
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
@@ -88,6 +89,10 @@ class ToolRegistry {
 
   /// 【诊断用】下载包缓存目录（判断「包已下载但未解包」）。
   final String? cacheDirHint;
+
+  /// 第二全局共享目录（编译工具链）真机路径。AI 侧 /toolchain 前缀映射到它。
+  ///   由 main.dart 注入 <appSupportDir>/toolchain，所有对话共用。
+  final String toolchainDir;
 
   /// 屏幕控制工具（有权限服务连接时可用；null = 未注册/平台不支持）。
   ScreenControlTool? screenControl;
@@ -301,8 +306,20 @@ class ToolRegistry {
 
   // ---------------- 路径解析 ----------------
   /// 工作区相对路径 → 绝对路径；绝对路径原样（照一代语义）。
+  ///
+  /// 【第二全局共享目录映射（2026-12-06）】
+  ///   /toolchain 或 /toolchain/xxx → <appSupportDir>/toolchain/xxx
+  ///   工具链全局共享，与会话工作区无关。AI 读 /toolchain/不要乱读写目录.md
+  ///   会知道这是编译工具、只读使用。
   String resolve(String path) {
-    if (path.startsWith('/')) return path;
+    if (path.startsWith('/')) {
+      if ((path == '/toolchain' || path.startsWith('/toolchain/')) &&
+          toolchainDir.isNotEmpty) {
+        final rel = path.substring('/toolchain'.length);
+        return '$toolchainDir$rel';
+      }
+      return path;
+    }
     return '$workspaceDir/$path';
   }
 
