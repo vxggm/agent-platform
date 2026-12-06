@@ -36,6 +36,7 @@ import 'tool_group_view.dart';
 import 'think_panel.dart';
 import '../terminal/terminal_page.dart';
 import '../../agent/desktop_shell_executor.dart';
+import '../../agent/proot_terminal.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'bubble.dart';

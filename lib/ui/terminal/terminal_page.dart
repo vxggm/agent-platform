@@ -69,6 +69,9 @@ class _TerminalPageState extends State<TerminalPage> {
   void initState() {
     super.initState();
 
+    // 【xterm 4.0】用户键入 → pty（Terminal.onOutput 是 Terminal 的属性）
+    _terminal.onOutput = (output) => _ptyWrite(output);
+
     // 【持久化优先】执行器由调用方直接传入（构造参数）。
     if (widget.proot != null) {
       _persistent = true;
@@ -285,10 +288,8 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   void _copyAll() {
-    // xterm 的 buffer 输出纯文本（选择复制由 TerminalView 自带手势处理）
-    final text = _terminal.buffer.lines
-        .map((l) => l.toString())
-        .join('\n');
+    // xterm 4.0：BufferLineColor 是 CircularBuffer，先 toList 再拼接
+    final text = _terminal.buffer.lines.toList().join('\n');
     if (text.isEmpty) return;
     Clipboard.setData(ClipboardData(text: text));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -306,11 +307,10 @@ class _TerminalPageState extends State<TerminalPage> {
         children: [
           Expanded(
             // 【xterm TerminalView】自带选择复制 / 长按菜单 / 粘贴 / IME。
+            // 4.0 的用户输出回调挂在 Terminal.onOutput（不是 View 参数）。
             child: xt.TerminalView(
               _terminal,
               autofocus: true,
-              background: TermColors.bg,
-              onOutput: (output) => _ptyWrite(output),
             ),
           ),
           ExtraKeysBar(
@@ -381,7 +381,6 @@ class _TerminalPageState extends State<TerminalPage> {
                 break;
               case 'clear':
                 _terminal.buffer.clear();
-                _terminal.view?.onResize(80, 24);
                 break;
               case 'interrupt':
                 _onCtrlC();
