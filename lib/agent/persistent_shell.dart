@@ -113,26 +113,31 @@ class PersistentShell {
       for (var i = 0; i < 16; i++) {
         final text = s.readText();
         if (text == null) break;
-        // 先看是不是 AI 命令的输出（哨兵协议）。
+        // 先看是不是 AI 命令的输出（哨兵协议）——命令输出实时喂 UI，
+        // 让用户在终端里实时看到 AI 在跑什么（共享）。
         //
-        // 【2026-12-06 UI 过滤（主人定案）：AI 命令执行期间不实时喂 UI】
-        //   pty 的 echo 会把写入的命令回显一遍，加上真实输出，
-        //   实时喂 UI 必然出现「命令两遍」。改为：执行期间只攒给 AI；
-        //   哨兵到达后把完整输出一次性 _append —— UI 只有一份。
-        //   （主人自己敲的命令不走 run()，无哨兵，照常实时显示。）
+        // 【2026-12-06 主人定案：UI 过滤已关】
+        //   试过「执行期间只攒给 AI、哨兵后一次性显示」，但哨兵若
+        //   因故没到（^C 打断、shell 异常），执行中的输出会被吞掉
+        //   → 工具结果缺失。宁可 UI 有回显重复，也不冒丢结果的风险。
+        //   （双显的真正根源在工具卡片去重，已单独修复。）
         final isCmd = _pendingSentinel != null;
         if (isCmd) {
           final sentinel = _pendingSentinel!;
           final idx = text.indexOf(sentinel);
           if (idx < 0) {
-            // 命令输出：只攒给 AI，不喂 UI
+            // 命令输出：攒给 AI + 实时喂 UI
             _pendingCmdOut.write(text);
+            _append(text);
             continue;
           }
           // 哨兵到达：前半是命令输出，后半是提示符
           final head = text.substring(0, idx);
           final tail = text.substring(idx + sentinel.length);
-          if (head.isNotEmpty) _pendingCmdOut.write(head);
+          if (head.isNotEmpty) {
+            _pendingCmdOut.write(head);
+            _append(head);
+          }
           final result = _pendingCmdOut.toString();
           _pendingCmdOut.clear();
           _pendingSentinel = null;
@@ -141,9 +146,7 @@ class PersistentShell {
           if (done != null && !done.isCompleted) {
             done.complete(result.trim().isEmpty ? '（无输出）' : result);
           }
-          // 完整输出一次性喂 UI（仅一份，不含回显重复）
-          if (result.isNotEmpty) _append(result);
-          // 哨兵后的提示符照常喂 UI
+          // 哨兵后的提示符照常喂 UI（tail 里可能含换行，保留）
           if (tail.isNotEmpty) _append(tail);
           continue;
         }
