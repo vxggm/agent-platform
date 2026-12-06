@@ -126,7 +126,6 @@ jobs:
             --with-debug-level=release \
             --disable-hotspot-gtest \
             --with-x=no --enable-headless-only --disable-warnings-as-errors \
-
             --with-extra-cflags='-Wno-error' \
             --with-extra-cxxflags='-Wno-error'
 
