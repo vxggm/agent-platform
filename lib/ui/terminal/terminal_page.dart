@@ -13,9 +13,9 @@
 //
 // 【布局】不变：顶栏 + 终端正文 + 快捷键条。
 import 'dart:async';
-
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, FontLoader;
 import 'package:xterm/xterm.dart' as xt;
 
 import '../../agent/desktop_shell_executor.dart';
@@ -81,7 +81,26 @@ class _TerminalPageState extends State<TerminalPage> {
       if (mounted) setState(() => _fontSize = v);
     });
     TerminalPrefs.loadFontFamily().then((v) {
-      if (mounted) setState(() => _fontFamily = v);
+      if (mounted) {
+        setState(() {
+          // 三选项语义：
+          //   fontDefault → 不设 fontFamily（xterm 内置等宽）
+          //   fontSystem  → sans-serif（系统字体）
+          //   imported:*  → 动态加载的字体文件
+          _fontFamily = v;
+        });
+        if (v.startsWith(TerminalPrefs.fontImportedPrefix)) {
+          // 导入字体：从磁盘读字节 + FontLoader 注册（跨平台）
+          final name = v.substring(TerminalPrefs.fontImportedPrefix.length);
+          TerminalPrefs.importedFontFile(name).then((f) {
+            if (f == null || !mounted) return;
+            final bytes = f.readAsBytesSync();
+            final loader = FontLoader(v)
+              ..addFont(Future.value(ByteData.view(bytes.buffer)));
+            loader.load();
+          });
+        }
+      }
     });
 
     // 【xterm 4.0】用户键入 → pty（Terminal.onOutput 是 Terminal 的属性）
@@ -329,7 +348,11 @@ class _TerminalPageState extends State<TerminalPage> {
               // 【字号可调】顶栏 +/- 改这里的 fontSize。
               textStyle: xt.TerminalStyle(
                 fontSize: _fontSize.toDouble(),
-                fontFamily: _fontFamily,
+                // fontDefault → null（xterm 内置等宽）；其余传实际 family
+                fontFamily:
+                    _fontFamily == TerminalPrefs.fontDefault
+                        ? null
+                        : _fontFamily,
               ),
             ),
           ),
