@@ -25,12 +25,19 @@ class PopupSpringTransition extends StatefulWidget {
     required this.alignment,
     required this.dismiss,
     required this.builder,
+    this.popupLeft,
+    this.popupWidth,
   });
 
   final Rect anchorRect;
   final Alignment alignment;
   final ValueNotifier<bool> dismiss;
   final Widget Function(BuildContext context, Animation<double> anim) builder;
+
+  /// 【真源 :241-258】形变动画要用弹窗的真实 left/width 算 origin scale。
+  /// 传了就走 scaleX/scaleY 分离形变（从按钮"长出来"），不传退化为统一缩放。
+  final double? popupLeft;
+  final double? popupWidth;
 
   @override
   State<PopupSpringTransition> createState() => _PopupSpringTransitionState();
@@ -81,21 +88,42 @@ class _PopupSpringTransitionState extends State<PopupSpringTransition>
     return AnimatedBuilder(
       animation: _c,
       builder: (context, _) {
-        final t = _c.value.clamp(0.0, 1.08);
-        // 真源 :260-265 scale = 0.90 + 0.10*t（clamp 1.06），dy = 10*(1-t)。
-        final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
-        double dx = 0.0;
-        if (widget.alignment.x > 0) {
-          dx = (rect.right - rect.left) * 0.25 * (1.0 - t);
-        } else if (widget.alignment.x < 0) {
-          dx = -(rect.right - rect.left) * 0.25 * (1.0 - t);
+        final t = _c.value;
+        // 【真源 AgentInputMenuPopup.dart:233-275 逐行照搬】
+        //   传了 popupLeft/popupWidth（锚定模式）→ scaleX/scaleY 分离形变，
+        //   从按钮位置"长出来"；否则退化为统一 scale（+过冲 1.06）。
+        late final double scaleX;
+        late final double scaleY;
+        late final double dx;
+        late final double dy;
+        final pLeft = widget.popupLeft;
+        final pWidth = widget.popupWidth;
+        if (pLeft != null && pWidth != null && pWidth > 0) {
+          final originScaleX = (rect.width / pWidth).clamp(0.20, 1.0);
+          scaleX = (originScaleX + (1.0 - originScaleX) * t).clamp(0.18, 1.08);
+          scaleY = (0.18 + 0.82 * t).clamp(0.10, 1.08);
+          if (widget.alignment.x > 0) {
+            dx = (rect.right - (pLeft + pWidth)) * (1.0 - t);
+          } else if (widget.alignment.x < 0) {
+            dx = (rect.left - pLeft) * (1.0 - t);
+          } else {
+            dx = 0.0;
+          }
+          dy = (8.0 + rect.height * 0.90) * (1.0 - t);
+        } else {
+          final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
+          scaleX = s;
+          scaleY = s;
+          dx = 0.0;
+          dy = 10.0 * (1.0 - t);
         }
         return Opacity(
           opacity: (_c.value / 0.22).clamp(0.0, 1.0),
           child: Transform.translate(
-            offset: Offset(dx, 10.0 * (1.0 - t)),
+            offset: Offset(dx, dy),
             child: Transform.scale(
-              scale: s,
+              scaleX: scaleX,
+              scaleY: scaleY,
               alignment: widget.alignment,
               child: widget.builder(context, _c),
             ),
@@ -160,11 +188,15 @@ class PopupSurface extends StatelessWidget {
 
 /// 显示锚定在 [anchorKey] 上方的弹窗浮层。点外部关闭，退场播弹簧后 remove。
 /// builder 收到 (context, animation, dismiss)，dismiss.value=true 触发退场。
+///
+/// 【返回值】resultOut.value 或 close(value) 作为 Future 的结果 —— 模型选择器
+/// 需要在关闭时把选中的 (profileName, modelId) 回传给调用方（加号面板不需要值）。
 Future<T?> showAnchoredPopup<T>({
   required BuildContext context,
   GlobalKey? anchorKey,
   Rect? anchorRect,
   ValueNotifier<bool>? dismissOut,
+  ValueNotifier<T?>? resultOut,
   required Widget Function(
     BuildContext context,
     Animation<double> animation,
@@ -208,10 +240,12 @@ Future<T?> showAnchoredPopup<T>({
   OverlayEntry? entry;
   void close([T? value]) {
     if (dismiss.value) return;
+    // 没显式传值就取 resultOut（模型选择器在 _pick 里写好再关闭）。
+    final resolved = value ?? resultOut?.value;
     dismiss.value = true;
     Future<void>.delayed(const Duration(milliseconds: 300), () {
       entry?.remove();
-      if (!completer.isCompleted) completer.complete(value);
+      if (!completer.isCompleted) completer.complete(resolved);
     });
   }
   entry = OverlayEntry(
@@ -236,6 +270,8 @@ Future<T?> showAnchoredPopup<T>({
                 anchorRect: resolvedRect,
                 alignment: alignment,
                 dismiss: dismiss,
+                popupLeft: left,
+                popupWidth: width,
                 builder: (ctx2, anim) => PopupSurface(
                   animation: anim,
                   child: builder(ctx2, anim, dismiss),

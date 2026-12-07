@@ -350,9 +350,25 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   Future<void> _openExternal(String path) async {
-    final uri = Uri.file(path);
+    // 【2026-12-07 修 FileUriExposedException】照 Operit2 的 AndroidFileOpener：
+    //   App 私有目录（/data/user/0/.../files/workspaces/...）的 file:// URI 交给
+    //   外部应用会直接触发 StrictMode FileUriExposedException 崩溃（主人实测
+    //   helloworld.apk → 系统安装器）。正解走原生 MethodChannel，由
+    //   OperitOpenFileProvider 生成 content:// URI + 精确读取授权。
     try {
-      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!kIsWeb && Platform.isAndroid) {
+        const channel = MethodChannel('workspace2/open_file');
+        final ok = await channel.invokeMethod<bool>('open', {'path': path});
+        if (ok != true && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('没有找到可以打开该文件的应用')),
+          );
+        }
+        return;
+      }
+      // 非 Android（桌面/Web）：url_launcher 走系统默认应用，无 FileUriExposed 风险。
+      final ok = await launchUrl(Uri.file(path),
+          mode: LaunchMode.externalApplication);
       if (!ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('没有找到可以打开该文件的应用')),

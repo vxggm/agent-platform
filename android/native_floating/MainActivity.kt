@@ -1,10 +1,12 @@
 package com.agentpad.workspace2
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 /**
  * MainActivity —— Flutter 入口（含屏幕控制无障碍通道）。
@@ -83,6 +85,47 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                         result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // 【外部文件打开 / APK 安装】照 Operit2 preview.49 的 AndroidFileOpener：
+        //   用 OperitOpenFileProvider 生成 content:// URI + FLAG_GRANT_READ_URI_PERMISSION。
+        //   targetSdk=30 下绝不能把 App 私有目录的 file:// 交给外部应用，
+        //   否则 StrictMode FileUriExposedException 直接崩（主人实测 helloworld.apk）。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/open_file")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "open" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrEmpty()) {
+                            result.error("empty_path", "path is empty", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val file = File(path)
+                            if (!file.isFile) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
+                            val uri = OperitOpenFileProvider.uriForFile(this, file)
+                            val mime = contentResolver.getType(uri) ?: "*/*"
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, mime)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                // APK 必须是 application/vnd.android.package-archive
+                                if (file.name.endsWith(".apk", ignoreCase = true)) {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                }
+                                clipData = android.content.ClipData.newRawUri(file.name, uri)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("open_failed", "${e.message}", null)
+                        }
                     }
                     else -> result.notImplemented()
                 }

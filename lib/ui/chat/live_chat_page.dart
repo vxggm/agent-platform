@@ -71,6 +71,7 @@ class LiveChatPage extends StatefulWidget {
     this.onOpenMenu,
     this.onNewChat,
     this.onPickModel,
+    this.onPickModelWithAnchor,
     this.onPickReasoning,
     this.onOpenFiles,
     this.reasoningLabel = '中等',
@@ -87,6 +88,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onOpenMenu;
   final VoidCallback? onNewChat;
   final VoidCallback? onPickModel;
+  final void Function(Rect anchor)? onPickModelWithAnchor;
   final VoidCallback? onPickReasoning;
   final VoidCallback? onOpenFiles;
   final String reasoningLabel;
@@ -831,6 +833,8 @@ class _LiveChatPageState extends State<LiveChatPage> {
                   _openToolsSheet(c);
                 },
                 onPickModel: widget.onPickModel ?? () {},
+                // 【2026-12-07 照真源】模型胶囊锚定浮层
+                onPickModelWithAnchor: widget.onPickModelWithAnchor,
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),
             ],

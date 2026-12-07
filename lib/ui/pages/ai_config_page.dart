@@ -273,12 +273,24 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
     final cfg = _buildConfig();
 
+    // 【2026-12-07 照 49 版】一个方案挂多个模型：
+    //   把「获取模型列表」拉到的全部模型 + 当前填的模型 + 该方案原有的模型
+    //   合并写进 ProviderProfile.models。这样模型选择器里的
+    //   「方案 → 家族 → 模型」两级树才有数据源（之前只写 config，方案里永远只有一个模型）。
+    final allProfiles = await ConfigStore.loadProfiles();
+    final oldIdx = allProfiles.indexWhere((p) => p.name == name);
+    final merged = <String>{..._models};
+    if (cfg.model.isNotEmpty) merged.add(cfg.model);
+    if (oldIdx >= 0) merged.addAll(allProfiles[oldIdx].effectiveModels);
+    merged.removeWhere((s) => s.isEmpty);
+    final modelList = merged.toList();
+
     // 【多方案写入】upsertProfile 按 name 匹配：同名覆盖 / 新名新增。
     //   再 setActiveProfile 让它立即生效 —— 与一代
     //   ApiConfigActivity「保存即切换」的语义一致。
     //   ConfigStore.save(v1) 也同步写一份：冷启动兼容读旧键。
     await ConfigStore.upsertProfile(
-      ProviderProfile(name: name, config: cfg),
+      ProviderProfile(name: name, config: cfg, models: modelList),
     );
     await ConfigStore.setActiveProfile(name);
     await ConfigStore.save(cfg);

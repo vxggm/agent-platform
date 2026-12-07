@@ -69,9 +69,13 @@ Future<void> showChatToolsSheet(
       context: context,
       anchorRect: anchor,
       dismissOut: dismissOut,
-      alignment: Alignment.bottomLeft,
-      maxWidth: 320,
-      maxHeight: 460,
+      // 【真源 AgentChatInputSection.dart:418-424 _showAttachmentPopup】
+      //   alignEnd:true → Alignment.bottomRight（从加号按钮右边缘长出），maxWidth:256。
+      //   主人实测「窗口那么大 + 弹开动画搞反了」——旧值 320/460 + bottomLeft 全是错的。
+      //   注意：256 是加号面板；模型选择器才是 300×420 / bottomLeft。
+      alignment: Alignment.bottomRight,
+      maxWidth: 256,
+      maxHeight: 420,
       builder: (ctx, anim, dismiss) => _ToolsSheet(
         actions: actions,
         terminalAvailable: terminalAvailable,

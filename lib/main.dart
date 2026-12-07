@@ -924,7 +924,7 @@ class _RootHostState extends State<_RootHost> {
   ///   ChatController 持有 config 的副本，不重建就不会用新渠道。
   ///   _applyConfig 会保留 sessionId / 标题 / 已有消息，只换 config，
   ///   所以对话内容不会因为换模型而丢失。
-  Future<void> _pickProfile() async {
+  Future<void> _pickProfile({Rect? anchor}) async {
     final profiles = await ConfigStore.loadProfiles();
     final activeName = await ConfigStore.loadActiveProfileName();
     if (!mounted) return;
@@ -942,6 +942,7 @@ class _RootHostState extends State<_RootHost> {
       currentReasoning: _reasoning,
       onReasoningChanged: _applyReasoning,
       onManage: () => _pushRoute(AppRoute.aiConfig),
+      anchor: anchor,
     );
     if (picked == null || !mounted) return;
 
@@ -1208,7 +1209,9 @@ class _RootHostState extends State<_RootHost> {
               legacyUi: store.legacyUi,
               onBack: openSidebar,
               onOpenMenu: openSidebar,
-              onPickModel: _pickProfile,
+              onPickModel: () => _pickProfile(),
+              // 【2026-12-07 照真源】模型胶囊锚定浮层：点胶囊从按钮上方长出。
+              onPickModelWithAnchor: (rect) => _pickProfile(anchor: rect),
               reasoningLabel: _reasoning.label,
               onPickReasoning: _pickReasoning,
               onOpenFiles: () => _pushRoute(AppRoute.files),

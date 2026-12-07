@@ -248,7 +248,22 @@ class ConfigStore {
       name = all.isEmpty ? '默认' : all.first.name;
       await setActiveProfile(name);
     }
-    await upsertProfile(ProviderProfile(name: name, config: cfg));
+    // 【2026-12-07】必须保留该方案已有的 models 列表 —— 否则
+    //   ai_config_page._save() 先 upsertProfile(models) 再 save(cfg)，
+    //   这里会用空 models 覆盖掉刚写进去的多模型数据。
+    final all = await loadProfiles();
+    ProviderProfile? existing;
+    for (final p in all) {
+      if (p.name == name) {
+        existing = p;
+        break;
+      }
+    }
+    await upsertProfile(ProviderProfile(
+      name: name,
+      config: cfg,
+      models: existing?.models ?? const [],
+    ));
   }
 
   /// 清空（「跳过」或「重置」时用）。

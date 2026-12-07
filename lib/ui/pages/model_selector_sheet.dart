@@ -24,11 +24,13 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import '../../data/config_store.dart';
 import '../../theme/theme_store.dart';
 import '../auto_model_logo.dart';
+import '../chat/composer_popup.dart' show showAnchoredPopup;
 import '../chat/reasoning_picker.dart';
 import '../chat/thinking_slider.dart';
 import '../design/q_design.dart';
 
 /// 弹出 Q 弹模型选择器（思考深度也在这里调，输入区不再放思考按钮）。
+/// 【2026-12-07 照真源】从输入区模型胶囊上方"长出来"的锚定浮层，不是底部大 sheet。
 /// 返回 (方案名, 选中的模型 id)；取消返回 null。
 Future<({String profileName, String modelId})?> showModelSelectorSheet(
   BuildContext context, {
@@ -37,17 +39,29 @@ Future<({String profileName, String modelId})?> showModelSelectorSheet(
   required ReasoningLevel currentReasoning,
   required ValueChanged<ReasoningLevel> onReasoningChanged,
   VoidCallback? onManage,
+  Rect? anchor,
 }) {
-  return showModalBottomSheet<({String profileName, String modelId})?>(
+  final result = ValueNotifier<({String profileName, String modelId})?>(null);
+  final dismiss = ValueNotifier<bool>(false);
+  // 真源 AgentChatInputSection._showModelSettingsPopup:
+  //   alignEnd=false / alignment=Alignment.bottomLeft / maxWidth=300。
+  return showAnchoredPopup<({String profileName, String modelId})>(
     context: context,
-    backgroundColor: Colors.transparent,
-    isScrollControlled: true,
-    builder: (_) => _ModelSelectorSheet(
+    anchorRect: anchor,
+    dismissOut: dismiss,
+    resultOut: result,
+    alignment: Alignment.bottomLeft,
+    maxWidth: 300,
+    maxHeight: 420,
+    builder: (ctx, anim, dismissNotifier) => _ModelSelectorSheet(
       profiles: profiles,
       activeName: activeName,
       currentReasoning: currentReasoning,
       onReasoningChanged: onReasoningChanged,
       onManage: onManage,
+      transition: anim,
+      dismiss: dismissNotifier,
+      result: result,
     ),
   );
 }
@@ -59,6 +73,9 @@ class _ModelSelectorSheet extends StatefulWidget {
     required this.currentReasoning,
     required this.onReasoningChanged,
     this.onManage,
+    this.transition,
+    this.dismiss,
+    this.result,
   });
 
   final List<ProviderProfile> profiles;
@@ -67,17 +84,37 @@ class _ModelSelectorSheet extends StatefulWidget {
   final ValueChanged<ReasoningLevel> onReasoningChanged;
   final VoidCallback? onManage;
 
+  /// 锚定浮层的形变动画（真源 transitionAnimation，驱动逐项错峰揭示）。
+  final Animation<double>? transition;
+
+  /// 外部关闭信号（锚定浮层不是路由，不能 Navigator.pop）。
+  final ValueNotifier<bool>? dismiss;
+
+  /// 选中结果回传（写好后触发 dismiss，showAnchoredPopup 读它当返回值）。
+  final ValueNotifier<({String profileName, String modelId})?>? result;
+
   @override
   State<_ModelSelectorSheet> createState() => _ModelSelectorSheetState();
 }
 
 class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
     with SingleTickerProviderStateMixin {
-  /// 弹层入场动画（驱动逐项错峰揭示，真源 transitionAnimation）。
-  late final AnimationController _entry = AnimationController(
+  /// 底部 sheet 兜底动画（无外部 transition 时自己造，驱动逐项错峰）。
+  late final AnimationController _selfEntry = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 420),
   )..forward();
+
+  Animation<double> get _entryAnim => widget.transition ?? _selfEntry;
+
+  void _close() {
+    final d = widget.dismiss;
+    if (d != null) {
+      d.value = true;
+    } else if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
 
   /// 当前展开的 provider（方案名），null = 全折叠。
   String? _expandedProvider;
@@ -90,161 +127,139 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
 
   @override
   void dispose() {
-    _entry.dispose();
+    _selfEntry.dispose();
     super.dispose();
   }
 
   void _pick(ProviderProfile p, String modelId) {
     HapticFeedback.mediumImpact();
-    Navigator.of(context).pop((profileName: p.name, modelId: modelId));
+    // 锚定浮层不是路由，不能 Navigator.pop；写结果 + 触发外部 dismiss。
+    final r = widget.result;
+    if (r != null) {
+      r.value = (profileName: p.name, modelId: modelId);
+      _close();
+    } else if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop((profileName: p.name, modelId: modelId));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.of(context).padding.bottom;
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottom),
-      child: AnimatedBuilder(
-        animation: _entry,
-        builder: (context, _) => Container(
-          margin: const EdgeInsets.fromLTRB(10, 10, 10, 10),
-          decoration: BoxDecoration(
-            color: AColors.surface,
-            borderRadius: BorderRadius.circular(QRadius.sheet),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18 * _entry.value),
-                blurRadius: 28,
-                offset: const Offset(0, 8),
+    // 【照真源】锚定浮层由外层 PopupSurface 画底色/圆角/阴影/形变，
+    //   这里只出内容 Column（去掉底部 sheet 的 margin + padding + 拖拽手柄）。
+    return AnimatedBuilder(
+      animation: _entryAnim,
+      builder: (context, _) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.72,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ---- 思考程度滑块（截图2：最顶部，无大标题）----
+            _StaggeredReveal(
+              animation: _entryAnim,
+              index: 0,
+              child: _ThinkingLevelRow(
+                current: _reasoning,
+                onChanged: (level) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _reasoning = level);
+                  widget.onReasoningChanged(level);
+                },
+              ),
+            ),
+            if (widget.profiles.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                child: Text(
+                  '还没有渠道方案。点下方「管理方案」新建一条。',
+                  style: TextStyle(fontSize: 12, color: AColors.muted),
+                ),
+              )
+            else ...[
+              // 【1:1 照源码 _CurrentModelLine:1763-1865】
+              // 「模型 <模型名> · <provider>  [配置管理]」
+              _StaggeredReveal(
+                animation: _entryAnim,
+                index: 1,
+                child: _CurrentModelLine(
+                  modelName: () {
+                    final cur = widget.profiles.where(
+                        (p) => p.name == widget.activeName);
+                    if (cur.isEmpty) return '';
+                    final m = cur.first.config.model;
+                    return m.isEmpty ? '未选模型' : m;
+                  }(),
+                  providerName: widget.activeName ?? '',
+                  onManageClick: () {
+                    _close();
+                    widget.onManage?.call();
+                  },
+                ),
+              ),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  itemCount: widget.profiles.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 2),
+                  itemBuilder: (_, i) {
+                    final p = widget.profiles[i];
+                    return _StaggeredReveal(
+                      animation: _entryAnim,
+                      index: 2 + i,
+                      child: _ProviderRow(
+                        profile: p,
+                        active: p.name == widget.activeName,
+                        expanded: _expandedProvider == p.name,
+                        expandedFamily: _expandedFamily,
+                        animation: _entryAnim,
+                        onToggle: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _expandedProvider =
+                                _expandedProvider == p.name ? null : p.name;
+                            if (_expandedProvider == null) {
+                              _expandedFamily = null;
+                            }
+                          });
+                        },
+                        onFamilyToggle: (key) {
+                          HapticFeedback.selectionClick();
+                          setState(() =>
+                              _expandedFamily = _expandedFamily == key
+                                  ? null
+                                  : key);
+                        },
+                        onPick: (modelId) => _pick(p, modelId),
+                      ),
+                    );
+                  },
+                ),
               ),
             ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.72,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // 拖拽手柄
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(top: 10, bottom: 4),
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: AColors.line,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                // ---- 思考程度滑块（截图2：最顶部，无大标题）----
-                _StaggeredReveal(
-                  animation: _entry,
-                  index: 0,
-                  child: _ThinkingLevelRow(
-                    current: _reasoning,
-                    onChanged: (level) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _reasoning = level);
-                      widget.onReasoningChanged(level);
-                    },
-                  ),
-                ),
-                if (widget.profiles.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                    child: Text(
-                      '还没有渠道方案。点下方「管理方案」新建一条。',
-                      style: TextStyle(fontSize: 12, color: AColors.muted),
-                    ),
-                  )
-                else ...[
-                  // 【1:1 照源码 _CurrentModelLine:1763-1865】
-                  // 「模型 <模型名> · <provider>  [配置管理]」
-                  _StaggeredReveal(
-                    animation: _entry,
-                    index: 1,
-                    child: _CurrentModelLine(
-                      modelName: () {
-                        final cur = widget.profiles.where(
-                            (p) => p.name == widget.activeName);
-                        if (cur.isEmpty) return '';
-                        final m = cur.first.config.model;
-                        return m.isEmpty ? '未选模型' : m;
-                      }(),
-                      providerName: widget.activeName ?? '',
-                      onManageClick: () {
-                        Navigator.of(context).pop();
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: QButton(
+                      label: '管理方案',
+                      style: QButtonStyle.outline,
+                      pill: true,
+                      expand: true,
+                      onTap: () {
+                        _close();
                         widget.onManage?.call();
                       },
                     ),
                   ),
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      itemCount: widget.profiles.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 2),
-                      itemBuilder: (_, i) {
-                        final p = widget.profiles[i];
-                        return _StaggeredReveal(
-                          animation: _entry,
-                          index: 2 + i,
-                          child: _ProviderRow(
-                            profile: p,
-                            active: p.name == widget.activeName,
-                            expanded: _expandedProvider == p.name,
-                            expandedFamily: _expandedFamily,
-                            animation: _entry,
-                            onToggle: () {
-                              HapticFeedback.selectionClick();
-                              setState(() {
-                                _expandedProvider =
-                                    _expandedProvider == p.name ? null : p.name;
-                                if (_expandedProvider == null) {
-                                  _expandedFamily = null;
-                                }
-                              });
-                            },
-                            onFamilyToggle: (key) {
-                              HapticFeedback.selectionClick();
-                              setState(() =>
-                                  _expandedFamily = _expandedFamily == key
-                                      ? null
-                                      : key);
-                            },
-                            onPick: (modelId) => _pick(p, modelId),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
                 ],
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: QButton(
-                          label: '管理方案',
-                          style: QButtonStyle.outline,
-                          pill: true,
-                          expand: true,
-                          onTap: () {
-                            Navigator.of(context).pop();
-                            widget.onManage?.call();
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

@@ -536,6 +536,17 @@ FLOATING_MANIFEST_SERVICE = (
     '        </service>\n'
 )
 
+# OperitOpenFileProvider —— 修 FileUriExposedException（照 Operit2 preview.49）。
+# authority = ${applicationId}.openfiles，exported=false，grantUriPermissions=true。
+FLOATING_MANIFEST_PROVIDER = (
+    '        <!-- 外部文件打开/APK安装：content:// URI + 精确读取授权 -->\n'
+    '        <provider\n'
+    '            android:name="com.agentpad.workspace2.OperitOpenFileProvider"\n'
+    '            android:authorities="${applicationId}.openfiles"\n'
+    '            android:exported="false"\n'
+    '            android:grantUriPermissions="true" />\n'
+)
+
 FLOATING_STRINGS = (
     '<?xml version="1.0" encoding="utf-8"?>\n'
     '<resources>\n'
@@ -598,6 +609,22 @@ def patch_floating(root: pathlib.Path) -> None:
         (sc_pkg / "ScreenControlService.kt").write_bytes(sc_src.read_bytes())
         print("  ScreenControlService.kt → screencontrol/")
 
+    # 1.65) 拷 OperitOpenFileProvider（照 Operit2 preview.49，修 FileUriExposedException）
+    #   targetSdk=30 下把 App 私有目录的 file:// 交给系统安装器/外部查看器
+    #   会直接 FileUriExposedException 崩溃（主人实测 helloworld.apk）。
+    #   正解：ContentProvider 生成 content:// URI + 精确读取授权。
+    fp_src = root / "android/native_floating/OperitOpenFileProvider.kt"
+    fp_pkg = main_pkg
+    if fp_src.is_file() and fp_pkg.is_dir():
+        dst = fp_pkg / "OperitOpenFileProvider.kt"
+        text = fp_src.read_text(encoding="utf-8")
+        # package 行必须与实际目录的包名一致（用 MainActivity 的目录）
+        import re as _re2
+        pkg_name = ".".join(fp_pkg.relative_to(root / "android/app/src/main/kotlin").parts)
+        text = _re2.sub(r'^package\s+[\w.]+', f'package {pkg_name}', text, count=1, flags=_re2.M)
+        dst.write_text(text, encoding="utf-8")
+        print(f"  OperitOpenFileProvider.kt → {pkg_name}")
+
     # 1.7) 无障碍服务配置 XML + strings
     cfg_src = root / "android/native_floating/screen_control_config.xml"
     res_xml = root / "android/app/src/main/res/xml"
@@ -637,6 +664,15 @@ def patch_floating(root: pathlib.Path) -> None:
         print("  AndroidManifest: +AgentFloatingService")
     else:
         print("  WARN: 清单里没有 </application>，service 没声明")
+
+    # 2.5) 声明 OperitOpenFileProvider（修 FileUriExposedException）
+    s = manifest.read_text(encoding="utf-8")
+    if "OperitOpenFileProvider" in s:
+        print("  (OperitOpenFileProvider 已声明，跳过)")
+    elif "</application>" in s:
+        s = s.replace("</application>", FLOATING_MANIFEST_PROVIDER + "    </application>")
+        manifest.write_text(s, encoding="utf-8")
+        print("  AndroidManifest: +OperitOpenFileProvider")
 
 
 # 把 android 工程的 AGP 版本升到 9.3.2。
