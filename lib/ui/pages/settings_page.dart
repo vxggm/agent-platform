@@ -24,6 +24,7 @@ class SettingsPage extends StatelessWidget {
     this.onOpenProfile,
     this.onOpenWallet,
     this.onOpenModelChannels,
+    this.onOpenMcpSettings,
     this.onOpenImageGen,
     this.onOpenTerminal,
     this.onOpenStorage,
@@ -38,6 +39,7 @@ class SettingsPage extends StatelessWidget {
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenWallet;
   final VoidCallback? onOpenModelChannels;
+  final VoidCallback? onOpenMcpSettings;
   final VoidCallback? onOpenImageGen;
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenStorage;
@@ -169,9 +171,18 @@ class SettingsPage extends StatelessWidget {
                     showArrow: true,
                     onTap: onOpenModelChannels,
                   ),
-                  _divider(),
-                  QSettingRow(
-                    title: '生图配置',
+                   _divider(),
+                   QSettingRow(
+                     title: 'MCP 服务',
+                     subtitle: '本地与远程 MCP 插件（工具扩展）',
+                     icon: Icons.cable_outlined,
+                     iconColor: AColors.teal,
+                     showArrow: true,
+                     onTap: onOpenMcpSettings,
+                   ),
+                   _divider(),
+                   QSettingRow(
+                     title: '生图配置',
                     subtitle: 'OpenAI 兼容 /images/generations',
                     icon: Icons.image_outlined,
                     iconColor: AColors.pink,

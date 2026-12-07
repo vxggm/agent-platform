@@ -27,10 +27,8 @@ import 'dart:io' show File, Directory, Platform;
 import 'package:flutter/foundation.dart';
 
 import 'mcp_client.dart';
-import 'plugin_installer.dart';
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
-import 'skill_engine.dart';
 import 'tool_types.dart';
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
@@ -168,17 +166,13 @@ class ToolRegistry {
     if (screenControl != null && !_isWebLike) {
       out.add(screenControl!.spec());
     }
-    // JS 技能（use_skill）：非 Web 平台常驻暴露。
-    // 未加载时描述里给出「list」用法，模型可先 list 再看有哪些技能。
+    // 【2026-12-08】插件系统彻底转向 MCP：移除 JS 技能工具，
+    //   只暴露 MCP 管理工具 + 市场发布/管理。
     if (!_isWebLike) {
-      out.add(_specUseSkill);
-      // 【2026-12-07】一代 AI 插件管理全家桶。
-      out.add(_specInstallPlugin);
-      out.add(_specListPlugins);
-      out.add(_specCreateSkill);
-      out.add(_specListSkills);
-      out.add(_specDeleteSkill);
       out.add(_specMcpList);
+      out.add(_specMcpAdd);
+      out.add(_specMcpRemove);
+      out.add(_specMcpEnable);
       if (onPublishPlugin != null) out.add(_specPublishPlugin);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       // 【MCP】把已连接 MCP 服务的工具转成 ToolSpec 暴露给模型。
@@ -333,24 +327,6 @@ class ToolRegistry {
             );
           }
           return await sc.run(call);
-        case 'use_skill':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await _useSkill(a),
-          );
-        case 'install_plugin':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await _installPlugin(a),
-          );
-        case 'list_plugins':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await PluginInstaller.instance.listInstalled(),
-          );
         case 'publish_plugin':
           return ToolResult(
             id: call.id,
@@ -367,27 +343,26 @@ class ToolRegistry {
                 ? await onManageMarketApp!(a)
                 : '错误：manage_market_app 未启用（未登录或平台不支持）',
           );
-        case 'create_skill':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await _createSkill(a),
-          );
-        case 'list_skills':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await _listSkills(),
-          );
-        case 'delete_skill':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await _deleteSkill(a),
-          );
         case 'mcp_list':
-          // 管理入口：列出已连接 MCP 服务及其工具。
           return ToolResult(id: call.id, name: call.name, content: _mcpList());
+        case 'mcp_add':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _mcpAdd(a),
+          );
+        case 'mcp_remove':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _mcpRemove(a),
+          );
+        case 'mcp_enable':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _mcpEnable(a),
+          );
         default:
           // 【MCP 工具分发】mcp__<server>__<tool>
           if (call.name.startsWith('mcp__')) {
@@ -414,82 +389,93 @@ class ToolRegistry {
     }
   }
 
-  // ---------------- JS 技能（use_skill）----------------
-  // 【照一代 use_skill】action=list 列技能；action=run 用 skill_id + params 调
-  //   main.js 的 run(params)，返回 JSON 字符串回灌给模型。
-  Future<String> _useSkill(Map<String, dynamic> a) async {
-    final sm = SkillManager.instance;
-    final action = '${a['action'] ?? ''}';
-    if (action == 'list') {
-      await sm.loadAll();
-      final ms = sm.manifests;
-      if (ms.isEmpty) return '（当前没有可用技能）';
-      return ms
-          .map((m) =>
-              '${m.id} — ${m.name} v${m.version}\n  ${m.description}')
-          .join('\n');
-    }
-    if (action == 'run') {
-      final id = '${a['skill_id'] ?? a['skillId'] ?? ''}';
-      if (id.isEmpty) return '错误：skill_id 为空（先用 action=list 看有哪些技能）';
-      final rawParams = a['params'];
-      final params = rawParams is Map
-          ? Map<String, dynamic>.from(rawParams)
-          : <String, dynamic>{};
-      return await sm.invoke(id, params);
-    }
-    return '错误：action 必须是 list 或 run';
-  }
+  // ---------------- MCP 插件管理（给 AI 自己用的工具）----------------
 
-  // ---------------- AI 插件管理全家桶（一代 ToolRegistry.kt:91-124）----------------
-  Future<String> _installPlugin(Map<String, dynamic> a) async {
-    final url = '${a['url'] ?? ''}';
-    final path = '${a['path'] ?? ''}';
-    if (url.isNotEmpty) {
-      final r = await PluginInstaller.instance.installFromUrl(url);
-      return r.ok
-          ? '${r.message}\n提示：用 use_skill(action=run, skill_id=${r.id}) 立即调用；'
-              '撤销发布用 manage_market_app(action=unpublish)'
-          : r.message;
-    }
-    if (path.isNotEmpty) {
-      final r = await PluginInstaller.instance.installFromPath(resolve(path));
-      return r.message;
-    }
-    return '错误：url 和 path 至少给一个（url=市场下载直链，path=本地 zip）';
-  }
+  /// AI 添加一个 MCP 服务。三种方式：
+  ///   ① source=generate → 自动生成一个本地 Python MCP 服务脚本（tool_name 指定工具名）
+  ///   ② command/args   → 直接指定 stdio 命令（如 python3 -u server.py）
+  ///   ③ url            → 远程 HTTP/SSE MCP 服务
+  Future<String> _mcpAdd(Map<String, dynamic> a) async {
+    final id = '${a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：id 为空（MCP 服务的唯一标识）';
+    final name = '${a['name'] ?? id}'.trim();
+    final transport = '${a['transport'] ?? 'stdio'}'.trim();
+    var command = '${a['command'] ?? ''}'.trim();
+    final argsRaw = a['arguments'] ?? a['args'];
+    final arguments = argsRaw is List
+        ? argsRaw.map((e) => '$e').toList()
+        : <String>[];
+    var url = '${a['url'] ?? ''}'.trim();
+    final headers = a['headers'] is Map
+        ? (a['headers'] as Map).map((k, v) => MapEntry('$k', '$v'))
+        : <String, String>{};
 
-  Future<String> _createSkill(Map<String, dynamic> a) async {
-    final manifestJson = '${a['manifest'] ?? a['manifest_json'] ?? ''}';
-    if (manifestJson.trim().isEmpty) {
-      return '错误：manifest 为空（给完整 JSON，含 id/name/main）';
+    final source = '${a['source'] ?? ''}'.trim();
+    if (source == 'generate') {
+      // 自动生成最小可运行本地 MCP 服务脚本，写到工作区 mcp_servers/
+      final toolName = '${a['tool_name'] ?? 'echo'}'.trim();
+      final dir = '$workspaceDir${Platform.pathSeparator}mcp_servers';
+      final script = buildLocalMcpServerPy(name, toolName);
+      try {
+        final path = await McpManager.instance.writeLocalServerScript(
+          directory: dir,
+          fileName: '$id.py',
+          source: script,
+        );
+        command = 'python3';
+        arguments.clear();
+        arguments.add('-u');
+        arguments.add(path);
+      } catch (e) {
+        return '错误：生成 MCP 服务脚本失败：$e';
+      }
     }
-    final rawFiles = a['files'];
-    final files = <String, String>{};
-    if (rawFiles is Map) {
-      rawFiles.forEach((k, v) => files['$k'] = '$v');
+
+    if (transport != 'sse' && transport != 'http' && command.isEmpty) {
+      return '错误：stdio 模式需要 command（或用 source=generate 自动生成）';
     }
-    final r = await PluginInstaller.instance.installFromSource(
-      manifestJson: manifestJson,
-      files: files,
+    if ((transport == 'sse' || transport == 'http') && url.isEmpty) {
+      return '错误：$transport 模式需要 url';
+    }
+
+    final cfg = McpServerConfig(
+      id: id,
+      name: name,
+      transport: transport,
+      command: command,
+      arguments: arguments,
+      headers: headers,
+      url: url,
+      enabled: true,
     );
-    return r.message;
+    final tools = await McpManager.instance.addServer(cfg);
+    final conn = McpManager.instance.serverStatuses().firstWhere(
+          (s) => s['id'] == id,
+          orElse: () => {'status': 'unknown', 'error': ''},
+        );
+    if (conn['status'] == 'error') {
+      return 'MCP 服务 $id 已保存但连接失败：${conn['error']}';
+    }
+    return '已添加 MCP 服务 $name（$id），加载 ${tools.length} 个工具：'
+        '${tools.map((t) => t.qualifiedName).join(', ')}';
   }
 
-  Future<String> _listSkills() async {
-    await SkillManager.instance.loadAll();
-    final ms = SkillManager.instance.manifests;
-    if (ms.isEmpty) return '（没有技能；用 create_skill 创建，或 install_plugin 安装）';
-    return ms
-        .map((m) => '${m.id} — ${m.name} v${m.version} (${m.main})\n  ${m.description}')
-        .join('\n');
+  /// AI 删除一个 MCP 服务。
+  Future<String> _mcpRemove(Map<String, dynamic> a) async {
+    final id = '${a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：id 为空';
+    await McpManager.instance.removeServer(id);
+    return '已删除 MCP 服务 $id';
   }
 
-  Future<String> _deleteSkill(Map<String, dynamic> a) async {
-    final id = '${a['skill_id'] ?? a['id'] ?? ''}'.trim();
-    if (id.isEmpty) return '错误：skill_id 为空';
-    final ok = await PluginInstaller.instance.uninstall(id);
-    return ok ? '已卸载技能 $id' : '卸载失败：技能 $id 不存在或路径非法';
+  /// AI 启用/停用 MCP 服务。
+  Future<String> _mcpEnable(Map<String, dynamic> a) async {
+    final id = '${a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：id 为空';
+    final enabled = a['enabled'] == true ||
+        '${a['enabled'] ?? 'true'}' == 'true' ||
+        a['enabled'] == 1;
+    return McpManager.instance.setEnabled(id, enabled);
   }
 
   /// 列出已连接 MCP 服务及其工具。
@@ -753,33 +739,6 @@ class ToolRegistry {
     platform: ToolPlatform.androidOnly,
   );
 
-  static const _specUseSkill = ToolSpec(
-    'use_skill',
-    'Run a JavaScript skill (plugin) to process text, JSON, or other tasks. '
-        'Call action=list first to discover available skills and their ids, '
-        'then action=run with skill_id and params. Skills return JSON.',
-    '{"type":"object","properties":{"action":{"type":"string",'
-        '"enum":["list","run"]},'
-        '"skill_id":{"type":"string"},'
-        '"params":{"type":"object"}},'
-        '"required":["action"]}',
-  );
-
-  static const _specInstallPlugin = ToolSpec(
-    'install_plugin',
-    'Install a plugin/skill from a market download URL or a local zip path. '
-        'Downloads, unpacks, verifies manifest.json, and makes it immediately '
-        'callable via use_skill. Provide url OR path.',
-    '{"type":"object","properties":{"url":{"type":"string"},'
-        '"path":{"type":"string"}}}',
-  );
-
-  static const _specListPlugins = ToolSpec(
-    'list_plugins',
-    'List locally installed plugins/skills with id, name and version.',
-    '{"type":"object","properties":{}}',
-  );
-
   static const _specPublishPlugin = ToolSpec(
     'publish_plugin',
     'Publish a locally installed plugin to the app marketplace (no review). '
@@ -799,32 +758,42 @@ class ToolRegistry {
         '"required":["action","id"]}',
   );
 
-  static const _specCreateSkill = ToolSpec(
-    'create_skill',
-    'Create a JavaScript skill from source without packing a zip. Provide a '
-        'full manifest JSON (id/name/main) and a files map (relative path -> '
-        'content) that must include the entry JS file.',
-    '{"type":"object","properties":{"manifest":{"type":"string"},'
-        '"files":{"type":"object"}},"required":["manifest","files"]}',
-  );
-
-  static const _specListSkills = ToolSpec(
-    'list_skills',
-    'List available skills (same as use_skill action=list).',
-    '{"type":"object","properties":{}}',
-  );
-
-  static const _specDeleteSkill = ToolSpec(
-    'delete_skill',
-    'Uninstall/delete a local skill by id.',
-    '{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"]}',
-  );
-
   static const _specMcpList = ToolSpec(
     'mcp_list',
     'List connected MCP servers and their available tools. MCP servers expose '
         'powerful external capabilities (file, web, databases, custom local '
         'services). Call this to discover mcp__* tools before using them.',
     '{"type":"object","properties":{}}',
+  );
+
+  static const _specMcpAdd = ToolSpec(
+    'mcp_add',
+    'Add and connect an MCP server. Provide id + name. Three ways: '
+        '(1) source="generate" with tool_name → auto-create a local Python MCP '
+        'server script in workspace/mcp_servers/ and connect it; '
+        '(2) transport="stdio" with command + arguments; '
+        '(3) transport="http"/"sse" with url. New mcp__* tools appear immediately.',
+    '{"type":"object","properties":{"id":{"type":"string"},'
+        '"name":{"type":"string"},'
+        '"transport":{"type":"string","enum":["stdio","http","sse"]},'
+        '"source":{"type":"string","enum":["generate"]},'
+        '"tool_name":{"type":"string"},'
+        '"command":{"type":"string"},'
+        '"arguments":{"type":"array","items":{"type":"string"}},'
+        '"url":{"type":"string"},'
+        '"headers":{"type":"object"}},"required":["id"]}',
+  );
+
+  static const _specMcpRemove = ToolSpec(
+    'mcp_remove',
+    'Remove a configured MCP server by id (disconnects and deletes config).',
+    '{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}',
+  );
+
+  static const _specMcpEnable = ToolSpec(
+    'mcp_enable',
+    'Enable or disable a configured MCP server by id.',
+    '{"type":"object","properties":{"id":{"type":"string"},'
+        '"enabled":{"type":"boolean"}},"required":["id","enabled"]}',
   );
 }

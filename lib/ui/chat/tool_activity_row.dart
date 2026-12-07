@@ -181,14 +181,12 @@ class ToolPresentation {
     'install_apk': '安装应用',
     'screen_control': '屏幕控制',
     'generate_image': '生成图片',
-    'use_skill': '运行技能',
-    'install_plugin': '安装插件',
-    'list_plugins': '列出插件',
+    'mcp_list': 'MCP 服务列表',
+    'mcp_add': '添加 MCP 服务',
+    'mcp_remove': '删除 MCP 服务',
+    'mcp_enable': '启停 MCP 服务',
     'publish_plugin': '发布插件',
     'manage_market_app': '管理市场应用',
-    'create_skill': '创建技能',
-    'list_skills': '列出技能',
-    'delete_skill': '删除技能',
   };
 
   /// UI 显示用的中文工具名。

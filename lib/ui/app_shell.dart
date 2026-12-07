@@ -46,6 +46,7 @@ enum AppRoute {
   createPost('发帖'),
   postDetail('帖子详情'),
   profileManage('方案管理'),
+  mcpSettings('MCP 服务'),
   wallet('钱包与卡密'),
   downloadEnv('下载环境'),
   migration('数据迁移'),

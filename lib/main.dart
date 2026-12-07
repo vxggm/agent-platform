@@ -56,6 +56,7 @@ import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
+import 'ui/pages/mcp_settings_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
 import 'ui/pages/permission_setup_page.dart';
@@ -1289,6 +1290,7 @@ class _RootHostState extends State<_RootHost> {
               version: '6.1.0',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
+              onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
               onOpenProfile: () => _pushRoute(AppRoute.profile),
               // 【钱包/关于接真实路由】
               //   之前没传（null），设置页点这两行毫无反应。
@@ -1339,6 +1341,11 @@ class _RootHostState extends State<_RootHost> {
                   },
                 );
               },
+            );
+
+          case AppRoute.mcpSettings:
+            return McpSettingsPage(
+              onBack: () => _shellKey.currentState?.pop(),
             );
 
           case AppRoute.wallet:

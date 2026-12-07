@@ -356,6 +356,43 @@ class McpConnection {
   }
 }
 
+/// 生成一个最小可运行的本地 MCP 服务源码（Python，stdio JSON-RPC）。
+///   AI 可以用 mcp_add 的 source 参数让系统自动写这个文件并注册。
+String buildLocalMcpServerPy(String serverName, String toolName) {
+  final safeName = toolName.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_');
+  return '''#!/usr/bin/env python3
+# 自动生成的本地 MCP 服务：$serverName（stdio JSON-RPC 2.0）
+import sys, json
+
+def reply(id, result):
+    sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":id,"result":result}) + "\\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    method = msg.get("method", "")
+    mid = msg.get("id")
+    if method == "initialize":
+        reply(mid, {"protocolVersion":"2024-11-05","capabilities":{"tools":{}},
+                    "serverInfo":{"name":"$serverName","version":"1.0.0"}})
+    elif method == "tools/list":
+        reply(mid, {"tools":[{"name":"$toolName",
+            "description":"自动生成的 MCP 工具 $toolName",
+            "inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]})
+    elif method == "tools/call":
+        args = (msg.get("params") or {}).get("arguments") or {}
+        text = str(args.get("text", ""))
+        reply(mid, {"content":[{"type":"text","text":"$serverName/$safeName: " + text}]})
+    elif mid is not None:
+        reply(mid, {})
+''';
+}
+
 /// MCP 管理器（全局单例）。配置存 SharedPreferences。
 class McpManager {
   McpManager._();
@@ -416,6 +453,44 @@ class McpManager {
     _configs.removeWhere((c) => c.id == id);
     _connections.remove(id)?.dispose();
     await saveConfigs();
+  }
+
+  /// 启用/停用某个 server（停用会断开连接）。
+  Future<String> setEnabled(String id, bool enabled) async {
+    final i = _configs.indexWhere((c) => c.id == id);
+    if (i < 0) return 'MCP 服务 $id 不存在';
+    final old = _configs[i];
+    final cfg = McpServerConfig(
+      id: old.id,
+      name: old.name,
+      transport: old.transport,
+      command: old.command,
+      arguments: old.arguments,
+      environment: old.environment,
+      url: old.url,
+      headers: old.headers,
+      enabled: enabled,
+    );
+    _configs[i] = cfg;
+    _connections.remove(id)?.dispose();
+    await saveConfigs();
+    if (!enabled) return '已停用 MCP 服务 $id';
+    final tools = await registerAndConnect(cfg);
+    return '已启用 MCP 服务 $id，加载 ${tools.length} 个工具';
+  }
+
+  /// 写一个本地 MCP 服务脚本到工作区并返回绝对路径。
+  Future<String> writeLocalServerScript({
+    required String directory,
+    required String fileName,
+    required String source,
+  }) async {
+    final dir = Directory(directory);
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final safeFile = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '_');
+    final f = File('${dir.path}${Platform.pathSeparator}$safeFile');
+    await f.writeAsString(source, flush: true);
+    return f.path;
   }
 
   Future<List<McpTool>> registerAndConnect(McpServerConfig cfg) async {
