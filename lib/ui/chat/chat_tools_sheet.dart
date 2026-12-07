@@ -529,17 +529,6 @@ class _QuickInputTileCardState extends State<_QuickInputTileCard>
     super.dispose();
   }
 
-  IconData get _icon {
-    switch (widget.option.kind) {
-      case _QuickKind.file:
-        return Icons.insert_drive_file_outlined;
-      case _QuickKind.photo:
-        return Icons.image_outlined;
-      case _QuickKind.camera:
-        return Icons.photo_camera_outlined;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final baseBg = AColors.surfaceAlt.withValues(alpha: 0.70);
@@ -598,7 +587,22 @@ class _QuickInputTileCardState extends State<_QuickInputTileCard>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(_icon, size: 26, color: AColors.ink),
+                        // 【1:1 照源码】_KineticInputIconPainter：26dp 手绘
+                        // 文件折角 / 照片叠卡+山+太阳 / 相机取景框+镜头
+                        SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CustomPaint(
+                            painter: _KineticInputIconPainter(
+                              kind: widget.option.kind,
+                              progress: _kinetic.value,
+                              foreground: AColors.ink,
+                              accent: AColors.accent,
+                              secondaryAccent: AColors.violet,
+                              cardSurface: AColors.surface,
+                            ),
+                          ),
+                        ),
                         const SizedBox(height: 3.5),
                         Text(
                           widget.option.label,
@@ -641,6 +645,268 @@ class _QuickInputTileCardState extends State<_QuickInputTileCard>
       },
     );
   }
+}
+
+/// 1:1 移植源码 _KineticInputIconPainter:1138-1394。
+/// 三个图标都是手绘 Canvas：文件（折角纸+倾斜背页）、
+/// 照片（叠卡+地平线+太阳）、相机（取景框+镜头+闪光点）。
+/// 按下/悬停时 progress 0→1，各部件按源码的位移/旋转/缩放做微动。
+class _KineticInputIconPainter extends CustomPainter {
+  const _KineticInputIconPainter({
+    required this.kind,
+    required this.progress,
+    required this.foreground,
+    required this.accent,
+    required this.secondaryAccent,
+    required this.cardSurface,
+  });
+
+  final _QuickKind kind;
+  final double progress;
+  final Color foreground;
+  final Color accent;
+  final Color secondaryAccent;
+  final Color cardSurface;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 28.0;
+    final sy = size.height / 28.0;
+    canvas.save();
+    canvas.scale(sx, sy);
+    switch (kind) {
+      case _QuickKind.file:
+        _paintFile(canvas);
+      case _QuickKind.photo:
+        _paintPhoto(canvas);
+      case _QuickKind.camera:
+        _paintCamera(canvas);
+    }
+    canvas.restore();
+  }
+
+  void _paintFile(Canvas canvas) {
+    final t = progress;
+    final clamped = t.clamp(0.0, 1.0);
+
+    // 倾斜的背页
+    canvas.save();
+    canvas.translate(11.5 - 1.4 * t, 14.5 + 0.9 * t);
+    canvas.rotate(-0.122 - 0.065 * t);
+    canvas.translate(-11.5, -14.5);
+    final backRect = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(5.0, 6.0, 13.0, 17.0),
+      const Radius.circular(2.5),
+    );
+    canvas.drawRRect(
+      backRect,
+      Paint()..color = accent.withValues(alpha: 0.16 + 0.08 * clamped),
+    );
+    canvas.drawRRect(
+      backRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = accent.withValues(alpha: 0.45 + 0.22 * clamped),
+    );
+    canvas.restore();
+
+    // 前页折角文档（悬停抬起）
+    canvas.save();
+    canvas.translate(14.0 + 1.6 * t, 14.2 - 1.6 * t);
+    canvas.rotate(0.052 * t);
+    canvas.translate(-14.0, -14.2);
+
+    final docPath = Path()
+      ..moveTo(9.0, 5.5)
+      ..lineTo(16.5, 5.5)
+      ..lineTo(21.0, 10.0)
+      ..lineTo(21.0, 21.0)
+      ..arcToPoint(const Offset(19.0, 23.0), radius: const Radius.circular(2.0))
+      ..lineTo(9.0, 23.0)
+      ..arcToPoint(const Offset(7.0, 21.0), radius: const Radius.circular(2.0))
+      ..lineTo(7.0, 7.5)
+      ..arcToPoint(const Offset(9.0, 5.5), radius: const Radius.circular(2.0))
+      ..close();
+
+    canvas.drawPath(docPath, Paint()..color = cardSurface);
+    canvas.drawPath(
+      docPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.45
+        ..strokeJoin = StrokeJoin.round
+        ..color = foreground,
+    );
+
+    final foldPath = Path()
+      ..moveTo(16.5, 5.5)
+      ..lineTo(16.5, 10.0)
+      ..lineTo(21.0, 10.0);
+    canvas.drawPath(
+      foldPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.35
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = foreground,
+    );
+
+    final linePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round
+      ..color = accent;
+    canvas.drawLine(const Offset(10.5, 14.0), const Offset(17.5, 14.0), linePaint);
+    canvas.drawLine(const Offset(10.5, 17.5), const Offset(15.0, 17.5), linePaint);
+    canvas.restore();
+  }
+
+  void _paintPhoto(Canvas canvas) {
+    final t = progress;
+    final clamped = t.clamp(0.0, 1.0);
+
+    // 叠放的后卡片（悬停扇形展开）
+    canvas.save();
+    canvas.translate(12.5 - 2.2 * t, 14.0 - 0.8 * t);
+    canvas.rotate(-0.157 - 0.095 * t);
+    canvas.translate(-12.5, -14.0);
+    final backCard = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(4.5, 6.5, 16.0, 15.0),
+      const Radius.circular(3.0),
+    );
+    canvas.drawRRect(
+      backCard,
+      Paint()..color = secondaryAccent.withValues(alpha: 0.22 + 0.12 * clamped),
+    );
+    canvas.drawRRect(
+      backCard,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = accent.withValues(alpha: 0.50 + 0.22 * clamped),
+    );
+    canvas.restore();
+
+    // 前卡片 + 地平线 + 太阳
+    canvas.save();
+    canvas.translate(15.0 + 0.9 * t, 14.0 - 0.9 * t);
+    canvas.rotate(0.035 * t);
+    canvas.translate(-15.0, -14.0);
+
+    final frontCard = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(7.0, 6.5, 16.0, 15.0),
+      const Radius.circular(3.0),
+    );
+    canvas.drawRRect(frontCard, Paint()..color = cardSurface);
+    canvas.drawRRect(
+      frontCard,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.45
+        ..color = foreground,
+    );
+
+    canvas.drawCircle(
+      const Offset(19.0, 11.0),
+      1.45 + 0.15 * clamped,
+      Paint()..color = accent,
+    );
+
+    final mountainPath = Path()
+      ..moveTo(8.8, 18.5)
+      ..lineTo(12.8, 14.0)
+      ..lineTo(15.6, 16.8)
+      ..lineTo(17.8, 14.8)
+      ..lineTo(21.2, 18.5);
+    canvas.drawPath(
+      mountainPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = foreground,
+    );
+    canvas.restore();
+  }
+
+  void _paintCamera(Canvas canvas) {
+    final t = progress;
+    final clamped = t.clamp(0.0, 1.0);
+
+    // 取景框四角（按下轻微收缩，像对焦锁定）
+    canvas.save();
+    canvas.translate(14.0, 14.0);
+    canvas.scale((1.0 - 0.13 * t).clamp(0.82, 1.05));
+    canvas.translate(-14.0, -14.0);
+    final bracketPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..color = foreground;
+    final brackets = Path()
+      ..moveTo(5.5, 9.5)
+      ..lineTo(5.5, 7.5)
+      ..arcToPoint(const Offset(7.5, 5.5), radius: const Radius.circular(2.0))
+      ..lineTo(9.5, 5.5)
+      ..moveTo(18.5, 5.5)
+      ..lineTo(20.5, 5.5)
+      ..arcToPoint(const Offset(22.5, 7.5), radius: const Radius.circular(2.0))
+      ..lineTo(22.5, 9.5)
+      ..moveTo(22.5, 18.5)
+      ..lineTo(22.5, 20.5)
+      ..arcToPoint(const Offset(20.5, 22.5), radius: const Radius.circular(2.0))
+      ..lineTo(18.5, 22.5)
+      ..moveTo(9.5, 22.5)
+      ..lineTo(7.5, 22.5)
+      ..arcToPoint(const Offset(5.5, 20.5), radius: const Radius.circular(2.0))
+      ..lineTo(5.5, 18.5);
+    canvas.drawPath(brackets, bracketPaint);
+    canvas.restore();
+
+    // 中央快门镜头环
+    canvas.save();
+    canvas.translate(14.0, 14.0);
+    canvas.scale((1.0 + 0.09 * t).clamp(0.95, 1.16));
+    canvas.translate(-14.0, -14.0);
+    canvas.drawCircle(
+      const Offset(14.0, 14.0),
+      4.8,
+      Paint()..color = accent.withValues(alpha: 0.16 + 0.10 * clamped),
+    );
+    canvas.drawCircle(
+      const Offset(14.0, 14.0),
+      4.8,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.45
+        ..color = foreground,
+    );
+    canvas.drawCircle(
+      const Offset(14.0, 14.0),
+      2.05,
+      Paint()..color = accent,
+    );
+    canvas.restore();
+
+    // 右上闪光/对焦指示点
+    canvas.drawCircle(
+      const Offset(19.5, 9.0),
+      1.15 + 0.35 * clamped,
+      Paint()..color = accent.withValues(alpha: 0.68 + 0.32 * clamped),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _KineticInputIconPainter oldDelegate) =>
+      oldDelegate.kind != kind ||
+      oldDelegate.progress != progress ||
+      oldDelegate.foreground != foreground ||
+      oldDelegate.accent != accent ||
+      oldDelegate.secondaryAccent != secondaryAccent ||
+      oldDelegate.cardSurface != cardSurface;
 }
 
 /// 按压缩放（真源 ThemeComposerTactilePress 等价物）。
