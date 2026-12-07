@@ -82,6 +82,32 @@ class _AiConfigPageState extends State<AiConfigPage> {
   /// 拉到的模型列表（弹出选择用）。
   List<String> _models = const [];
 
+  /// 【照二代真源】本方案已配置的全部模型（provider.models）。
+  ///   第一个 = 默认模型（写入 config.model）；可对每个模型设默认/删除。
+  List<String> _configuredModels = <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExistingModels();
+  }
+
+  /// 进入编辑时把该方案已存的 models 读回来（照二代 getProviderProfile）。
+  Future<void> _loadExistingModels() async {
+    final name = widget.profileName;
+    if (name == null || name.isEmpty) return;
+    final all = await ConfigStore.loadProfiles();
+    final p = all.where((x) => x.name == name).firstOrNull;
+    if (p == null || !mounted) return;
+    final list = p.effectiveModels;
+    setState(() {
+      _configuredModels = List<String>.from(list);
+      if (_modelCtrl.text.trim().isEmpty && list.isNotEmpty) {
+        _modelCtrl.text = list.first;
+      }
+    });
+  }
+
   @override
   void dispose() {
     _baseUrlCtrl.dispose();
@@ -192,8 +218,11 @@ class _AiConfigPageState extends State<AiConfigPage> {
     }
   }
 
+  /// 【照二代真源 _AvailableModelDialog】一次可多选多个模型，
+  ///   选中的全部加入本方案的 _configuredModels；第一个同时设为默认。
   void _showModelPicker() {
     if (_models.isEmpty) return;
+    final selected = <String>{};
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AColors.surface,
@@ -201,66 +230,98 @@ class _AiConfigPageState extends State<AiConfigPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      '选择模型（${_models.length}）',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AColors.ink,
+        return StatefulBuilder(
+          builder: (ctx, setSheet) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                  child: Row(
+                    children: [
+                      Text('选择模型（可多选）',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AColors.ink)),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () {
+                          if (selected.isEmpty) return;
+                          setState(() {
+                            for (final m in selected) {
+                              if (!_configuredModels.contains(m)) {
+                                _configuredModels.add(m);
+                              }
+                            }
+                            if (_modelCtrl.text.trim().isEmpty &&
+                                _configuredModels.isNotEmpty) {
+                              _modelCtrl.text = _configuredModels.first;
+                            }
+                          });
+                          Navigator.of(ctx).pop();
+                        },
+                        child: Text('添加 ${selected.length} 个',
+                            style: TextStyle(color: AColors.accent)),
                       ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close, size: 18),
-                      color: AColors.muted,
-                    ),
-                  ],
-                ),
-              ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _models.length,
-                  itemBuilder: (c, i) {
-                    final name = _models[i];
-                    final selected = _modelCtrl.text.trim() == name;
-                    return ListTile(
-                      dense: true,
-                      title: Text(
-                        name,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AColors.ink,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w400,
-                        ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close, size: 18),
+                        color: AColors.muted,
                       ),
-                      trailing: selected
-                          ? Icon(Icons.check, size: 16, color: AColors.accent)
-                          : null,
-                      onTap: () {
-                        setState(() => _modelCtrl.text = name);
-                        Navigator.of(ctx).pop();
-                      },
-                    );
-                  },
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _models.length,
+                    itemBuilder: (c, i) {
+                      final name = _models[i];
+                      final checked = selected.contains(name) ||
+                          _configuredModels.contains(name);
+                      return CheckboxListTile(
+                        dense: true,
+                        value: checked,
+                        title: Text(name,
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: AColors.ink,
+                                fontWeight: checked
+                                    ? FontWeight.w600
+                                    : FontWeight.w400)),
+                        activeColor: AColors.accent,
+                        onChanged: _configuredModels.contains(name)
+                            ? null
+                            : (v) => setSheet(() {
+                                if (v == true) {
+                                  selected.add(name);
+                                } else {
+                                  selected.remove(name);
+                                }
+                              }),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
     );
   }
+
+  /// 设某个模型为默认（改 _modelCtrl）。
+  void _setDefaultModel(String name) => setState(() => _modelCtrl.text = name);
+
+  /// 从本方案移除一个模型。
+  void _removeModel(String name) => setState(() {
+    _configuredModels.remove(name);
+    if (_modelCtrl.text.trim() == name) {
+      _modelCtrl.text = _configuredModels.isEmpty ? '' : _configuredModels.first;
+    }
+  });
 
   Future<void> _save() async {
     if (!_canSave) return;
@@ -273,15 +334,11 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
     final cfg = _buildConfig();
 
-    // 【2026-12-07 照 49 版】一个方案挂多个模型：
-    //   把「获取模型列表」拉到的全部模型 + 当前填的模型 + 该方案原有的模型
-    //   合并写进 ProviderProfile.models。这样模型选择器里的
-    //   「方案 → 家族 → 模型」两级树才有数据源（之前只写 config，方案里永远只有一个模型）。
-    final allProfiles = await ConfigStore.loadProfiles();
-    final oldIdx = allProfiles.indexWhere((p) => p.name == name);
-    final merged = <String>{..._models};
+    // 【照二代真源】一个方案挂多个模型：_configuredModels 是用户在本方案
+    //   里选中的全部模型（多选列表），_modelCtrl 是默认模型。
+    //   确保默认模型一定在列表里（用户手填了一个新模型名时）。
+    final merged = <String>{..._configuredModels};
     if (cfg.model.isNotEmpty) merged.add(cfg.model);
-    if (oldIdx >= 0) merged.addAll(allProfiles[oldIdx].effectiveModels);
     merged.removeWhere((s) => s.isEmpty);
     final modelList = merged.toList();
 
@@ -472,6 +529,42 @@ class _AiConfigPageState extends State<AiConfigPage> {
             ),
           ),
 
+          // ---------------- 本方案已配置的模型（照二代 provider.models）----------------
+          const QSectionTitle('本方案的模型'),
+          QStaggeredIn(
+            index: 3,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_configuredModels.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(QSpace.md),
+                      child: Text(
+                        '还没有配置模型。填「模型名」保存，或点上方获取模型列表多选。',
+                        style: TextStyle(fontSize: 12, color: AColors.muted),
+                      ),
+                    )
+                  else
+                    for (final m in _configuredModels)
+                      _modelRow(m),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: QSpace.md, vertical: 4),
+                    child: TextButton.icon(
+                      onPressed: _canTest && !_loadingModels ? _loadModels : null,
+                      icon: Icon(Icons.add, size: 16, color: AColors.accent),
+                      label: Text('获取模型列表并添加',
+                          style: TextStyle(fontSize: 12.5, color: AColors.accent)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
           // ---------------- 测试结果 ----------------
           if (_testResult != null) ...[
             const SizedBox(height: QSpace.lg),
@@ -541,6 +634,58 @@ class _AiConfigPageState extends State<AiConfigPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 单个已配置模型行（照二代 _ProviderDetailScreen 模型列表）。
+  Widget _modelRow(String name) {
+    final isDefault = _modelCtrl.text.trim() == name;
+    return InkWell(
+      onTap: () => _setDefaultModel(name),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+            horizontal: QSpace.md, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              isDefault
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+              size: 16,
+              color: isDefault ? AColors.accent : AColors.faint,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isDefault ? FontWeight.w600 : FontWeight.w400,
+                  color: isDefault ? AColors.accent : AColors.ink,
+                ),
+              ),
+            ),
+            if (isDefault)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AColors.accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text('默认',
+                    style: TextStyle(fontSize: 10, color: AColors.accent)),
+              ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 15),
+              color: AColors.faint,
+              tooltip: '移除模型',
+              onPressed: () => _removeModel(name),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -235,6 +235,9 @@ class _RootHostState extends State<_RootHost> {
   /// ⚠ 绝不在这里写死任何 apiKey（= 主人的铁律）。
   ProviderConfig? _config;
 
+  /// 当前激活方案名（同步缓存，给同步 builder 传给配置页读回多模型）。
+  String? _activeProfileName;
+
   /// 用户是否点了「跳过」。跳过时即便没配置也进对话页，
   /// 只是顶部会提示去配置，发送时会报「未配置」。
   bool _skipped = false;
@@ -639,6 +642,7 @@ class _RootHostState extends State<_RootHost> {
   Future<void> _boot() async {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
+    final activeName = await ConfigStore.loadActiveProfileName();
 
     // 【权限引导】Android 首次启动先走权限授权页（存储/终端/沙箱），
     //   授权完再进 API 配置/对话。非 Android 恒 onboarded=true 直接跳过。
@@ -668,6 +672,7 @@ class _RootHostState extends State<_RootHost> {
 
     setState(() {
       _config = cfg;
+      _activeProfileName = activeName;
       _skipped = skipped;
       _sessions = sessions;
       _booting = false;
@@ -961,6 +966,7 @@ class _RootHostState extends State<_RootHost> {
     await ConfigStore.setActiveProfile(updated.name);
     await ConfigStore.upsertProfile(updated);
     if (!mounted) return;
+    setState(() => _activeProfileName = updated.name);
     _applyConfig(updated.config);
   }
 
@@ -1188,6 +1194,8 @@ class _RootHostState extends State<_RootHost> {
               initialBaseUrl: _config?.baseUrl ?? '',
               initialApiKey: _config?.apiKey ?? '',
               initialModel: _config?.model ?? '',
+              // 【照二代】编辑已有方案时传名字，配置页据此读回该方案的全部模型。
+              profileName: _activeProfileName,
               onBack: () => _shellKey.currentState?.pop(),
               // 「跳过」：不保存，直接进对话页（提示条会告诉用户还没配）
               onSkip: () {
