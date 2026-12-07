@@ -519,7 +519,7 @@ class _ProviderRow extends StatelessWidget {
               : () {
                   if (models.isNotEmpty) {
                     onPick(profile.config.model.isEmpty
-                        ? models.first
+                        ? models.first.id
                         : profile.config.model);
                   } else {
                     onToggle();
@@ -578,6 +578,23 @@ class _ProviderRow extends StatelessWidget {
                       size: 14,
                       color: expanded ? AColors.accent : AColors.muted,
                     ),
+                  ] else ...[
+                    // 【照真源 AgentModelProviderRow:1503-1520】
+                    //   单模型 provider 不展开，右侧直接显示模型名 + 选中勾。
+                    //   之前这里什么都没有，单模型方案看上去像个死行。
+                    Flexible(
+                      child: Text(
+                        models.isEmpty ? profile.config.kind.label : models.first.id,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                      ),
+                    ),
+                    if (active) ...[
+                      const SizedBox(width: 4),
+                      Icon(Icons.check, size: 12, color: AColors.accent),
+                    ],
                   ],
                 ],
               ),
@@ -587,24 +604,21 @@ class _ProviderRow extends StatelessWidget {
         if (hasMultiple)
           _SmoothExpandCollapse(
             expanded: expanded,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 12, top: 1, bottom: 2),
+            child: Container(
+              // 【照真源 :1527-1545】展开体左侧 1.5dp 竖线 + margin left 15。
+              //   没有这条线，家族/模型层级全靠缩进，看不出从属关系。
+              margin: const EdgeInsets.only(left: 15, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: AColors.accent.withValues(alpha: 0.24),
+                    width: 1.5,
+                  ),
+                ),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var fi = 0; fi < families.length; fi++)
-                    _FamilySection(
-                      profile: profile,
-                      family: families[fi].$1,
-                      modelIds: families[fi].$2,
-                      familyKey: '${profile.name}||${families[fi].$1}',
-                      expandedFamily: expandedFamily,
-                      animation: animation,
-                      index: fi,
-                      onFamilyToggle: onFamilyToggle,
-                      onPick: onPick,
-                    ),
-                ],
+                children: _familySections(families, animation),
               ),
             ),
           ),
@@ -612,11 +626,61 @@ class _ProviderRow extends StatelessWidget {
     );
   }
 
+  /// 展开后的家族/模型区（真源 _familySections:1561-1646）。
+  ///
+  /// 【关键分支】只有 **一个** 家族时不显示家族行，直接把模型平铺 ——
+  ///   真源 `if (families.length <= 1)`。以前我们无脑显示家族行，
+  ///   一个 3 模型方案会看到「GPT 3」这种没意义的中间层。
+  List<Widget> _familySections(
+    List<(String, List<ModelProfile>)> families,
+    Animation<double> anim,
+  ) {
+    if (families.length <= 1) {
+      final models = families.isEmpty ? const <ModelProfile>[] : families.first.$2;
+      return <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(left: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < models.length; i++)
+                _StaggeredReveal(
+                  animation: anim,
+                  index: i,
+                  child: _ModelNameRow(
+                    model: models[i],
+                    selected: profile.config.model == models[i].id,
+                    onTap: () => onPick(models[i].id),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ];
+    }
+    return <Widget>[
+      for (var fi = 0; fi < families.length; fi++) ...[
+        _FamilySection(
+          profile: profile,
+          family: families[fi].$1,
+          modelIds: families[fi].$2,
+          familyKey: '${profile.name}||${families[fi].$1}',
+          expandedFamily: expandedFamily,
+          animation: animation,
+          index: fi,
+          onFamilyToggle: onFamilyToggle,
+          onPick: onPick,
+        ),
+      ],
+    ];
+  }
+
   /// 照源码 _modelFamilies:1751-1760：按 id 前缀分组，未匹配归「其他」。
-  static List<(String, List<String>)> _groupFamilies(List<String> models) {
-    final out = <String, List<String>>{};
+  static List<(String, List<ModelProfile>)> _groupFamilies(
+      List<ModelProfile> models) {
+    final out = <String, List<ModelProfile>>{};
     for (final m in models) {
-      final family = _modelFamilyOf(m) ?? '其他';
+      final family = _modelFamilyOf(m.id) ?? '其他';
       out.putIfAbsent(family, () => []).add(m);
     }
     return out.entries.map((e) => (e.key, e.value)).toList();
@@ -751,7 +815,7 @@ class _FamilySection extends StatelessWidget {
 
   final ProviderProfile profile;
   final String family;
-  final List<String> modelIds;
+  final List<ModelProfile> modelIds;
   final String familyKey;
   final String? expandedFamily;
   final Animation<double> animation;
@@ -817,8 +881,20 @@ class _FamilySection extends StatelessWidget {
         ),
         _SmoothExpandCollapse(
           expanded: open,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 10),
+          child: Container(
+            // 【照真源 :1611-1623】家族展开体再套一层 1.2dp 竖线 +
+            //   margin left 14 / padding left 8，形成「provider → 家族 → 模型」
+            //   三级视觉层次。我们之前只有一层缩进，层级看不出来。
+            margin: const EdgeInsets.only(left: 14, top: 1, bottom: 2),
+            padding: const EdgeInsets.only(left: 8),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(
+                  color: AColors.accent.withValues(alpha: 0.22),
+                  width: 1.2,
+                ),
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -827,9 +903,9 @@ class _FamilySection extends StatelessWidget {
                     animation: animation,
                     index: index + i + 1,
                     child: _ModelNameRow(
-                      modelId: modelIds[i],
-                      selected: profile.config.model == modelIds[i],
-                      onTap: () => onPick(modelIds[i]),
+                      model: modelIds[i],
+                      selected: profile.config.model == modelIds[i].id,
+                      onTap: () => onPick(modelIds[i].id),
                     ),
                   ),
               ],
@@ -870,21 +946,22 @@ class _ThinkingLevelRow extends StatelessWidget {
 }
 
 /// 单个模型行（真源 _ModelNameRow:1867-1934）。
+/// horizontal:8 / vertical:1 / minHeight 20 / 圆角5 / labelSmall / check 11dp
+/// 【12-07 二改】按二代 _modelMetaChips 补上下文胶囊，显示名取 listedName。
 class _ModelNameRow extends StatelessWidget {
   const _ModelNameRow({
-    required this.modelId,
+    required this.model,
     required this.selected,
     required this.onTap,
   });
 
-  final String modelId;
+  final ModelProfile model;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    // 1:1 照源码 _ModelNameRow:1867-1934：
-    // horizontal:8 / vertical:1 / minHeight 20 / 圆角5 / labelSmall / check 11dp
+    final ctx = model.contextLabel;
     return _TactilePress(
       scale: 0.96,
       haptic: true,
@@ -905,7 +982,7 @@ class _ModelNameRow extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                modelId,
+                model.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -915,6 +992,23 @@ class _ModelNameRow extends StatelessWidget {
                 ),
               ),
             ),
+            if (ctx != null) ...[
+              const SizedBox(width: 4),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 0.5),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: AColors.lineSoft.withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Text(
+                  ctx,
+                  style: TextStyle(fontSize: 9, color: AColors.muted),
+                ),
+              ),
+            ],
             if (selected) ...[
               const SizedBox(width: 4),
               Icon(Icons.check, size: 11, color: AColors.accent),

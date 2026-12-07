@@ -1,9 +1,17 @@
-// 插件市场页（MARKET）—— 接一代 v2 插件市场 API。
+// 应用市场页（MARKET）—— 接一代 v2 插件市场 API，定位就是一代的「应用市场」。
+//
+// 【定位（主人 12-07 拍板，别再跑偏）】
+//   应用市场 = **一代正统**：后端 `agentpad.ddns.ge/api/plugins`（kind='plugin'
+//   复用 apps 表），卖的是 JS 技能包 / APK 包，一键下载解包安装。
+//   **二代的 MCP 插件不走这里** —— 那是独立的一套（lib/agent/mcp_market.dart +
+//   服务端 mcp-market/，端点 /mcp-market/api/…），入口在
+//   「设置 → 插件」（McpSettingsPage 顶部那张市场卡）。
+//   两者形态根本不同：这里卖 zip 包，MCP 市场卖「一段服务配置 + env 表单」。
 //
 // 【2026-12-07 重做】旧 market_page 是空壳（main 传 plugins: const []，啥也点不了）。
 // 现在接真实接口：
 //   · 列表/搜索 → MarketApi.plugins() / search()（GET /api/plugins[/search]）
-//   · 安装     → 打开下载直链 GET /api/plugins/download?id=N（系统下载器）
+//   · 安装     → 下载 → 解包 → 注册（PluginInstaller，一代语义）
 //   · 发布     → 选 zip 包 + 名字/简介 → POST /api/plugins/upload（需登录）
 //   · 我的插件 → GET /api/plugins/mine（含已下架，可下架）
 //

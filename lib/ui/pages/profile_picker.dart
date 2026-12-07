@@ -283,6 +283,10 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
         initialBaseUrl: profile?.config.baseUrl ?? '',
         initialApiKey: profile?.config.apiKey ?? '',
         initialModel: profile?.config.model ?? '',
+        // 【必须带】把该方案已配的模型原样带进配置页，
+        //   否则一进编辑页 _configuredModels 就是空的，
+        //   保存时会把多模型列表整段写没（用过的 key/模型全丢）。
+        initialModels: profile?.models ?? const <ModelProfile>[],
       ),
     ));
     // 回来后刷新（保存/没保存都可能变了）
@@ -393,6 +397,44 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                               color: AColors.muted,
                             ),
                           ),
+                          // 【照二代 provider 卡片】把本方案的模型摊出来，
+                          //   而不是只留一句「共 N 模型」——管理页就是来看
+                          //   到底挂了哪些模型的。
+                          if (p.effectiveModels.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final m in p.effectiveModels)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: m.id == p.config.model
+                                          ? AColors.accentSoft
+                                          : AColors.surfaceAlt,
+                                      borderRadius:
+                                          BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      m.displayName,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: m.id == p.config.model
+                                            ? FontWeight.w600
+                                            : FontWeight.normal,
+                                        color: m.id == p.config.model
+                                            ? AColors.accent
+                                            : AColors.inkSoft,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 6,
@@ -419,16 +461,18 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                     ProviderProfile(
                       name: '新方案 ${_profiles.length + 1}',
                       // ProviderConfig 的 kind/baseUrl/apiKey/model 都是 required，
-                      // 不能写 ProviderConfig() 空构造。这里给一个默认 openaiChat 空壳，
-                      // 用户在配置页里填。
-                      config: _profiles.isEmpty
-                          ? const ProviderConfig(
-                              kind: ProviderKind.openaiChat,
-                              baseUrl: '',
-                              apiKey: '',
-                              model: '',
-                            )
-                          : _profiles.first.config,
+                      // 不能写 ProviderConfig() 空构造。
+                      //
+                      // 【为什么每次都建全新的空壳，不再借用 _profiles.first】
+                      //   以前「新建」会抄上一条方案的 config，连 baseUrl/apiKey
+                      //   一起继承 —— 结果新建出来的方案直接带着别人的 key，
+                      //   既容易误以为配好了，也是凭据扩散。
+                      config: const ProviderConfig(
+                        kind: ProviderKind.openaiChat,
+                        baseUrl: '',
+                        apiKey: '',
+                        model: '',
+                      ),
                     ),
                   ),
                 ),

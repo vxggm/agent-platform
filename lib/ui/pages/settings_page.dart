@@ -172,14 +172,17 @@ class SettingsPage extends StatelessWidget {
                     onTap: onOpenModelChannels,
                   ),
                    _divider(),
-                   QSettingRow(
-                     title: 'MCP 服务',
-                     subtitle: '本地与远程 MCP 插件（工具扩展）',
-                     icon: Icons.cable_outlined,
-                     iconColor: AColors.teal,
-                     showArrow: true,
-                     onTap: onOpenMcpSettings,
-                   ),
+                  QSettingRow(
+                    // 【命名对齐主人定论】应用市场是一代的（APK/JS 插件包），
+                    //   这里是**二代独有的 MCP 插件**，所以标题就叫「MCP 插件」，
+                    //   别跟应用市场混。市场入口在这一页顶部的卡片里。
+                    title: 'MCP 插件',
+                    subtitle: '二代独有：MCP 市场 + 已接入的服务',
+                    icon: Icons.cable_outlined,
+                    iconColor: AColors.teal,
+                    showArrow: true,
+                    onTap: onOpenMcpSettings,
+                  ),
                    _divider(),
                    QSettingRow(
                      title: '生图配置',

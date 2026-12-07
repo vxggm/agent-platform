@@ -28,6 +28,101 @@ import '../ai/ai_client.dart';
 //   所以现在 App 里**不再内置任何渠道地址**，全部由用户自己填
 //   中转站 / 官方 key。这也符合一贯的铁律：不硬编码任何凭据与端点。
 
+/// 一个模型档案（照二代 core_proxy.ModelProfile）。
+///
+/// 【为什么不再是裸 String】
+///   二代 provider.models 是 **对象数组**，每条带自己的 id / 展示名 /
+///   上下文长度等元数据；模型选择列表里的「上下文 128K」小胶囊、
+///   按 listedName 显示都是从这里读的。我们原来只存 id 字符串，
+///   UI 只能显示 id、也没法承载元数据。
+///
+/// 【JSON 兼容】
+///   旧版本存的是 `["gpt-4o","claude-..."]` 纯字符串数组，
+///   [fromJson] 见到 String 就升格成 `ModelProfile(id: s)`，
+///   老用户数据不会丢。
+class ModelProfile {
+  const ModelProfile({
+    required this.id,
+    this.listedName,
+    this.contextWindow,
+  });
+
+  /// 真正发给接口的模型 id。
+  final String id;
+
+  /// 服务商给出的展示名（没有就用 id）。
+  final String? listedName;
+
+  /// 上下文窗口 token 数（拿不到就是 null，UI 不显示该胶囊）。
+  final int? contextWindow;
+
+  /// 列表里显示的名字。
+  String get displayName =>
+      (listedName == null || listedName!.isEmpty) ? id : listedName!;
+
+  /// 上下文长度的可读写法：128K / 1M。
+  String? get contextLabel {
+    final c = contextWindow;
+    if (c == null || c <= 0) return null;
+    if (c >= 1000000) {
+      final m = c / 1000000;
+      return '${m.toStringAsFixed(m == m.roundToDouble() ? 0 : 1)}M';
+    }
+    if (c >= 1000) {
+      final k = c / 1000;
+      return '${k.toStringAsFixed(k == k.roundToDouble() ? 0 : 0)}K';
+    }
+    return '$c';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        if (listedName != null && listedName!.isNotEmpty)
+          'listedName': listedName,
+        if (contextWindow != null && contextWindow! > 0)
+          'contextWindow': contextWindow,
+      };
+
+  static ModelProfile? fromJson(Object? raw) {
+    if (raw is String) {
+      final s = raw.trim();
+      return s.isEmpty ? null : ModelProfile(id: s);
+    }
+    if (raw is Map) {
+      final m = Map<String, dynamic>.from(raw);
+      final id = '${m['id'] ?? m['modelId'] ?? ''}'.trim();
+      if (id.isEmpty) return null;
+      final listed = '${m['listedName'] ?? m['name'] ?? ''}'.trim();
+      final ctx = m['contextWindow'];
+      return ModelProfile(
+        id: id,
+        listedName: listed.isEmpty ? null : listed,
+        contextWindow: ctx is int ? ctx : null,
+      );
+    }
+    return null;
+  }
+
+  static List<ModelProfile> listFromJson(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <ModelProfile>[];
+    final seen = <String>{};
+    for (final e in raw) {
+      final p = fromJson(e);
+      if (p == null) continue;
+      if (!seen.add(p.id)) continue;
+      out.add(p);
+    }
+    return out;
+  }
+
+  @override
+  bool operator ==(Object other) => other is ModelProfile && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+}
+
 /// 一个具名渠道方案。
 ///
 /// 【设计取舍：为什么用 name 当主键而不是 id】
@@ -44,32 +139,39 @@ class ProviderProfile {
   ProviderProfile({
     required this.name,
     required this.config,
-    List<String>? models,
+    List<ModelProfile>? models,
   }) : models = (models == null || models.isEmpty)
             ? const []
-            : List<String>.unmodifiable(models);
+            : List<ModelProfile>.unmodifiable(models);
 
   final String name;
   final ProviderConfig config;
 
-  /// 该渠道下可选的模型 id 列表（49 版 provider.models）。
+  /// 该渠道下可选的模型档案列表（二代 provider.models）。
   /// 空 = 用 config.model 单条（旧数据兼容）。
-  final List<String> models;
+  final List<ModelProfile> models;
 
   /// 有效模型列表：models 非空用它，否则退化成 [config.model]。
-  List<String> get effectiveModels =>
-      models.isEmpty ? (config.model.isEmpty ? const [] : [config.model]) : models;
+  List<ModelProfile> get effectiveModels => models.isNotEmpty
+      ? models
+      : (config.model.isEmpty
+          ? const []
+          : [ModelProfile(id: config.model)]);
+
+  /// 已配置模型的 id 集合（多选弹层用来去重）。
+  Set<String> get modelIds => {for (final m in effectiveModels) m.id};
 
   Map<String, dynamic> toJson() => {
         'name': name,
         ...ConfigStore.toJson(config),
-        if (models.isNotEmpty) 'models': models,
+        if (models.isNotEmpty)
+          'models': [for (final m in models) m.toJson()],
       };
 
   ProviderProfile copyWith({
     String? name,
     ProviderConfig? config,
-    List<String>? models,
+    List<ModelProfile>? models,
   }) =>
       ProviderProfile(
         name: name ?? this.name,
@@ -82,19 +184,15 @@ class ProviderProfile {
         config: config.copyWith(model: modelId),
       );
 
+  /// 覆盖本方案的模型列表（多选保存用）。
+  ProviderProfile withModels(List<ModelProfile> list) =>
+      copyWith(models: list);
+
   static ProviderProfile fromJson(Map<String, dynamic> m) {
-    final rawModels = m['models'];
-    final models = <String>[];
-    if (rawModels is List) {
-      for (final e in rawModels) {
-        final s = '$e';
-        if (s.isNotEmpty) models.add(s);
-      }
-    }
     return ProviderProfile(
       name: (m['name'] as String?) ?? '未命名',
       config: ConfigStore.fromJson(m),
-      models: models,
+      models: ModelProfile.listFromJson(m['models']),
     );
   }
 

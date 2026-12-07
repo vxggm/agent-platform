@@ -28,6 +28,13 @@ class AiConfigPage extends StatefulWidget {
     this.initialBaseUrl = '',
     this.initialApiKey = '',
     this.initialModel = '',
+    /// 进入编辑时本方案已配置的全部模型（二代 provider.models）。
+    ///
+    /// 【为什么走构造参数而不是只靠 _loadExistingModels 读盘】
+    ///   从「方案管理」点编辑进来时，UI 上正在编辑的可能是刚改名、
+    ///   或还没落盘的新名字；靠名字回读磁盘会读到错的条目。
+    ///   显式传进来最稳。
+    this.initialModels = const <ModelProfile>[],
     /// 正在编辑的方案名。
     ///
     /// 【为什么必须有】
@@ -47,6 +54,9 @@ class AiConfigPage extends StatefulWidget {
   final String initialBaseUrl;
   final String initialApiKey;
   final String initialModel;
+
+  /// 该方案已配置的模型列表（编辑时带进来，保存原样回写）。
+  final List<ModelProfile> initialModels;
 
   /// 正在编辑的方案名（null = 新建，保存时用输入的名字）。
   final String? profileName;
@@ -82,17 +92,22 @@ class _AiConfigPageState extends State<AiConfigPage> {
   /// 拉到的模型列表（弹出选择用）。
   List<String> _models = const [];
 
-  /// 【照二代真源】本方案已配置的全部模型（provider.models）。
+  /// 【照真源】本方案已配置的全部模型（provider.models）。
   ///   第一个 = 默认模型（写入 config.model）；可对每个模型设默认/删除。
-  List<String> _configuredModels = <String>[];
+  List<ModelProfile> _configuredModels = <ModelProfile>[];
 
   @override
   void initState() {
     super.initState();
+    _configuredModels = List<ModelProfile>.from(widget.initialModels);
     _loadExistingModels();
   }
 
   /// 进入编辑时把该方案已存的 models 读回来（照二代 getProviderProfile）。
+  ///
+  /// 【为什么只在「编辑已有方案」时读】
+  ///   新建方案（profileName == null）如果也去读，会撞到 UI 上预填的
+  ///   「新方案 N」同名条目，或者干脆读到空 —— 两种都错。
   Future<void> _loadExistingModels() async {
     final name = widget.profileName;
     if (name == null || name.isEmpty) return;
@@ -101,9 +116,12 @@ class _AiConfigPageState extends State<AiConfigPage> {
     if (p == null || !mounted) return;
     final list = p.effectiveModels;
     setState(() {
-      _configuredModels = List<String>.from(list);
-      if (_modelCtrl.text.trim().isEmpty && list.isNotEmpty) {
-        _modelCtrl.text = list.first;
+      // 调用方已经显式传了 initialModels 时，以调用方为准（避免覆盖）
+      if (_configuredModels.isEmpty) {
+        _configuredModels = List<ModelProfile>.from(list);
+      }
+      if (_modelCtrl.text.trim().isEmpty && _configuredModels.isNotEmpty) {
+        _modelCtrl.text = _configuredModels.first.id;
       }
     });
   }
@@ -220,96 +238,77 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
   /// 【照二代真源 _AvailableModelDialog】一次可多选多个模型，
   ///   选中的全部加入本方案的 _configuredModels；第一个同时设为默认。
+  ///
+  /// 【为什么不用 CheckboxListTile 堆一堆】
+  ///   二代真源是「搜索框 + 已选计数 + 全选当前列表 + 卡片行（勾选框 +
+  ///   模型名 + 上下文胶囊）+ 底部 [取消][添加(N)]」，是一个正经的多选
+  ///   对话框（ModelSettingsPanel.dart:2286-2619）。裸复选框列表既没有
+  ///   搜索，也没法在几十个模型里操作，主人一眼看得出「不像」。
   void _showModelPicker() {
     if (_models.isEmpty) return;
-    final selected = <String>{};
-    showModalBottomSheet<void>(
+    showDialog<bool>(
       context: context,
-      backgroundColor: AColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      builder: (ctx) => _AvailableModelDialog(
+        models: _models,
+        // 已在本方案里的模型：灰掉（真源也是排除已存在的）
+        alreadyAdded: {for (final m in _configuredModels) m.id},
+        onPicked: (picked) {
+          setState(() {
+            for (final m in picked) {
+              if (!_configuredModels.any((e) => e.id == m.id)) {
+                _configuredModels.add(m);
+              }
+            }
+            if (_modelCtrl.text.trim().isEmpty &&
+                _configuredModels.isNotEmpty) {
+              _modelCtrl.text = _configuredModels.first.id;
+            }
+          });
+        },
       ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheet) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                  child: Row(
-                    children: [
-                      Text('选择模型（可多选）',
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: AColors.ink)),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () {
-                          if (selected.isEmpty) return;
-                          setState(() {
-                            for (final m in selected) {
-                              if (!_configuredModels.contains(m)) {
-                                _configuredModels.add(m);
-                              }
-                            }
-                            if (_modelCtrl.text.trim().isEmpty &&
-                                _configuredModels.isNotEmpty) {
-                              _modelCtrl.text = _configuredModels.first;
-                            }
-                          });
-                          Navigator.of(ctx).pop();
-                        },
-                        child: Text('添加 ${selected.length} 个',
-                            style: TextStyle(color: AColors.accent)),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close, size: 18),
-                        color: AColors.muted,
-                      ),
-                    ],
-                  ),
-                ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _models.length,
-                    itemBuilder: (c, i) {
-                      final name = _models[i];
-                      final checked = selected.contains(name) ||
-                          _configuredModels.contains(name);
-                      return CheckboxListTile(
-                        dense: true,
-                        value: checked,
-                        title: Text(name,
-                            style: TextStyle(
-                                fontSize: 13,
-                                color: AColors.ink,
-                                fontWeight: checked
-                                    ? FontWeight.w600
-                                    : FontWeight.w400)),
-                        activeColor: AColors.accent,
-                        onChanged: _configuredModels.contains(name)
-                            ? null
-                            : (v) => setSheet(() {
-                                if (v == true) {
-                                  selected.add(name);
-                                } else {
-                                  selected.remove(name);
-                                }
-                              }),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
+    ).then((wantManual) {
+      // 对话框里点了「手动添加」→ 接着开手动输入框
+      if (wantManual == true && mounted) _addManualModel();
+    });
+  }
+
+  /// 手动输入模型 id（真源「手动添加」）。
+  Future<void> _addManualModel() async {
+    final ctrl = TextEditingController();
+    final id = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(QRadius.sheet),
+        ),
+        title: Text('手动添加模型',
+            style: TextStyle(fontSize: 15, color: AColors.ink)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: TextStyle(fontSize: 13.5, color: AColors.ink),
+          decoration: const InputDecoration(hintText: '模型 ID，如 gpt-4o-mini'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('取消', style: TextStyle(color: AColors.muted)),
           ),
-        );
-      },
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: Text('添加', style: TextStyle(color: AColors.accent)),
+          ),
+        ],
+      ),
     );
+    if (id == null || id.isEmpty) return;
+    if (_configuredModels.any((e) => e.id == id)) return;
+    setState(() {
+      _configuredModels.add(ModelProfile(id: id));
+      if (_modelCtrl.text.trim().isEmpty) _modelCtrl.text = id;
+    });
+    ctrl.dispose();
   }
 
   /// 设某个模型为默认（改 _modelCtrl）。
@@ -317,11 +316,12 @@ class _AiConfigPageState extends State<AiConfigPage> {
 
   /// 从本方案移除一个模型。
   void _removeModel(String name) => setState(() {
-    _configuredModels.remove(name);
-    if (_modelCtrl.text.trim() == name) {
-      _modelCtrl.text = _configuredModels.isEmpty ? '' : _configuredModels.first;
-    }
-  });
+        _configuredModels.removeWhere((e) => e.id == name);
+        if (_modelCtrl.text.trim() == name) {
+          _modelCtrl.text =
+              _configuredModels.isEmpty ? '' : _configuredModels.first.id;
+        }
+      });
 
   Future<void> _save() async {
     if (!_canSave) return;
@@ -337,10 +337,18 @@ class _AiConfigPageState extends State<AiConfigPage> {
     // 【照二代真源】一个方案挂多个模型：_configuredModels 是用户在本方案
     //   里选中的全部模型（多选列表），_modelCtrl 是默认模型。
     //   确保默认模型一定在列表里（用户手填了一个新模型名时）。
-    final merged = <String>{..._configuredModels};
-    if (cfg.model.isNotEmpty) merged.add(cfg.model);
-    merged.removeWhere((s) => s.isEmpty);
-    final modelList = merged.toList();
+    //   顺序：默认模型排第一（真源 provider.models 的约定）。
+    final merged = <String, ModelProfile>{
+      for (final m in _configuredModels) m.id: m,
+    };
+    if (cfg.model.isNotEmpty) {
+      merged.putIfAbsent(cfg.model, () => ModelProfile(id: cfg.model));
+    }
+    final modelList = <ModelProfile>[
+      if (merged.containsKey(cfg.model)) merged[cfg.model]!,
+      for (final e in merged.entries)
+        if (e.key != cfg.model) e.value,
+    ];
 
     // 【多方案写入】upsertProfile 按 name 匹配：同名覆盖 / 新名新增。
     //   再 setActiveProfile 让它立即生效 —— 与一代
@@ -542,22 +550,41 @@ class _AiConfigPageState extends State<AiConfigPage> {
                     Padding(
                       padding: const EdgeInsets.all(QSpace.md),
                       child: Text(
-                        '还没有配置模型。填「模型名」保存，或点上方获取模型列表多选。',
+                        '还没有配置模型。点下面「获取模型列表」一次多选，或手动添加。',
                         style: TextStyle(fontSize: 12, color: AColors.muted),
                       ),
                     )
                   else
-                    for (final m in _configuredModels)
-                      _modelRow(m),
+                    for (final m in _configuredModels) _modelRow(m),
                   const Divider(height: 1),
                   Padding(
                     padding: const EdgeInsets.symmetric(
                         horizontal: QSpace.md, vertical: 4),
-                    child: TextButton.icon(
-                      onPressed: _canTest && !_loadingModels ? _loadModels : null,
-                      icon: Icon(Icons.add, size: 16, color: AColors.accent),
-                      label: Text('获取模型列表并添加',
-                          style: TextStyle(fontSize: 12.5, color: AColors.accent)),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextButton.icon(
+                            onPressed:
+                                _canTest && !_loadingModels ? _loadModels : null,
+                            icon: Icon(Icons.playlist_add,
+                                size: 16, color: AColors.accent),
+                            label: Text('获取模型列表',
+                                style: TextStyle(
+                                    fontSize: 12.5, color: AColors.accent)),
+                          ),
+                        ),
+                        Container(width: 1, height: 18, color: AColors.lineSoft),
+                        Expanded(
+                          child: TextButton.icon(
+                            onPressed: _addManualModel,
+                            icon: Icon(Icons.edit_outlined,
+                                size: 16, color: AColors.inkSoft),
+                            label: Text('手动添加',
+                                style: TextStyle(
+                                    fontSize: 12.5, color: AColors.inkSoft)),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -638,11 +665,13 @@ class _AiConfigPageState extends State<AiConfigPage> {
     );
   }
 
-  /// 单个已配置模型行（照二代 _ProviderDetailScreen 模型列表）。
-  Widget _modelRow(String name) {
-    final isDefault = _modelCtrl.text.trim() == name;
+  /// 单个已配置模型行（照二代 _ModelNameRow + _ProviderDetailScreen 模型列表）。
+  ///   显示 listedName（没有就 id）+ 上下文胶囊 + 默认标记 + 移除。
+  Widget _modelRow(ModelProfile m) {
+    final isDefault = _modelCtrl.text.trim() == m.id;
+    final ctx = m.contextLabel;
     return InkWell(
-      onTap: () => _setDefaultModel(name),
+      onTap: () => _setDefaultModel(m.id),
       child: Padding(
         padding: const EdgeInsets.symmetric(
             horizontal: QSpace.md, vertical: 10),
@@ -657,17 +686,44 @@ class _AiConfigPageState extends State<AiConfigPage> {
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: isDefault ? FontWeight.w600 : FontWeight.w400,
-                  color: isDefault ? AColors.accent : AColors.ink,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    m.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: isDefault ? FontWeight.w600 : FontWeight.w400,
+                      color: isDefault ? AColors.accent : AColors.ink,
+                    ),
+                  ),
+                  // 展示名和 id 不一样时，副行显示真实 id（真源也这么区分）
+                  if (m.displayName != m.id)
+                    Text(
+                      m.id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                    ),
+                ],
               ),
             ),
+            if (ctx != null) ...[
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: AColors.accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(ctx,
+                    style: TextStyle(fontSize: 10, color: AColors.accent)),
+              ),
+              const SizedBox(width: 6),
+            ],
             if (isDefault)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -682,7 +738,7 @@ class _AiConfigPageState extends State<AiConfigPage> {
               icon: const Icon(Icons.close, size: 15),
               color: AColors.faint,
               tooltip: '移除模型',
-              onPressed: () => _removeModel(name),
+              onPressed: () => _removeModel(m.id),
             ),
           ],
         ),
@@ -808,6 +864,461 @@ class _AiConfigPageState extends State<AiConfigPage> {
           ),
         ),
       ],
+    );
+  }
+}
+
+// ============================================================
+// 模型多选对话框 —— 1:1 照二代 _AvailableModelDialog
+//   真源：ModelSettingsPanel.dart:2286-2619（对话框骨架）
+//        :2622-2740（_AvailableModelItemCard 卡片行）
+//
+// 【为什么不复用 _showModelPicker 里裸 CheckboxListTile】
+//   真源是正经对话框：搜索框 / 范围切换 / 全选当前列表 /
+//   卡片行（勾选框 + 展示名 + 上下文胶囊）/ 底部计数 + [取消][添加(N)]。
+//   裸复选框列表没搜索、没计数、没卡片，主人一眼就看出不像。
+// ============================================================
+
+/// 一次多选多个模型，返回选中的模型档案；取消返回 null。
+class _AvailableModelDialog extends StatefulWidget {
+  const _AvailableModelDialog({
+    required this.models,
+    required this.alreadyAdded,
+    required this.onPicked,
+  });
+
+  /// 接口拉到的全部模型 id。
+  final List<String> models;
+
+  /// 已经在本方案里的模型 id（灰掉不可再选）。
+  final Set<String> alreadyAdded;
+
+  /// 用户点「添加」后的回调。
+  final ValueChanged<List<ModelProfile>> onPicked;
+
+  @override
+  State<_AvailableModelDialog> createState() => _AvailableModelDialogState();
+}
+
+class _AvailableModelDialogState extends State<_AvailableModelDialog> {
+  final _searchCtrl = TextEditingController();
+
+  /// 本次勾选的模型 id（真源 _selectedModelIds）。
+  final Set<String> _selected = <String>{};
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  /// 按搜索词过滤后的可见模型（真源 _filteredModels:2208-2224）。
+  List<String> get _filtered {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    if (q.isEmpty) return widget.models;
+    return widget.models
+        .where((m) => m.toLowerCase().contains(q))
+        .toList(growable: false);
+  }
+
+  /// 当前过滤结果是否全选（真源 _areAllFilteredSelected:2261-2268）。
+  bool get _allFilteredSelected {
+    final list = _filtered;
+    if (list.isEmpty) return false;
+    return list.every(_selected.contains);
+  }
+
+  /// 全选 / 取消全选当前列表（真源 _toggleSelectAll:2271-2283）。
+  void _toggleSelectAll() {
+    final list = _filtered;
+    setState(() {
+      if (_allFilteredSelected) {
+        for (final m in list) {
+          _selected.remove(m);
+        }
+      } else {
+        for (final m in list) {
+          if (!widget.alreadyAdded.contains(m)) _selected.add(m);
+        }
+      }
+    });
+  }
+
+  void _toggle(String id) {
+    if (widget.alreadyAdded.contains(id)) return;
+    setState(() {
+      if (!_selected.remove(id)) _selected.add(id);
+    });
+  }
+
+  /// 按模型列表原顺序返回选中项（真源 _selectedModels:2254-2258）。
+  List<ModelProfile> get _pickedModels => [
+        for (final m in widget.models)
+          if (_selected.contains(m)) ModelProfile(id: m),
+      ];
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final dialogWidth = (size.width - 32).clamp(320.0, 560.0).toDouble();
+    final dialogHeight = (size.height - 48).clamp(320.0, 600.0).toDouble();
+    final filtered = _filtered;
+
+    return Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      clipBehavior: Clip.antiAlias,
+      backgroundColor: AColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(QRadius.sheet),
+      ),
+      child: SizedBox(
+        width: dialogWidth,
+        height: dialogHeight,
+        child: Column(
+          children: [
+            // ---- 标题行：图标 + 标题 + [手动添加] + [关闭] ----
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: AColors.accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Center(
+                      child: Icon(Icons.layers_outlined,
+                          size: 18, color: AColors.accent),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '添加模型',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.ink,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      // 返回 true = 外层接着开手动输入框
+                      Navigator.of(context).pop(true);
+                    },
+                    child: Text('手动添加',
+                        style:
+                            TextStyle(fontSize: 12.5, color: AColors.accent)),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close, size: 16, color: AColors.muted),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            Container(height: 1, color: AColors.lineSoft),
+
+            // ---- 搜索框 + 全选 ----
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                children: [
+                  Container(
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: AColors.surfaceAlt,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AColors.lineSoft.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      style: TextStyle(fontSize: 13, color: AColors.ink),
+                      textAlignVertical: TextAlignVertical.center,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 12),
+                        border: InputBorder.none,
+                        prefixIcon: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Icon(Icons.search,
+                              size: 16, color: AColors.muted),
+                        ),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        hintText: '搜索模型',
+                        hintStyle:
+                            TextStyle(fontSize: 13, color: AColors.faint),
+                        suffixIcon: _searchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                icon: Icon(Icons.close,
+                                    size: 14, color: AColors.muted),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
+                        suffixIconConstraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Text(
+                        '共 ${widget.models.length} 个',
+                        style: TextStyle(fontSize: 11.5, color: AColors.muted),
+                      ),
+                      const Spacer(),
+                      if (filtered.isNotEmpty)
+                        GestureDetector(
+                          onTap: _toggleSelectAll,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: AColors.surfaceAlt,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color:
+                                    AColors.lineSoft.withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _allFilteredSelected
+                                      ? Icons.close
+                                      : Icons.check_box_outlined,
+                                  size: 14,
+                                  color: _allFilteredSelected
+                                      ? AColors.danger
+                                      : AColors.accent,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  _allFilteredSelected ? '清空' : '全选当前',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: _allFilteredSelected
+                                        ? AColors.danger
+                                        : AColors.accent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // ---- 模型卡片列表 ----
+            Expanded(
+              child: filtered.isEmpty
+                  ? ListView(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 36, horizontal: 16),
+                      children: [
+                        Center(
+                          child: Icon(Icons.search_off,
+                              size: 36,
+                              color: AColors.muted.withValues(alpha: 0.5)),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          '没有匹配的模型',
+                          textAlign: TextAlign.center,
+                          style:
+                              TextStyle(fontSize: 12.5, color: AColors.muted),
+                        ),
+                      ],
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      itemCount: filtered.length,
+                      itemBuilder: (_, i) {
+                        final id = filtered[i];
+                        return _AvailableModelItemCard(
+                          modelId: id,
+                          selected: _selected.contains(id),
+                          alreadyAdded: widget.alreadyAdded.contains(id),
+                          onTap: () => _toggle(id),
+                        );
+                      },
+                    ),
+            ),
+
+            Container(height: 1, color: AColors.lineSoft),
+
+            // ---- 底部：计数 + [取消][添加(N)] ----
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 16, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _selected.isEmpty ? '' : '已选 ${_selected.length} 个',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: AColors.muted,
+                      ),
+                    ),
+                  ),
+                  QButton(
+                    label: '取消',
+                    style: QButtonStyle.outline,
+                    pill: true,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 10),
+                  QButton(
+                    label: '添加 (${_selected.length})',
+                    pill: true,
+                    onTap: _selected.isEmpty
+                        ? null
+                        : () {
+                            widget.onPicked(_pickedModels);
+                            Navigator.of(context).pop();
+                          },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 模型卡片行（真源 _AvailableModelItemCard:2622-2740）。
+/// 勾选框 + 展示名 + 上下文胶囊；已加入的灰掉并显示「已添加」。
+class _AvailableModelItemCard extends StatelessWidget {
+  const _AvailableModelItemCard({
+    required this.modelId,
+    required this.selected,
+    required this.alreadyAdded,
+    required this.onTap,
+  });
+
+  final String modelId;
+  final bool selected;
+  final bool alreadyAdded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final highlight = selected;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: alreadyAdded
+            ? AColors.surfaceAlt.withValues(alpha: 0.5)
+            : highlight
+                ? AColors.accent.withValues(alpha: 0.14)
+                : AColors.surfaceAlt.withValues(alpha: 0.45),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(
+            color: highlight
+                ? AColors.accent.withValues(alpha: 0.45)
+                : AColors.lineSoft.withValues(alpha: 0.35),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: alreadyAdded ? null : onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(
+              children: [
+                // 勾选框（真源 _ModernCheckbox）
+                Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: alreadyAdded
+                        ? AColors.faint.withValues(alpha: 0.25)
+                        : selected
+                            ? AColors.accent
+                            : Colors.transparent,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: alreadyAdded
+                          ? AColors.faint
+                          : selected
+                              ? AColors.accent
+                              : AColors.muted.withValues(alpha: 0.6),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: selected
+                      ? const Icon(Icons.check, size: 12, color: Colors.white)
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    modelId,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w400,
+                      color: alreadyAdded
+                          ? AColors.faint
+                          : selected
+                              ? AColors.accent
+                              : AColors.ink,
+                    ),
+                  ),
+                ),
+                if (alreadyAdded) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: AColors.faint.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text('已添加',
+                        style:
+                            TextStyle(fontSize: 10, color: AColors.muted)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
