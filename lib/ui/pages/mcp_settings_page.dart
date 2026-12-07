@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../../agent/mcp_client.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class McpSettingsPage extends StatefulWidget {
@@ -50,7 +51,7 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
       context: context,
       builder: (_) => QDialog(
         title: '删除 MCP 服务',
-        message: '确定删除「${cfg.name}」？',
+        content: Text('确定删除「${cfg.name}」？'),
         danger: true,
         confirmText: '删除',
         onConfirm: () => Navigator.of(context).pop(true),
@@ -88,9 +89,8 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
         ),
         confirmText: '添加',
         onConfirm: () {
-          if (idCtrl.text.trim().isEmpty) return false;
+          if (idCtrl.text.trim().isEmpty) return;
           Navigator.of(context).pop(true);
-          return true;
         },
       ),
     );
