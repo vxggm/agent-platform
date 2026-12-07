@@ -848,39 +848,6 @@ Future<void> _showWorkspacePicker() async {
     await _switchWorkspace(picked);
   }
   }
-}
-
-// ============================================================
-// 顶层辅助（注意：`_WsStat` 是类，必须是顶层声明）
-// ============================================================
-
-/// 单个工作区的统计（文件数 / 字节数 / 会话标题）。顶层类。
-class _WsStat {
-  _WsStat({required this.files, required this.bytes, this.title});
-  final int files;
-  final int bytes;
-  final String? title;
-}
-
-/// 缓存：工作区 id → 统计。打开选择器时按需算一次。
-///
-/// 【为什么放顶层而不是 State 里】
-///   切换工作区/重建页面时统计不该丢，缓存命中就不必重扫磁盘。
-final Map<String, _WsStat> _wsStats = {};
-
-/// 从 SessionStore 索引取会话标题；取不到返回 null（UI 退回显示 id）。
-Future<String?> _sessionTitleOf(String sessionId) async {
-  try {
-    final metas = await SessionStore.list();
-    for (final m in metas) {
-      if (m.id == sessionId) {
-        final t = m.title.trim();
-        return t.isEmpty ? null : t;
-      }
-    }
-  } catch (_) {}
-  return null;
-}
 
 Widget _toolbar(String wsName) {
     return Padding(
@@ -1201,6 +1168,36 @@ Widget _toolbar(String wsName) {
       return '';
     }
   }
+}
+
+// ============================================================
+// 顶层辅助类（_WsStat 必须是顶层 —— Dart 不允许类嵌套）
+// ============================================================
+
+/// 单个工作区的统计（文件数 / 字节数 / 会话标题）。
+class _WsStat {
+  _WsStat({required this.files, required this.bytes, this.title});
+  final int files;
+  final int bytes;
+  final String? title;
+}
+
+/// 缓存：工作区 id → 统计。打开选择器时按需算一次。
+final Map<String, _WsStat> _wsStats = {};
+
+/// 从 SessionStore 索引取会话标题；取不到返回 null。
+Future<String?> _sessionTitleOf(String sessionId) async {
+  try {
+    final metas = await SessionStore.list();
+    for (final m in metas) {
+      if (m.id == sessionId) {
+        final t = m.title.trim();
+        return t.isEmpty ? null : t;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
 
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
