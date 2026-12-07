@@ -454,7 +454,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
-        onTakePhoto: _pickImage, // 拍照先复用选图（相机权限后续补）
+        onTakePhoto: () => _pickImage(source: ImageSource.camera),
         // 工作区文件：直接进文件管理器页
         onOpenFilesPage: () {
           _closeTools();
@@ -467,13 +467,10 @@ class _LiveChatPageState extends State<LiveChatPage> {
             final dir = await getDirectoryPath();
             if (dir == null || dir.isEmpty) return;
             await c.bindWorkspace(dir);
-            if (!mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('工作区已切换：$dir\n下次发消息起，AI 会使用新目录。'),
-                duration: const Duration(seconds: 5),
-              ),
-            );
+            // 【2026-12-08】不再用 SnackBar。
+            //   bindWorkspace 内部已经在消息流里插了一条系统提示
+            //   （_appendWorkspaceNotice），会话里能一直看到。
+            //   再弹 SnackBar 就是同一个信息报两遍，反而吵。
           } catch (e) {
             if (!mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
@@ -608,7 +605,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 待发送的图片（data URL）。选完先显示缩略图，发送时一起带走。
   final List<String> _pendingImages = [];
 
-  /// 从相册选图 → 转 data URL → 加入待发送列表。
+  /// 相机请求进行中（防连点：相机会拉起独立 Activity，返回时会重入）。
+  /// 参考二代 AIChatScreen 的 `_cameraRequestInFlight`。
+  bool _cameraRequestInFlight = false;
+
+  /// 从相册/相机取图 → 转 data URL → 加入待发送列表。
   ///
   /// 【为什么要转 base64 而不是传文件路径】
   ///   AiClient 的 OpenAI / Claude 两条协议都按 data URL 拆
@@ -619,26 +620,69 @@ class _LiveChatPageState extends State<LiveChatPage> {
   ///   一张 12MP 照片 base64 后约 8~10MB，塞进 JSON body 会
   ///   直接把请求撑爆（部分中转站 10MB 上限）。这里压到 1600px
   ///   宽 + 85 质量，通常 300~600KB。
-  Future<void> _pickImage() async {
+  ///
+  /// 【2026-12-08 修「拍照没用」】
+  ///   原来只有一个 _pickImage()，硬写 `ImageSource.gallery`；
+  ///   加号里的「拍照」直接 `onTakePhoto: _pickImage` 复用它 ——
+  ///   点拍照弹出的是相册，等于没做。现在按 source 分流：
+  ///     gallery → pickImage(source: gallery)
+  ///     camera  → pickImage(source: camera)
+  ///   相机多两件事（照参考二代 AIChatScreen.dart:2131-2146）：
+  ///     · `_cameraRequestInFlight` 防连点（相机 Activity 会重入）
+  ///     · 权限/无相机等 PlatformException 给出人话提示，不静默失败
+  Future<void> _pickImage({ImageSource source = ImageSource.gallery}) async {
+    // 相机重入保护（二代 _cameraRequestInFlight 同语义）
+    if (source == ImageSource.camera) {
+      if (_cameraRequestInFlight) return;
+      _cameraRequestInFlight = true;
+    }
     try {
       final picker = ImagePicker();
       final file = await picker.pickImage(
-        source: ImageSource.gallery,
+        source: source,
         maxWidth: 1600,
         maxHeight: 1600,
         imageQuality: 85,
       );
+      // 用户取消：相机/相册都可能返回 null，不是错误
       if (file == null) return;
       final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(source == ImageSource.camera
+                ? '相机没有返回图片，请确认已授予相机权限'
+                : '相册返回了空文件'),
+          ),
+        );
+        return;
+      }
       final mime = _mimeOf(file.name);
       final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
       if (!mounted) return;
       setState(() => _pendingImages.add(dataUrl));
+    } on PlatformException catch (e) {
+      // 相机最常见：camera_access_denied（没给权限）
+      if (!mounted) return;
+      final hint = switch (e.code) {
+        'camera_access_denied' => '相机权限被拒绝，请在系统设置里允许本应用使用相机',
+        'photo_access_denied' => '相册权限被拒绝',
+        'no_available_camera' => '这台设备没有可用的相机',
+        _ => '${e.code}：${e.message ?? ''}',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(hint), duration: const Duration(seconds: 5)),
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('选图失败：$e')),
+        SnackBar(
+          content: Text(source == ImageSource.camera ? '拍照失败：$e' : '选图失败：$e'),
+        ),
       );
+    } finally {
+      if (source == ImageSource.camera) _cameraRequestInFlight = false;
     }
   }
 
@@ -1016,7 +1060,23 @@ class _MsgBlockImage extends _MsgBlock {
   final ImagePart part;
 }
 
-/// 一条消息行。
+/// 系统提示条两侧的细横线（居中提示条的装饰件）。
+///
+/// 用 Container 画一条 1px 的半透明线，而不是 Divider：
+/// Divider 自带 8dp 上下留白，会让提示条显得很松散。
+class _NoticeHairline extends StatelessWidget {
+  const _NoticeHairline();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 1,
+      color: AColors.lineSoft.withValues(alpha: 0.7),
+    );
+  }
+}
+
+/// 一条消息行（气泡 / 工具组 / 系统提示条都从这里出）。
 class _MessageRow extends StatelessWidget {
   const _MessageRow({
     required this.msg,
@@ -1185,6 +1245,44 @@ class _MessageRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 【2026-12-08 系统提示条】
+    //   工作区绑定/解绑这类环境变更事件，要在消息流里留一条**看得见**的
+    //   痕迹（一代/二代都有）。它不是用户说的，也不是 AI 说的，
+    //   所以走独立的居中细条样式，不进气泡、不带操作栏。
+    if (msg.systemNotice) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 24),
+        child: Row(
+          children: [
+            const Expanded(child: _NoticeHairline()),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.folder_special_outlined,
+                      size: 13, color: AColors.muted),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      msg.text,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.4,
+                        color: AColors.muted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Expanded(child: _NoticeHairline()),
+          ],
+        ),
+      );
+    }
+
     final isUser = msg.isUser;
 
     // 正文先剥协议信封，再判断是否有内容可画。

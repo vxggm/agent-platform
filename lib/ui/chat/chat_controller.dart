@@ -38,10 +38,25 @@ class ChatMessage {
     required this.message,
     this.errorText,
     this.streaming = false,
+    this.systemNotice = false,
   });
 
   final String id;
   final bool isUser;
+
+  /// 系统提示消息（不是用户说的，也不是 AI 说的）。
+  ///
+  /// 【为什么要这个标记】
+  ///   绑定/解绑工作区时，要在消息流里留一条**看得见的提示**
+  ///   （「工作区已切换到 /sdcard/xxx」），让用户和 AI 都清楚环境变了。
+  ///   之前只往请求里塞一段隐藏文本（_workspaceContextMessage），
+  ///   UI 上一点痕迹都没有 —— 主人说「实际上会话也没有」就是这个。
+  ///
+  ///   这类消息：
+  ///     · 渲染成居中的小字提示条（不是气泡）
+  ///     · 会进历史、会随会话落盘
+  ///     · 发给模型时按 system 角色（不是 user，避免污染对话）
+  final bool systemNotice;
 
   /// 消息本体（部件化）。
   UIMessage message;
@@ -106,7 +121,7 @@ class ChatController extends ChangeNotifier {
   /// 切换后：
   ///   1. 更新终端 cwd / 工具根目录（_workspacePath）
   ///   2. 注入一条「工作区已更新」提示消息，让 AI 知道路径变了
-  Future<void> bindWorkspace(String path) async {
+Future<void> bindWorkspace(String path) async {
     final dir = Directory(path);
     if (!dir.existsSync()) {
       try {
@@ -117,11 +132,13 @@ class ChatController extends ChangeNotifier {
     _workspacePath = path;
     // 重建工具注册表的工作区根（终端/文件工具指向新目录）
     _agentRegistry?.rebindWorkspace(path);
-    // 注入「工作区已更新」补充消息（不进正规历史，仅本轮发给 AI）
+    // 标记「本轮要告诉 AI 路径变了」（进请求，保持 prompt cache 语义）
     _workspaceChangedNotice = path;
+    // 【2026-12-08 修「绑了没反应」】同时插一条**看得见**的系统提示。
+    //   之前只设 _workspaceChangedNotice，UI 上零痕迹，用户以为没生效。
+    _appendWorkspaceNotice('工作区已切换：$path');
     notifyListeners();
   }
-
   /// 恢复默认会话工作区（取消自定义绑定）。
   Future<void> resetWorkspace() async {
     _customWorkspace = null;
@@ -129,6 +146,27 @@ class ChatController extends ChangeNotifier {
     await ensureWorkspace();
     _agentRegistry?.rebindWorkspace(_workspacePath ?? '');
     _workspaceChangedNotice = _workspacePath ?? '';
+    _appendWorkspaceNotice('已恢复默认工作区：${_workspacePath ?? ''}');
+    notifyListeners();
+  }
+
+  /// 往消息流里插一条「系统提示」（居中提示条，不是气泡）。
+  ///
+  /// 【为什么放在 _messages 里而不是 SnackBar】
+  ///   SnackBar 一闪就没、切会话就丢；工作区绑定是**环境变更事件**，
+  ///   必须留在会话历史里，用户回头翻能看见，AI 下次请求也能读到
+  ///   （见 _toWireMessage 里 systemNotice 走 system 角色）。
+  void _appendWorkspaceNotice(String text) {
+    final msg = ChatMessage(
+      id: 'notice-${DateTime.now().microsecondsSinceEpoch}',
+      isUser: false,
+      systemNotice: true,
+      message: UIMessage(
+        role: MessageRole.system,
+        parts: [TextPart(text)],
+      ),
+    );
+    _messages.add(msg);
     notifyListeners();
   }
 
@@ -938,7 +976,13 @@ Rules:
     final droppedImages = allImages.length - images.length;
 
     final map = <String, dynamic>{
-      'role': m.isUser ? 'user' : 'assistant',
+      // 【2026-12-08】系统提示消息（工作区切换等）按 system 角色发，
+      //   不能用 assistant —— 那会被模型当成「自己说过的话」，
+      //   也不能用 user —— 那会污染对话语义（模型以为用户在陈述）。
+      //   走 system 才是「环境说明」的正确角色。
+      'role': m.systemNotice
+          ? 'system'
+          : (m.isUser ? 'user' : 'assistant'),
     };
 
     if (images.isEmpty) {
@@ -1819,6 +1863,11 @@ Rules:
       ..addAll(stored.map((s) => ChatMessage(
             id: s.id,
             isUser: s.message.role == MessageRole.user,
+            // 【2026-12-08】从 role 反推 systemNotice：
+            //   我们只往会话里写 system 角色的消息就是工作区提示，
+            //   所以恢复时按 role 判定即可，无需额外持久化字段
+            //   （session_store 的格式保持与一代兼容，不多塞键）。
+            systemNotice: s.message.role == MessageRole.system,
             message: s.message,
             errorText: s.errorText,
           )));

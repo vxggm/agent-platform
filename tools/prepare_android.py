@@ -403,6 +403,20 @@ def patch_manifests(root: pathlib.Path) -> None:
             agent_perms = [
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.POST_NOTIFICATIONS",
+                # 【2026-12-08 修「拍照没用」】
+                #   加号里的「拍照」走 image_picker 的 ImageSource.camera。
+                #   image_picker 内部会发起 MediaStore.ACTION_IMAGE_CAPTURE，
+                #   而 Android 规定：**只要清单里声明了 CAMERA，**
+                #   系统就会在相机 Activity 返回时校验调用方持有权限；
+                #   没声明 + 没授权 → SecurityException / 静默返回 null
+                #   → 用户看到「点了没反应」。
+                #
+                #   只声明 CAMERA 就够：
+                #     · 运行时权限：image_picker 首次调用时自己申请
+                #     · 相册读取：走 SAF/Picker，不需要 READ_MEDIA_IMAGES
+                #       （我们 targetSdk=30，那条权限在 33+ 才存在，
+                #        写进来反而可能引发清单校验问题）
+                "android.permission.CAMERA",
             ]
             for perm in agent_perms:
                 if perm not in s and "</manifest>" in s:
