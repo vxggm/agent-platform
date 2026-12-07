@@ -164,6 +164,7 @@ Future<T?> showAnchoredPopup<T>({
   required BuildContext context,
   GlobalKey? anchorKey,
   Rect? anchorRect,
+  ValueNotifier<bool>? dismissOut,
   required Widget Function(
     BuildContext context,
     Animation<double> animation,
@@ -203,7 +204,7 @@ Future<T?> showAnchoredPopup<T>({
   maxH = (resolvedRect.top - media.padding.top - 20).clamp(140.0, maxHeight);
 
   final completer = Completer<T?>();
-  final dismiss = ValueNotifier<bool>(false);
+  final dismiss = dismissOut ?? ValueNotifier<bool>(false);
   OverlayEntry? entry;
   void close([T? value]) {
     if (dismiss.value) return;

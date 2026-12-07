@@ -603,11 +603,33 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   Widget _body() {
+    // 【2026-12-07】目录切换过渡：内容用 AnimatedSwitcher 淡入+微缩放，
+    // 主人吐槽"一点过渡动画都没有"。
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.985, end: 1.0).animate(anim),
+          child: child,
+        ),
+      ),
+      child: _bodyContent(),
+    );
+  }
+
+  Widget _bodyContent() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+      return const Center(
+        key: ValueKey('loading'),
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
     }
     if (_error != null) {
       return QEmpty(
+        key: const ValueKey('error'),
         icon: Icons.error_outline,
         text: _error!,
         action: QButton(
@@ -630,11 +652,13 @@ class _FilesPageState extends State<FilesPage> {
             .toList();
     if (shown.isEmpty) {
       return QEmpty(
+        key: ValueKey('empty-${_current}-$q'),
         icon: Icons.folder_off_outlined,
         text: q.isEmpty ? '这个工作区是空的' : '没有匹配的文件',
       );
     }
     return ListView.separated(
+      key: ValueKey(_current), // 目录切换时整列表重建 → AnimatedSwitcher 过渡
       padding: const EdgeInsets.fromLTRB(
         QSpace.page,
         0,
@@ -643,7 +667,10 @@ class _FilesPageState extends State<FilesPage> {
       ),
       itemCount: shown.length,
       separatorBuilder: (_, __) => Divider(height: 1, color: AColors.lineSoft),
-      itemBuilder: (_, i) => _row(shown[i]),
+      itemBuilder: (_, i) => _StaggerIn(
+        index: i,
+        child: _row(shown[i]),
+      ),
     );
   }
 
@@ -737,6 +764,23 @@ class _FilesPageState extends State<FilesPage> {
                 _rename(e);
               },
             ),
+            // 【2026-12-07】文件搬运：复制 / 移动到指定目录
+            ListTile(
+              leading: const Icon(Icons.content_copy_outlined),
+              title: const Text('复制到…'),
+              onTap: () {
+                Navigator.pop(context);
+                _transfer(e, move: false);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.drive_file_move_outlined),
+              title: const Text('移动到…'),
+              onTap: () {
+                Navigator.pop(context);
+                _transfer(e, move: true);
+              },
+            ),
             if (e is! Directory)
               ListTile(
                 leading: const Icon(Icons.share_outlined),
@@ -760,6 +804,68 @@ class _FilesPageState extends State<FilesPage> {
     );
   }
 
+  /// 复制 / 移动文件到目标目录（主人：「连文件搬运都做不到吗」）。
+  Future<void> _transfer(FileSystemEntity e, {required bool move}) async {
+    final srcName = e.path.split(Platform.pathSeparator).last;
+    // 选目标目录：只允许工作区内（防止把工作区文件搬到系统目录）
+    final picker = await showDialog<String>(
+      context: context,
+      builder: (_) => _DirPickerDialog(root: _root, current: _current),
+    );
+    if (picker == null || picker.isEmpty) return;
+    if (!_insideRoot(picker)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('只能搬运到当前工作区内')),
+        );
+      }
+      return;
+    }
+    final dest = '$picker${Platform.pathSeparator}$srcName';
+    if (dest == e.path) return;
+    try {
+      if (e is Directory) {
+        if (move) {
+          await e.rename(dest);
+        } else {
+          await _copyDir(e, Directory(dest));
+        }
+      } else {
+        final f = File(e.path);
+        if (move) {
+          await f.rename(dest);
+        } else {
+          await f.copy(dest);
+        }
+      }
+      await _loadDir();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(move ? '已移动到 $dest' : '已复制到 $dest')),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${move ? '移动' : '复制'}失败：$err')),
+        );
+      }
+    }
+  }
+
+  Future<void> _copyDir(Directory src, Directory dst) async {
+    await dst.create(recursive: true);
+    await for (final ent in src.list(followLinks: false)) {
+      final name = ent.path.split(Platform.pathSeparator).last;
+      final target = '${dst.path}${Platform.pathSeparator}$name';
+      if (ent is Directory) {
+        await _copyDir(ent, Directory(target));
+      } else if (ent is File) {
+        await ent.copy(target);
+      }
+    }
+  }
+
   String _sizeOf(File f) {
     try {
       final n = f.lengthSync();
@@ -777,6 +883,187 @@ class _FilesPageState extends State<FilesPage> {
 
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
+}
+
+/// 目标目录选择器（限定在工作区根内浏览）。
+class _DirPickerDialog extends StatefulWidget {
+  const _DirPickerDialog({required this.root, required this.current});
+  final String root;
+  final String current;
+
+  @override
+  State<_DirPickerDialog> createState() => _DirPickerDialogState();
+}
+
+class _DirPickerDialogState extends State<_DirPickerDialog> {
+  late String _dir = widget.current;
+  List<Directory> _subs = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final d = Directory(_dir);
+      if (!await d.exists()) await d.create(recursive: true);
+      final ents = await d
+          .list(followLinks: false)
+          .where((e) => e is Directory)
+          .cast<Directory>()
+          .toList();
+      ents.sort((a, b) => a.path.compareTo(b.path));
+      if (!mounted) return;
+      setState(() {
+        _subs = ents;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  bool get _canUp =>
+      _dir != widget.root && _dir.startsWith(widget.root);
+
+  @override
+  Widget build(BuildContext context) {
+    final rel = _dir.length > widget.root.length
+        ? _dir.substring(widget.root.length)
+        : '';
+    return AlertDialog(
+      title: const Text('选择目标目录'),
+      content: SizedBox(
+        width: double.maxFinite,
+        height: 320,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '工作区$rel',
+              style: TextStyle(fontSize: 11.5, color: AColors.muted),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 8),
+            if (_canUp)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.arrow_upward, size: 18),
+                title: const Text('上一级', style: TextStyle(fontSize: 13)),
+                onTap: () {
+                  final parent = _dir.substring(0, _dir.lastIndexOf(Platform.pathSeparator));
+                  if (parent.length >= widget.root.length) {
+                    setState(() => _dir = parent);
+                    _load();
+                  }
+                },
+              ),
+            Expanded(
+              child: _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : _subs.isEmpty
+                      ? Center(
+                          child: Text('（没有子文件夹）',
+                              style: TextStyle(
+                                  fontSize: 12, color: AColors.faint)),
+                        )
+                      : ListView.builder(
+                          itemCount: _subs.length,
+                          itemBuilder: (_, i) {
+                            final d = _subs[i];
+                            final name =
+                                d.path.split(Platform.pathSeparator).last;
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.folder_outlined,
+                                  size: 18),
+                              title: Text(name,
+                                  style: const TextStyle(fontSize: 13)),
+                              trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 16),
+                              onTap: () {
+                                setState(() => _dir = d.path);
+                                _load();
+                              },
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _dir),
+          child: const Text('选这个目录'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 列表项逐项错峰入场（真源 _menuRow 的 start=0.06+index*0.035 节奏）。
+class _StaggerIn extends StatefulWidget {
+  const _StaggerIn({required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  @override
+  State<_StaggerIn> createState() => _StaggerInState();
+}
+
+class _StaggerInState extends State<_StaggerIn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 340),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    final delay = (widget.index.clamp(0, 12)) * 28;
+    Future<void>.delayed(Duration(milliseconds: delay), () {
+      if (mounted) _c.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      child: widget.child,
+      builder: (context, child) {
+        final t = Curves.easeOutCubic.transform(_c.value);
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, (1 - t) * 8),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
 }
 
 // ============================================================

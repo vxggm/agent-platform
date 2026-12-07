@@ -139,34 +139,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
                     ),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                  child: Row(
-                    children: [
-                      Icon(Icons.data_object_outlined,
-                          size: 17, color: AColors.accent),
-                      const SizedBox(width: 8),
-                      Text(
-                        '选择模型',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AColors.ink,
-                        ),
-                      ),
-                      const Spacer(),
-                      _TactilePress(
-                        scale: 0.92,
-                        child: IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          color: AColors.muted,
-                          onPressed: () => Navigator.of(context).pop(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // ---- 思考深度（49 版 AgentThinkingLevelRow 的位置）----
+                // ---- 思考程度滑块（截图2：最顶部，无大标题）----
                 _StaggeredReveal(
                   animation: _entry,
                   index: 0,

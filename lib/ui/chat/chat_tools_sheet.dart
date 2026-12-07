@@ -1,103 +1,83 @@
-// 加号工具面板 —— 照一代 ChatToolsSheet.kt + AgentChatSidebar 重做。
+// 加号面板 —— 1:1 照 Operit2 preview.49 的 ChatAttachmentMenuPopup root 页结构，
+// 但功能项换成我们自己的（主人明确：不要完全抄，功能要改成自己的）。
 //
-// 【一代真值（ChatToolsSheet.kt）】
-//   加号 → ModalBottomSheet（85% 屏高，Surface 底，skipPartiallyExpanded）
-//   内容两段：
-//     1. 顶部 OutlinedButton 横排：「选择图片」「选择文件」
-//     2. AgentChatSidebar 功能列表：
-//        任务规划 / 对话小窗 / 终端控制 / 浏览 AI 操作 /
-//        本会话提示词 / 重新生成标题 / 清除聊天记录
+// 【真源】reference/Operit2-2.0.0-preview.49/.../input/common/ChatAttachmentMenuPopup.dart
+//   _buildRootPage:467-591     三段结构：输入 / 上下文与能力 / 扩展
+//   _sectionLabel:760-774      10.5sp w600 letterSpacing .35 alpha .72
+//   _menuRow:776-924           28dp 圆角8 图标底 + 12.5sp 标题 + 10.5sp 副标题
+//                              + 徽标(primary .14) + chevron，逐项错峰入场
+//   _QuickInputTileStrip:927-953 / _QuickInputTileCard:955-1136
+//                              三宫格卡片：圆角11 + 0.95 描边 + kinetic spring 520/28
+//                              + pressScale 0.93 + 图标26 + 标签11.5sp
 //
-// 【二代落地范围（2026-12-02）】
-//   · 选择图片   ✅（image_picker 已通）
-//   · 选择文件   ✅（file_selector 已通，走 forum multipart 同款 UI）
-//   · 终端控制   ✅（proot/共享终端已落地，有环境则进，无环境提示去下载）
-//   · 任务规划   ✅（ToolRegistry.plan 状态驱动）
-//   · 清除聊天记录 ✅
-//   · 其余（小窗/文件历史/提示词/重命名标题）一代功能，
-//     二代尚未实装的**不放假按钮**，如实缺位。
-//
-// 【为什么 85% 屏高而不是内容自适应】
-//   一代 skipPartiallyExpanded + fillMaxHeight(.85f)：功能列表项多，
-//   自适应高度会让 sheet 在「选项少时太矮、选项多时盖屏」之间跳动；
-//   固定 85% 保证永远是「面板」的观感而不是「弹窗」。
-//
-// 【2026-12-07 Q 弹还原】主人「加号也要改成那样」——
-//   照搬 49 版 InputMenuPopupTransition 弹簧容器形变入场
-//   （openSpring 420/23，scale 0.9→1.06→1.0）+ 功能行按压缩放 0.96
-//   + HapticFeedback 震动 + 顶部双按钮 Q 弹。
+// 【我们的功能映射】
+//   输入：文件 / 照片 / 拍照
+//   上下文与能力：工作区文件(跳文件管理) / 任务规划 / 终端控制
+//   扩展：搜索消息 / 显示时间戳 / 绑定工作区 / 清除聊天记录
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart'
-    show SpringDescription, SpringSimulation, Tolerance;
+    show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../theme/theme_store.dart';
-import '../design/q_design.dart';
 import 'composer_popup.dart';
 
-/// 面板动作集合（照一代 SidebarActions 的最小子集）。
+/// 面板动作集合。
 class ChatToolsActions {
   const ChatToolsActions({
     this.onPickImages,
     this.onPickFiles,
+    this.onTakePhoto,
     this.onOpenTerminal,
     this.onOpenPlan,
     this.onBindWorkspace,
     this.workspaceLabel,
     this.onClearChat,
     this.onSearchMessages,
+    this.onOpenFilesPage,
     this.showTimestamp,
     this.onShowTimestampChanged,
   });
 
   final VoidCallback? onPickImages;
   final VoidCallback? onPickFiles;
+  final VoidCallback? onTakePhoto;
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
-
-  /// 【2026-12-07】绑定自定义工作区（替代死磕内置工作区）。
   final VoidCallback? onBindWorkspace;
-
-  /// 当前工作区描述（显示用，如「/sdcard/项目」或「默认会话工作区」）。
   final String? workspaceLabel;
-
-  /// 搜索本会话的消息（手机端侧边跳转轨道隐藏后的入口）。
   final VoidCallback? onSearchMessages;
-
-  /// 【时间戳开关】候选项与回调。
-  ///   为 null 时面板不显示该开关（保持向后兼容）。
+  final VoidCallback? onOpenFilesPage;
   final bool? showTimestamp;
   final ValueChanged<bool>? onShowTimestampChanged;
-  // 对话小窗已移除（2026-12-03 主人定案：二代悬浮窗体验不达标，砍掉）
   final VoidCallback? onClearChat;
 }
 
-/// 打开加号工具面板。
+/// 打开加号面板。
 Future<void> showChatToolsSheet(
   BuildContext context, {
   required ChatToolsActions actions,
-  /// 终端是否可用（proot 环境已装）。false 时终端项显示「未安装」。
   required bool terminalAvailable,
-  /// 当前任务规划（plan 工具的内存态），空 = 没有计划。
   List<(String, String)> plan = const [],
-  /// 【2026-12-07】加号锚点矩形。传了就弹锚定浮层（二代 tune 那样），
-  /// 不传则退回底部 sheet（兼容旧调用）。
   Rect? anchor,
+  ValueNotifier<bool>? dismissOut,
 }) {
   if (anchor != null) {
     return showAnchoredPopup<void>(
       context: context,
       anchorRect: anchor,
+      dismissOut: dismissOut,
       alignment: Alignment.bottomLeft,
-      maxWidth: 300,
-      maxHeight: 420,
+      maxWidth: 320,
+      maxHeight: 460,
       builder: (ctx, anim, dismiss) => _ToolsSheet(
         actions: actions,
         terminalAvailable: terminalAvailable,
         plan: plan,
         dismiss: dismiss,
+        transition: anim,
       ),
     );
   }
@@ -119,14 +99,14 @@ class _ToolsSheet extends StatefulWidget {
     required this.terminalAvailable,
     required this.plan,
     this.dismiss,
+    this.transition,
   });
 
   final ChatToolsActions actions;
   final bool terminalAvailable;
   final List<(String, String)> plan;
-
-  /// 锚定弹窗的关闭信号（底部 sheet 模式为 null）。
   final ValueNotifier<bool>? dismiss;
+  final Animation<double>? transition;
 
   @override
   State<_ToolsSheet> createState() => _ToolsSheetState();
@@ -134,251 +114,561 @@ class _ToolsSheet extends StatefulWidget {
 
 class _ToolsSheetState extends State<_ToolsSheet>
     with SingleTickerProviderStateMixin {
-  /// 弹簧容器形变入场（真源 InputMenuPopupTransition:120-278）。
-  static const SpringDescription _openSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 420.0,
-    damping: 23.0,
-  );
-  static const Tolerance _openTolerance = Tolerance(
-    distance: 0.0005,
-    velocity: 0.005,
-  );
-
-  late final AnimationController _controller = AnimationController.unbounded(
+  /// 底部 sheet 模式自己造一个入场动画（锚定模式用外部传的）。
+  late final AnimationController _selfEntry = AnimationController(
     vsync: this,
-  );
+    duration: const Duration(milliseconds: 520),
+  )..forward();
 
-  @override
-  void initState() {
-    super.initState();
-    // 入场：0→1 过冲（scale 会到 1.06 再回落，弹簧自然产生 Q 弹）。
-    unawaited(_controller.animateWith(SpringSimulation(
-      _openSpring,
-      0.0,
-      1.0,
-      2.2,
-      tolerance: _openTolerance,
-    )));
+  Animation<double> get _anim => widget.transition ?? _selfEntry;
+
+  void _close() {
+    final d = widget.dismiss;
+    if (d != null) {
+      d.value = true;
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _selfEntry.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final h = MediaQuery.of(context).size.height;
+    final isSheet = widget.dismiss == null;
+    final body = _buildRoot();
+
+    if (!isSheet) {
+      // 锚定浮层：PopupSurface 已由 showAnchoredPopup 包好。
+      return body;
+    }
+    // 底部 sheet：自带圆角容器 + 弹簧入场。
     return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        final t = _controller.value;
-        // 真源 259-265：scale = 0.90 + 0.10*t，clamp 到 1.06（过冲回弹）；
-        // dy = 10*(1-t)，从下滑入。
-        final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
-        return Transform.translate(
-          offset: Offset(0, 10.0 * (1.0 - t)),
-          child: Transform.scale(
-            scale: s,
-            alignment: Alignment.bottomCenter,
-            child: Opacity(
-              opacity: (t / 0.22).clamp(0.0, 1.0),
-              child: _buildSheet(h),
+      animation: _anim,
+      builder: (context, child) {
+        final t = _anim.value.clamp(0.0, 1.08);
+        final s = (0.90 + 0.10 * t).clamp(0.2, 1.06);
+        return Opacity(
+          opacity: (t / 0.22).clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, 10.0 * (1.0 - t)),
+            child: Transform.scale(
+              scale: s,
+              alignment: Alignment.bottomCenter,
+              child: child,
             ),
+          ),
+        );
+      },
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 10,
+          right: 10,
+          bottom: MediaQuery.of(context).padding.bottom + 10,
+        ),
+        child: Material(
+          color: AColors.surface,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 460),
+            child: body,
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------- root 页（照真源 _buildRootPage:467-591）----------------
+
+  Widget _buildRoot() {
+    final a = widget.actions;
+    final quick = <_QuickInputOption>[
+      if (a.onPickFiles != null)
+        _QuickInputOption(_QuickKind.file, '文件', a.onPickFiles!),
+      if (a.onPickImages != null)
+        _QuickInputOption(_QuickKind.photo, '照片', a.onPickImages!),
+      if (a.onTakePhoto != null)
+        _QuickInputOption(_QuickKind.camera, '拍照', a.onTakePhoto!),
+    ];
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (quick.isNotEmpty) ...[
+            _sectionLabel('输入'),
+            const SizedBox(height: 5),
+            _QuickInputTileStrip(
+              options: quick,
+              transition: _anim,
+              onAny: _close,
+            ),
+            const SizedBox(height: 8),
+          ],
+          _sectionLabel('上下文与能力'),
+          const SizedBox(height: 3),
+          _menuRow(
+            index: 1,
+            icon: Icons.folder_open_outlined,
+            title: '工作区文件',
+            subtitle: a.workspaceLabel ?? '浏览当前会话的 AI 工作区',
+            trailingChevron: a.onOpenFilesPage != null,
+            action: a.onOpenFilesPage,
+          ),
+          _menuRow(
+            index: 2,
+            icon: Icons.checklist_outlined,
+            title: '任务规划',
+            subtitle: widget.plan.isEmpty
+                ? 'AI 多步任务时会自动创建'
+                : '${widget.plan.length} 项进行中',
+            accent: true,
+            action: a.onOpenPlan,
+          ),
+          _menuRow(
+            index: 3,
+            icon: Icons.terminal_outlined,
+            title: '终端控制',
+            subtitle: widget.terminalAvailable
+                ? '打开 proot 终端（与 AI 共享）'
+                : '未安装 proot 环境，去「下载环境」安装',
+            badgeText: widget.terminalAvailable ? null : '未装',
+            action: widget.terminalAvailable ? a.onOpenTerminal : null,
+          ),
+          // ---- 扩展段（真源 :552-585 有 Divider + 段标题）----
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            child: Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
+          ),
+          _sectionLabel('扩展'),
+          const SizedBox(height: 2),
+          _menuRow(
+            index: 4,
+            icon: Icons.search,
+            title: '搜索消息',
+            subtitle: '按关键词查找历史消息并跳转',
+            action: a.onSearchMessages,
+          ),
+          if (a.showTimestamp != null)
+            _menuRow(
+              index: 5,
+              icon: Icons.schedule,
+              title: '显示消息时间戳',
+              subtitle: a.showTimestamp! ? '已开启' : '已关闭',
+              action: () =>
+                  a.onShowTimestampChanged?.call(!a.showTimestamp!),
+            ),
+          _menuRow(
+            index: 6,
+            icon: Icons.folder_special_outlined,
+            title: '绑定工作区',
+            subtitle: a.workspaceLabel ?? '点此选择自定义工作目录',
+            action: a.onBindWorkspace,
+          ),
+          _menuRow(
+            index: 7,
+            icon: Icons.delete_outline,
+            title: '清除聊天记录',
+            subtitle: '删除本会话全部消息',
+            danger: true,
+            action: a.onClearChat,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionLabel(String label) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.35,
+            color: AColors.muted.withValues(alpha: 0.72),
+          ),
+        ),
+      );
+
+  /// 照真源 _menuRow:776-924 的尺寸/颜色/错峰入场。
+  Widget _menuRow({
+    required int index,
+    required IconData icon,
+    required String title,
+    required VoidCallback? action,
+    String? subtitle,
+    String? badgeText,
+    bool accent = false,
+    bool trailingChevron = false,
+    bool danger = false,
+  }) {
+    final enabled = action != null;
+    final textColor = danger
+        ? AColors.danger
+        : (enabled ? AColors.ink : AColors.muted.withValues(alpha: 0.5));
+    final iconColor = !enabled
+        ? AColors.muted.withValues(alpha: 0.5)
+        : danger
+            ? AColors.danger
+            : accent
+                ? AColors.accent
+                : AColors.muted;
+    final badgeBg = !enabled
+        ? AColors.surfaceAlt.withValues(alpha: 0.35)
+        : accent
+            ? AColors.accent.withValues(alpha: 0.14)
+            : AColors.surfaceAlt;
+
+    Widget row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: _TactilePress(
+        pressScale: 0.968,
+        enabled: enabled,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onTap: action == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  action();
+                },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Center(
+                    child: Icon(icon, size: 15, color: iconColor),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: textColor,
+                        ),
+                      ),
+                      if (subtitle != null && subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: AColors.muted.withValues(alpha: 0.78),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (badgeText != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: AColors.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.accent,
+                      ),
+                    ),
+                  ),
+                ],
+                if (trailingChevron) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: AColors.muted.withValues(alpha: 0.65),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 真源 :906-923 逐项错峰：start=0.06+index*0.035，end=start+0.50。
+    final start = (0.06 + index * 0.035).clamp(0.0, 0.45);
+    final end = (start + 0.50).clamp(0.1, 1.0);
+    return AnimatedBuilder(
+      animation: _anim,
+      child: row,
+      builder: (context, child) {
+        final localT = Curves.easeOutCubic.transform(
+          ((_anim.value - start) / (end - start)).clamp(0.0, 1.0),
+        );
+        return Opacity(
+          opacity: localT,
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - localT) * 7.0),
+            child: child,
           ),
         );
       },
     );
   }
+}
 
-  Widget _buildSheet(double h) {
-    return Container(
-      // 【85% 屏高】照一代 fillMaxHeight(.85f)
-      height: h * 0.85,
-      margin: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AColors.surface,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 顶把手
-            Center(
-              child: Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 6),
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AColors.line,
-                  borderRadius: BorderRadius.circular(2),
+// ---------------- 三宫格快捷输入（照真源 _QuickInputTileStrip）----------------
+
+enum _QuickKind { file, photo, camera }
+
+class _QuickInputOption {
+  const _QuickInputOption(this.kind, this.label, this.onTap);
+  final _QuickKind kind;
+  final String label;
+  final VoidCallback onTap;
+}
+
+class _QuickInputTileStrip extends StatelessWidget {
+  const _QuickInputTileStrip({
+    required this.options,
+    required this.transition,
+    required this.onAny,
+  });
+
+  final List<_QuickInputOption> options;
+  final Animation<double> transition;
+  final VoidCallback onAny;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (var i = 0; i < options.length; i++) ...[
+          if (i > 0) const SizedBox(width: 6),
+          Expanded(
+            child: _QuickInputTileCard(
+              index: i,
+              option: options[i],
+              transition: transition,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onAny();
+                options[i].onTap();
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _QuickInputTileCard extends StatefulWidget {
+  const _QuickInputTileCard({
+    required this.index,
+    required this.option,
+    required this.transition,
+    required this.onTap,
+  });
+
+  final int index;
+  final _QuickInputOption option;
+  final Animation<double> transition;
+  final VoidCallback onTap;
+
+  @override
+  State<_QuickInputTileCard> createState() => _QuickInputTileCardState();
+}
+
+class _QuickInputTileCardState extends State<_QuickInputTileCard>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _kineticSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 520.0,
+    damping: 28.0,
+  );
+
+  late final AnimationController _kinetic =
+      AnimationController.unbounded(vsync: this, value: 0.0);
+  bool _hovered = false;
+  bool _pressed = false;
+
+  void _sync() {
+    final target = (_hovered || _pressed) ? 1.0 : 0.0;
+    _kinetic.animateWith(
+      SpringSimulation(_kineticSpring, _kinetic.value, target, _kinetic.velocity),
+    );
+  }
+
+  @override
+  void dispose() {
+    _kinetic.dispose();
+    super.dispose();
+  }
+
+  IconData get _icon {
+    switch (widget.option.kind) {
+      case _QuickKind.file:
+        return Icons.insert_drive_file_outlined;
+      case _QuickKind.photo:
+        return Icons.image_outlined;
+      case _QuickKind.camera:
+        return Icons.photo_camera_outlined;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final baseBg = AColors.surfaceAlt.withValues(alpha: 0.70);
+    final hoverBg = Color.alphaBlend(
+      AColors.accent.withValues(alpha: 0.06),
+      baseBg,
+    );
+    final baseBorder = AColors.line.withValues(alpha: 0.48);
+    final hoverBorder = AColors.accent.withValues(alpha: 0.46);
+
+    Widget card = MouseRegion(
+      onEnter: (_) {
+        _hovered = true;
+        _sync();
+      },
+      onExit: (_) {
+        _hovered = false;
+        _sync();
+      },
+      child: Listener(
+        onPointerDown: (_) {
+          _pressed = true;
+          _sync();
+        },
+        onPointerUp: (_) {
+          _pressed = false;
+          _sync();
+        },
+        onPointerCancel: (_) {
+          _pressed = false;
+          _sync();
+        },
+        child: _TactilePress(
+          pressScale: 0.93,
+          child: AnimatedBuilder(
+            animation: _kinetic,
+            builder: (context, _) {
+              final t = _kinetic.value.clamp(0.0, 1.0);
+              return Material(
+                color: Color.lerp(baseBg, hoverBg, t),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  side: BorderSide(
+                    color: Color.lerp(baseBorder, hoverBorder, t)!,
+                    width: 0.95,
+                  ),
                 ),
-              ),
-            ),
-            // 顶部双按钮（照一代 OutlinedButton 横排）
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                         HapticFeedback.selectionClick();
-                         widget.actions.onPickImages?.call();
-                       },
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: AColors.line),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(11),
+                  onTap: widget.onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8.5,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(_icon, size: 26, color: AColors.ink),
+                        const SizedBox(height: 3.5),
+                        Text(
+                          widget.option.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: AColors.ink,
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        '选择图片',
-                        style: TextStyle(
-                            fontSize: 13.5, color: AColors.ink),
-                      ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                         HapticFeedback.selectionClick();
-                         widget.actions.onPickFiles?.call();
-                       },
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: AColors.line),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: Text(
-                        '选择文件',
-                        style: TextStyle(
-                            fontSize: 13.5, color: AColors.ink),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Divider(height: 1, color: AColors.lineSoft),
-
-            // 功能列表（照一代 AgentChatSidebar 的行样式 + 49 版逐项错峰揭示）
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                children: [
-                  // 【2026-12-07】自定义工作区入口（放最前，最常用）
-                  _StaggerRow(
-                    index: 0,
-                    child: _Row(
-                      icon: Icons.folder_open_outlined,
-                      label: '绑定工作区',
-                      subtitle: widget.actions.workspaceLabel ?? '点此选择自定义工作目录',
-                      onTap: widget.actions.onBindWorkspace,
-                    ),
-                  ),
-                  _StaggerRow(
-                    index: 1,
-                    child: _Row(
-                      icon: Icons.search,
-                      label: '搜索消息',
-                      subtitle: '按关键词查找历史消息并跳转',
-                      onTap: widget.actions.onSearchMessages,
-                    ),
-                  ),
-                  _StaggerRow(
-                    index: 1,
-                    child: _Row(
-                      icon: Icons.checklist_outlined,
-                      label: '任务规划',
-                      subtitle: widget.plan.isEmpty
-                          ? 'AI 多步任务时会自动创建'
-                          : '${widget.plan.length} 项进行中',
-                      onTap: widget.actions.onOpenPlan,
-                    ),
-                  ),
-                  _StaggerRow(
-                    index: 2,
-                    child: _Row(
-                      icon: Icons.terminal_outlined,
-                      label: '终端控制',
-                      subtitle: widget.terminalAvailable
-                          ? '打开 proot 终端（与 AI 共享）'
-                          : '未安装 proot 环境，去「下载环境」安装',
-                      enabled: widget.terminalAvailable,
-                      onTap: widget.actions.onOpenTerminal,
-                    ),
-                  ),
-                  if (widget.actions.showTimestamp != null)
-                    _StaggerRow(
-                      index: 3,
-                      child: _Row(
-                        icon: Icons.schedule,
-                        label: '显示消息时间戳',
-                        subtitle: widget.actions.showTimestamp! ? '已开启' : '已关闭',
-                        onTap: () => widget.actions.onShowTimestampChanged
-                            ?.call(!widget.actions.showTimestamp!),
-                        trailing: Switch(
-                          value: widget.actions.showTimestamp!,
-                          onChanged: (v) =>
-                              widget.actions.onShowTimestampChanged?.call(v),
-                        ),
-                      ),
-                    ),
-                  _StaggerRow(
-                    index: 4,
-                    child: _Row(
-                      icon: Icons.delete_outline,
-                      label: '清除聊天记录',
-                      subtitle: '删除本会话全部消息',
-                      danger: true,
-                      onTap: widget.actions.onClearChat,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
-  }
-}
 
-/// 逐项错峰揭示（真源 _StaggerReveal：index*0.055 + easeOutCubic + 上移 10px）。
-class _StaggerRow extends StatefulWidget {
-  const _StaggerRow({required this.index, required this.child});
-  final int index;
-  final Widget child;
-
-  @override
-  State<_StaggerRow> createState() => _StaggerRowState();
-}
-
-class _StaggerRowState extends State<_StaggerRow>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 420),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    Future<void>.delayed(
-      Duration(milliseconds: widget.index * 55),
-      () {
-        if (mounted) _c.forward();
+    // 真源 :1116-1133 错峰：start=0.04+index*0.045，end=start+0.52。
+    final start = (0.04 + widget.index * 0.045).clamp(0.0, 0.4);
+    final end = (start + 0.52).clamp(0.1, 1.0);
+    return AnimatedBuilder(
+      animation: widget.transition,
+      child: card,
+      builder: (context, child) {
+        final localT = Curves.easeOutCubic.transform(
+          ((widget.transition.value - start) / (end - start)).clamp(0.0, 1.0),
+        );
+        return Opacity(
+          opacity: localT,
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - localT) * 7.0),
+            child: Transform.scale(scale: 0.94 + localT * 0.06, child: child),
+          ),
+        );
       },
     );
   }
+}
+
+/// 按压缩放（真源 ThemeComposerTactilePress 等价物）。
+class _TactilePress extends StatefulWidget {
+  const _TactilePress({
+    required this.child,
+    this.pressScale = 0.96,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final double pressScale;
+  final bool enabled;
+
+  @override
+  State<_TactilePress> createState() => _TactilePressState();
+}
+
+class _TactilePressState extends State<_TactilePress>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _release = SpringDescription(
+    mass: 1.0,
+    stiffness: 520.0,
+    damping: 20.0,
+  );
+  late final AnimationController _c =
+      AnimationController.unbounded(vsync: this, value: 1.0);
+  bool _pressed = false;
 
   @override
   void dispose() {
@@ -386,130 +676,31 @@ class _StaggerRowState extends State<_StaggerRow>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final start = (widget.index * 0.055).clamp(0.0, 1.0);
-    return AnimatedBuilder(
-      animation: _c,
-      child: widget.child,
-      builder: (context, built) {
-        final p = Curves.easeOutCubic.transform(
-          ((_c.value - start) / 0.52).clamp(0.0, 1.0),
-        );
-        return Opacity(
-          opacity: p,
-          child: Transform.translate(
-            offset: Offset(0, (1.0 - p) * 10.0),
-            child: built,
-          ),
-        );
-      },
-    );
+  void _set(bool v) {
+    if (!widget.enabled || _pressed == v) return;
+    _pressed = v;
+    if (v) {
+      _c.animateTo(widget.pressScale,
+          duration: const Duration(milliseconds: 75), curve: Curves.easeOutQuad);
+    } else {
+      _c.animateWith(
+        SpringSimulation(_release, _c.value, 1.0, 1.4),
+      );
+    }
   }
-}
-
-/// 功能行（SidebarRow 等价物：图标 + 标题 + 副标题 + 可选尾部控件）。
-///
-/// 【为什么支持 trailing】
-///   加号面板里既有「点了就执行」的动作行（搜索消息/任务规划/终端控制），
-///   也有「就地切换状态」的设置行（显示消息时间戳）。
-///   后者不需要跳转，只需要右侧一个 Switch —— trailing 就是给它用的。
-class _Row extends StatefulWidget {
-  const _Row({
-    required this.icon,
-    required this.label,
-    this.subtitle,
-    this.enabled = true,
-    this.danger = false,
-    this.onTap,
-    this.trailing,
-  });
-
-  final IconData icon;
-  final String label;
-  final String? subtitle;
-  final bool enabled;
-  final bool danger;
-  final VoidCallback? onTap;
-
-  /// 右侧尾部（开关 / 值 / 箭头）。
-  ///
-  /// 【注意】有 trailing 时整行的 onTap 仍然可用（点整行也能切换），
-  /// 但 Switch 自己的点击不会被行吞掉 —— Switch 是独立手势识别器，
-  /// 会优先拿到点击。
-  final Widget? trailing;
-
-  @override
-  State<_Row> createState() => _RowState();
-}
-
-/// 功能行的按压态（49 版 ThemeComposerTactilePress：scale 0.96 + 震动）。
-class _RowState extends State<_Row> {
-  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.danger ? AColors.danger : AColors.ink;
-    return Opacity(
-      opacity: widget.enabled ? 1.0 : 0.45,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: widget.enabled ? (_) => setState(() => _pressed = true) : null,
-        onTapUp: widget.enabled ? (_) => setState(() => _pressed = false) : null,
-        onTapCancel: widget.enabled ? () => setState(() => _pressed = false) : null,
-        onTap: widget.enabled && widget.onTap != null
-            ? () {
-                HapticFeedback.selectionClick();
-                widget.onTap!();
-              }
-            : null,
-        child: AnimatedScale(
-          scale: _pressed ? 0.96 : 1.0,
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOutBack,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Row(
-              children: [
-                Icon(
-                  widget.icon,
-                  size: 20,
-                  color: widget.danger ? AColors.danger : AColors.muted,
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.label,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: color,
-                        ),
-                      ),
-                      if (widget.subtitle != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          widget.subtitle!,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AColors.muted,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (widget.trailing != null) ...[
-                  const SizedBox(width: 12),
-                  widget.trailing!,
-                ],
-              ],
-            ),
-          ),
-        ),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: widget.enabled ? (_) => _set(true) : null,
+      onPointerUp: (_) => _set(false),
+      onPointerCancel: (_) => _set(false),
+      child: AnimatedBuilder(
+        animation: _c,
+        child: widget.child,
+        builder: (context, child) =>
+            Transform.scale(scale: _c.value, child: child),
       ),
     );
   }

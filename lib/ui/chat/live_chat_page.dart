@@ -72,6 +72,7 @@ class LiveChatPage extends StatefulWidget {
     this.onNewChat,
     this.onPickModel,
     this.onPickReasoning,
+    this.onOpenFiles,
     this.reasoningLabel = '中等',
     this.background,
   });
@@ -87,6 +88,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onNewChat;
   final VoidCallback? onPickModel;
   final VoidCallback? onPickReasoning;
+  final VoidCallback? onOpenFiles;
   final String reasoningLabel;
   final Widget? background;
 
@@ -437,15 +439,28 @@ class _LiveChatPageState extends State<LiveChatPage> {
     //     桌面   = DesktopShellExecutor.isAvailable（恒 true）
     final term = c.agentRegistry?.terminal;
     final terminalAvailable = term?.isAvailable ?? false;
+    // 【2026-12-07】锚定模式与底部 sheet 模式的关闭方式不同：
+    //   锚定浮层不是路由，Navigator.pop 会误关整页（黑屏）。
+    //   这里用 showChatToolsSheet 返回值 + 统一 _closeTools 处理。
+    _toolsDismiss?.value = true; // 关掉可能残留的旧面板
+    _toolsDismiss = ValueNotifier<bool>(false);
     await showChatToolsSheet(
       context,
       terminalAvailable: terminalAvailable,
+      anchor: _toolsAnchor,
+      dismissOut: _toolsDismiss,
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
+        onTakePhoto: _pickImage, // 拍照先复用选图（相机权限后续补）
+        // 工作区文件：直接进文件管理器页
+        onOpenFilesPage: () {
+          _closeTools();
+          widget.onOpenFiles?.call();
+        },
         // 【2026-12-07】绑定自定义工作区（二代同款，不再死磕内置工作区）
         onBindWorkspace: () async {
-          Navigator.of(context).pop(); // 先关工具面板
+          _closeTools();
           try {
             final dir = await getDirectoryPath();
             if (dir == null || dir.isEmpty) return;
@@ -472,7 +487,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
         //   现在 push TerminalPage：持久化模式下它自己接管常驻 shell，
         //   backend 传 null（TerminalPage 已改可选）。
         onOpenTerminal: () {
-          Navigator.of(context).pop(); // 先关工具面板
+          _closeTools();
           _openTerminalPage(c);
         },
         // 【显示时间戳开关】
@@ -483,15 +498,28 @@ class _LiveChatPageState extends State<LiveChatPage> {
         },
         // 搜索消息：手机端侧边轨道隐藏后的唯一入口
         onSearchMessages: () {
-          Navigator.of(context).pop(); // 先关工具面板
+          _closeTools();
           _openMessageSearch(c);
         },
         onClearChat: () {
-          Navigator.of(context).pop();
+          _closeTools();
           c.clear();
         },
       ),
     );
+  }
+
+  /// 关闭工具面板（锚定浮层走 dismiss 信号，底部 sheet 走 pop）。
+  ValueNotifier<bool>? _toolsDismiss;
+  Rect? _toolsAnchor;
+
+  void _closeTools() {
+    final d = _toolsDismiss;
+    if (d != null) {
+      d.value = true;
+    } else if (mounted) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   /// 从系统文件选择器挑文件（file_selector 全平台）。
@@ -797,6 +825,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
                 // 【加号 = ChatToolsSheet】照一代 toggleSidebar：
                 //   图片 / 文件双按钮 + 功能列表（终端/任务规划/清记录）。
                 onAttach: () => _openToolsSheet(c),
+                // 【2026-12-07】加号改成锚定浮层（二代 tune 那样）
+                onAttachWithAnchor: (rect) {
+                  _toolsAnchor = rect;
+                  _openToolsSheet(c);
+                },
                 onPickModel: widget.onPickModel ?? () {},
                 onPickReasoning: widget.onPickReasoning ?? () {},
               ),
