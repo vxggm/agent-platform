@@ -222,6 +222,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
                       },
                     ),
                   ),
+                ],
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
                   child: Row(
