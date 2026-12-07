@@ -166,6 +166,34 @@ class ToolPresentation {
     }
   }
 
+  /// 【2026-12-07】工具名中文化：模型侧仍用英文 tool name（协议需要），
+  ///   UI 显示给主人时翻译成中文，未知工具原样显示。
+  static const _zhNames = <String, String>{
+    'terminal': '终端',
+    'terminal_screen': '读取终端',
+    'read_file': '读取文件',
+    'write_file': '写入文件',
+    'edit_file': '编辑文件',
+    'list_files': '列出文件',
+    'search_files': '搜索文件',
+    'plan': '任务规划',
+    'ask_user': '询问用户',
+    'install_apk': '安装应用',
+    'screen_control': '屏幕控制',
+    'generate_image': '生成图片',
+    'use_skill': '运行技能',
+    'install_plugin': '安装插件',
+    'list_plugins': '列出插件',
+    'publish_plugin': '发布插件',
+    'manage_market_app': '管理市场应用',
+    'create_skill': '创建技能',
+    'list_skills': '列出技能',
+    'delete_skill': '删除技能',
+  };
+
+  /// UI 显示用的中文工具名。
+  String get displayName => _zhNames[toolName] ?? toolName;
+
   /// 从参数 JSON 抽一行摘要（对标真源的 targetParameter）。
   static String? _summaryFor(String toolName, String rawParams) {
     if (rawParams.trim().isEmpty) return null;
@@ -270,7 +298,7 @@ class _ToolCallRowState extends State<ToolCallRow> {
               children: [
                 Icon(p.icon, size: ToolRowStyle.iconSize, color: color),
                 const SizedBox(width: ToolRowStyle.iconGap),
-                Text(p.toolName, style: style),
+                Text(p.displayName, style: style),
                 if (p.target.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Expanded(

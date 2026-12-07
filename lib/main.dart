@@ -1216,7 +1216,6 @@ class _RootHostState extends State<_RootHost> {
               onPickModel: _pickProfile,
               reasoningLabel: _reasoning.label,
               onPickReasoning: _pickReasoning,
-              onOpenSettings: () => _pushRoute(AppRoute.settings),
               onNewChat: _newSession,
             );
 

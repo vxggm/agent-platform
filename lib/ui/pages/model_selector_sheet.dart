@@ -24,6 +24,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import '../../data/config_store.dart';
 import '../../theme/theme_store.dart';
 import '../chat/reasoning_picker.dart';
+import '../chat/thinking_slider.dart';
 import '../design/q_design.dart';
 
 /// 弹出 Q 弹模型选择器（思考深度也在这里调，输入区不再放思考按钮）。
@@ -715,8 +716,8 @@ class _FamilySection extends StatelessWidget {
   }
 }
 
-/// 思考深度分段行（真源 AgentThinkingLevelRow 的位置；
-/// 我们不搞 7 档滑块，改成横向可滚的胶囊，省空间 + Q 弹选中）。
+/// 思考强度进度条（一代 ThinkingQualitySlider 样式 + 连续拖动 + 补动画）。
+/// 不再是横向胶囊——改成一代那种渐变进度条 + 圆点刻度 + 可拖动 thumb。
 class _ThinkingLevelRow extends StatelessWidget {
   const _ThinkingLevelRow({required this.current, required this.onChanged});
 
@@ -725,75 +726,19 @@ class _ThinkingLevelRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final levels = ReasoningLevel.values;
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+      margin: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
       decoration: BoxDecoration(
         color: AColors.surfaceAlt,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.psychology_outlined,
-            size: 15,
-            color: current.isEnabled ? AColors.violet : AColors.muted,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            '思考',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: AColors.inkSoft,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final level in ReasoningLevel.values) ...[
-                    if (level != ReasoningLevel.values.first)
-                      const SizedBox(width: 6),
-                    _TactilePress(
-                      scale: 0.9,
-                      haptic: true,
-                      onTap: () => onChanged(level),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOutCubic,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: level == current
-                              ? AColors.violet
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          level.label,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: level == current
-                                ? FontWeight.w700
-                                : FontWeight.w400,
-                            color: level == current
-                                ? Colors.white
-                                : AColors.muted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
+      child: ThinkingQualitySlider(
+        labels: [for (final l in levels) l.label],
+        value: current.index,
+        offStop: true, // 第一档「关闭」时进度条收起
+        onChanged: (i) => onChanged(levels[i.clamp(0, levels.length - 1)]),
       ),
     );
   }

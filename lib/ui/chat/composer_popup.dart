@@ -1,0 +1,251 @@
+// 输入框锚定弹窗通用组件 —— 移植 Operit2 preview.49 的
+// InputMenuPopupTransition + ThemeComposerPopupSurface + _popupPlacement。
+//
+// 【真源】
+//   .../agent/AgentInputMenuPopup.dart:82-279  弹簧容器形变（open 420/23，close 620/48）
+//   .../operit_ui/composer_chrome.dart:986-1089 surface + 发光边框 + 分层阴影 + radius morph
+//   .../agent/AgentChatInputSection.dart:159-181 锚点定位（anchor rect → popup left/bottom）
+//
+// 【为什么不是底部大 sheet】二代输入框的 tune（三条横线）/ 模型胶囊点开的是
+//   锚定在按钮上方的浮层（maxWidth 280 / maxHeight 380），从按钮位置"长出来"，
+//   不是从底部滑上来的 sheet。主人明确：加号弹层、模型选择弹层都要改成这种。
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart'
+    show SpringDescription, SpringSimulation, Tolerance;
+
+import '../../theme/theme_store.dart';
+
+/// 弹簧形变弹窗容器（真源 InputMenuPopupTransition）。builder 直接收到动画值。
+class PopupSpringTransition extends StatefulWidget {
+  const PopupSpringTransition({
+    super.key,
+    required this.anchorRect,
+    required this.alignment,
+    required this.dismiss,
+    required this.builder,
+  });
+
+  final Rect anchorRect;
+  final Alignment alignment;
+  final ValueNotifier<bool> dismiss;
+  final Widget Function(BuildContext context, Animation<double> anim) builder;
+
+  @override
+  State<PopupSpringTransition> createState() => _PopupSpringTransitionState();
+}
+
+class _PopupSpringTransitionState extends State<PopupSpringTransition>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _openSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 23.0,
+  );
+  static const SpringDescription _closeSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 620.0,
+    damping: 48.0,
+  );
+  static const Tolerance _openTol = Tolerance(distance: 0.0005, velocity: 0.005);
+  static const Tolerance _closeTol = Tolerance(distance: 0.002, velocity: 0.01);
+
+  late final AnimationController _c;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController.unbounded(vsync: this);
+    _c.animateWith(SpringSimulation(_openSpring, 0.0, 1.0, 2.2, tolerance: _openTol));
+    widget.dismiss.addListener(_onDismiss);
+  }
+
+  void _onDismiss() {
+    if (!widget.dismiss.value || _closing || !mounted) return;
+    _closing = true;
+    _c.animateWith(SpringSimulation(_closeSpring, _c.value, 0.0, -1.6, tolerance: _closeTol));
+  }
+
+  @override
+  void dispose() {
+    widget.dismiss.removeListener(_onDismiss);
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rect = widget.anchorRect;
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, _) {
+        final t = _c.value.clamp(0.0, 1.08);
+        // 真源 :260-265 scale = 0.90 + 0.10*t（clamp 1.06），dy = 10*(1-t)。
+        final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
+        double dx = 0.0;
+        if (widget.alignment.x > 0) {
+          dx = (rect.right - rect.left) * 0.25 * (1.0 - t);
+        } else if (widget.alignment.x < 0) {
+          dx = -(rect.right - rect.left) * 0.25 * (1.0 - t);
+        }
+        return Opacity(
+          opacity: (_c.value / 0.22).clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(dx, 10.0 * (1.0 - t)),
+            child: Transform.scale(
+              scale: s,
+              alignment: widget.alignment,
+              child: widget.builder(context, _c),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 弹窗表面（真源 ThemeComposerPopupSurface）：surface + 发光边框 + 双层阴影 +
+/// 入场圆角 16→12 + 边框高亮渐隐。
+class PopupSurface extends StatelessWidget {
+  const PopupSurface({super.key, required this.animation, required this.child});
+
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = animation.value.clamp(0.0, 1.0);
+    final reveal = Curves.easeOutCubic.transform(
+      ((animation.value - 0.08) / 0.44).clamp(0.0, 1.0),
+    );
+    final glow = 1.0 - ((raw - 0.12) / 0.88).clamp(0.0, 1.0);
+    final radius = 16.0 - 4.0 * raw;
+    final base = AColors.line.withValues(alpha: 0.8);
+    final hi = AColors.accent.withValues(alpha: 0.68);
+    return Material(
+      color: Colors.transparent,
+      child: AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, built) => DecoratedBox(
+          decoration: BoxDecoration(
+            color: AColors.surface,
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(
+              color: Color.lerp(base, hi, glow)!,
+              width: 1.0 + 0.35 * glow,
+            ),
+            boxShadow: const [
+              BoxShadow(color: Color(0x1C000000), blurRadius: 18, offset: Offset(0, 6)),
+              BoxShadow(color: Color(0x0A000000), blurRadius: 5, offset: Offset(0, 2)),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular((radius - 1).clamp(0, 20)),
+            child: Opacity(
+              opacity: reveal,
+              child: Transform.translate(
+                offset: Offset(0, (1.0 - reveal) * 8.0),
+                child: built,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 显示锚定在 [anchorKey] 上方的弹窗浮层。点外部关闭，退场播弹簧后 remove。
+/// builder 收到 (context, animation, dismiss)，dismiss.value=true 触发退场。
+Future<T?> showAnchoredPopup<T>({
+  required BuildContext context,
+  GlobalKey? anchorKey,
+  Rect? anchorRect,
+  required Widget Function(
+    BuildContext context,
+    Animation<double> animation,
+    ValueNotifier<bool> dismiss,
+  ) builder,
+  Alignment alignment = Alignment.bottomRight,
+  double maxWidth = 300,
+  double maxHeight = 420,
+}) {
+  final renderObject = anchorKey?.currentContext?.findRenderObject();
+  final media = MediaQuery.of(context);
+  final screen = media.size;
+  double left, bottom, width, maxH;
+  Rect resolvedRect;
+  if (anchorRect != null) {
+    resolvedRect = anchorRect;
+  } else if (renderObject is RenderBox && renderObject.hasSize) {
+    resolvedRect = renderObject.localToGlobal(Offset.zero) & renderObject.size;
+  } else {
+    // 锚点没布局好：退化成屏幕底部居中的浮层，不崩。
+    resolvedRect = Rect.fromLTWH(screen.width / 2, screen.height - 60, 1, 1);
+  }
+
+  // 统一按 resolvedRect 计算定位（真源 _popupPlacement:159-181）。
+  final horizontalPad = 12.0 + media.padding.left;
+  final rightPad = 12.0 + media.padding.right;
+  final availableWidth = screen.width - horizontalPad - rightPad;
+  width = availableWidth < maxWidth ? availableWidth : maxWidth;
+  final alignEnd = alignment.x > 0;
+  final desiredLeft = alignEnd ? resolvedRect.right - width : resolvedRect.left;
+  final maxLeft = screen.width - rightPad - width;
+  left = desiredLeft.clamp(
+    horizontalPad,
+    maxLeft < horizontalPad ? horizontalPad : maxLeft,
+  ).toDouble();
+  bottom = screen.height - resolvedRect.top + 8;
+  maxH = (resolvedRect.top - media.padding.top - 20).clamp(140.0, maxHeight);
+
+  final completer = Completer<T?>();
+  final dismiss = ValueNotifier<bool>(false);
+  OverlayEntry? entry;
+  void close([T? value]) {
+    if (dismiss.value) return;
+    dismiss.value = true;
+    Future<void>.delayed(const Duration(milliseconds: 300), () {
+      entry?.remove();
+      if (!completer.isCompleted) completer.complete(value);
+    });
+  }
+  entry = OverlayEntry(
+    builder: (ctx) => Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: () => close(),
+            child: const SizedBox.expand(),
+          ),
+        ),
+        Positioned(
+          left: left,
+          bottom: bottom,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: width, maxHeight: maxH),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () {}, // 吃掉点击，不穿透关闭
+              child: PopupSpringTransition(
+                anchorRect: anchorRect,
+                alignment: alignment,
+                dismiss: dismiss,
+                builder: (ctx2, anim) => PopupSurface(
+                  animation: anim,
+                  child: builder(ctx2, anim, dismiss),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+  Overlay.of(context).insert(entry!);
+  return completer.future;
+}

@@ -54,7 +54,8 @@ class AgentComposer extends StatefulWidget {
     required this.onAttach,
     required this.onPickModel,
     required this.onPickReasoning,
-    this.onOpenSettings,
+    this.onAttachWithAnchor,
+    this.onPickModelWithAnchor,
     this.onOpenTerminal,
     this.attachments = const [],
     this.onRemoveAttachment,
@@ -75,9 +76,10 @@ class AgentComposer extends StatefulWidget {
   final VoidCallback onPickModel;
   final VoidCallback onPickReasoning;
 
-  /// 【2026-12-07】settings 按钮（真源 ThemeAgentComposerBody.settings）。
-  /// 打开输入菜单/权限/插件开关；当前最小实现 = 跳设置页。
-  final VoidCallback? onOpenSettings;
+  /// 【2026-12-07】带锚点矩形的新回调（供锚定弹窗定位）。
+  /// 优先用这两个；未传时回退到上面的 VoidCallback。
+  final void Function(Rect anchor)? onAttachWithAnchor;
+  final void Function(Rect anchor)? onPickModelWithAnchor;
 
   /// 【2026-12-06 主人定案】加号旁的终端图标：点击直接切终端页。
   final VoidCallback? onOpenTerminal;
@@ -100,7 +102,33 @@ class AgentComposer extends StatefulWidget {
 
 class _AgentComposerState extends State<AgentComposer> {
   final _focusNode = FocusNode();
+  final _modelPillKey = GlobalKey();
+  final _attachKey = GlobalKey();
   bool _focused = false;
+
+  Rect _anchorOf(GlobalKey key) {
+    final ro = key.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize) return ro.localToGlobal(Offset.zero) & ro.size;
+    return Rect.fromLTWH(0, MediaQuery.of(context).size.height - 60, 1, 1);
+  }
+
+  void _handlePickModel() {
+    final cb = widget.onPickModelWithAnchor;
+    if (cb != null) {
+      cb(_anchorOf(_modelPillKey));
+    } else {
+      widget.onPickModel();
+    }
+  }
+
+  void _handleAttach() {
+    final cb = widget.onAttachWithAnchor;
+    if (cb != null) {
+      cb(_anchorOf(_attachKey));
+    } else {
+      widget.onAttach();
+    }
+  }
 
   /// 二代 49 版就地展开：minLines 1→10 / maxLines 6→16（真源 :652-653）。
   bool _inputExpanded = false;
@@ -271,23 +299,19 @@ class _AgentComposerState extends State<AgentComposer> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: _ModelSelectorPill(
+              key: _modelPillKey,
               name: widget.modelName,
               reasoning: widget.reasoningLabel,
-              onTap: widget.onPickModel,
+              onTap: _handlePickModel,
             ),
           ),
         ),
-        const SizedBox(width: 6),
-        _IconTarget(
-          icon: Icons.tune,
-          tooltip: '输入设置',
-          onTap: widget.onOpenSettings ?? () {},
-        ),
         const SizedBox(width: 8),
         _IconTarget(
+          key: _attachKey,
           icon: Icons.add,
           tooltip: '添加附件',
-          onTap: widget.onAttach,
+          onTap: _handleAttach,
         ),
         if (!widget.floatingMode && widget.onOpenLocator != null) ...[
           const SizedBox(width: 6),
@@ -355,6 +379,7 @@ class _AttachmentChipRow extends StatelessWidget {
 /// active 态 primary 底 + 描边 + 阴影。
 class _IconTarget extends StatefulWidget {
   const _IconTarget({
+    super.key,
     required this.icon,
     required this.onTap,
     required this.tooltip,
@@ -509,6 +534,7 @@ class _IconTargetState extends State<_IconTarget>
 /// 按压 0.92，spring 520/20，active 态（弹层展开）底色/描边/阴影。
 class _ModelSelectorPill extends StatefulWidget {
   const _ModelSelectorPill({
+    super.key,
     required this.name,
     required this.reasoning,
     required this.onTap,

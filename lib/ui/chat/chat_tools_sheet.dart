@@ -35,6 +35,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
+import 'composer_popup.dart';
 
 /// 面板动作集合（照一代 SidebarActions 的最小子集）。
 class ChatToolsActions {
@@ -81,7 +82,25 @@ Future<void> showChatToolsSheet(
   required bool terminalAvailable,
   /// 当前任务规划（plan 工具的内存态），空 = 没有计划。
   List<(String, String)> plan = const [],
+  /// 【2026-12-07】加号锚点矩形。传了就弹锚定浮层（二代 tune 那样），
+  /// 不传则退回底部 sheet（兼容旧调用）。
+  Rect? anchor,
 }) {
+  if (anchor != null) {
+    return showAnchoredPopup<void>(
+      context: context,
+      anchorRect: anchor,
+      alignment: Alignment.bottomLeft,
+      maxWidth: 300,
+      maxHeight: 420,
+      builder: (ctx, anim, dismiss) => _ToolsSheet(
+        actions: actions,
+        terminalAvailable: terminalAvailable,
+        plan: plan,
+        dismiss: dismiss,
+      ),
+    );
+  }
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
@@ -99,11 +118,15 @@ class _ToolsSheet extends StatefulWidget {
     required this.actions,
     required this.terminalAvailable,
     required this.plan,
+    this.dismiss,
   });
 
   final ChatToolsActions actions;
   final bool terminalAvailable;
   final List<(String, String)> plan;
+
+  /// 锚定弹窗的关闭信号（底部 sheet 模式为 null）。
+  final ValueNotifier<bool>? dismiss;
 
   @override
   State<_ToolsSheet> createState() => _ToolsSheetState();

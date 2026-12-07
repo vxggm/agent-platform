@@ -1,15 +1,31 @@
-// 文件页（WORKSPACE / FILES）—— 真正的跨平台文件浏览器。
+// 工作区文件管理器 —— AI 工作区专用，不是通用系统文件管理器。
 //
-// 【2026-12-07 重做】旧的 files_page 只是个展示壳（entries 由外部传 const []，
-// 点不动、目录切不了）。按主人要求换成 pub 库 unified_file_picker 0.1.8：
-// 统一 Flutter 界面，面包屑 / 四种视图 / 递归搜索 / 缩略图 / 快捷侧栏 / 权限，
-// Android/iOS/桌面全平台一致，不再依赖各平台原生对话框。
+// 【2026-12-07 推倒重做】旧的用 unified_file_picker 的"选择模式"壳，
+//   结果：英文界面（Select files / X / Select）、双层顶栏（外面"文件"+里面
+//   "X Select files"）、点 X 直接 pop 整个路由导致 APK 黑屏、点文件黑屏无打开方式。
+//   主人明确：这是"专门管 AI 工作区"的，要中文本土化、单顶栏、特殊化。
 //
-// 【为什么不改 main.dart 调用】FilesPage 构造签名原样保留（pathSegments/entries/
-// 各回调都留作占位），只是 build 内部改用 FilePickerScreen，外部零改动。
-import 'package:flutter/material.dart';
-import 'package:unified_file_picker/unified_file_picker.dart';
+// 【新设计】
+//   · 根 = 当前会话的 AI 工作区（WorkspaceStore.current / forSession），
+//     默认只在 App 私有工作区目录内浏览，不暴露整个手机目录。
+//   · 单顶栏（QScaffold 一套），中文，面包屑路径。
+//   · 内置打开方式：
+//       文本/代码 → 内置文本编辑器（可改可存）
+//       图片     → 内置图片查看器（缩放/左右切换）
+//       视频     → 内置视频播放器（外接 video_player 或系统兜底）
+//       其它格式 → 转交系统应用（Intent.ACTION_VIEW / url_launcher）
+//   · 顶部可切换工作区（多会话工作区下拉）。
+//   · 新建文件夹 / 新建文件 / 重命名 / 删除 / 搜索。
+import 'dart:io';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
+
+import '../../data/workspace_store.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
@@ -80,6 +96,7 @@ enum FileKind {
       'txt': FileKind.text,
       'md': FileKind.text,
       'log': FileKind.text,
+      'csv': FileKind.text,
       'json': FileKind.code,
       'yaml': FileKind.code,
       'yml': FileKind.code,
@@ -99,25 +116,28 @@ enum FileKind {
       'png': FileKind.image,
       'gif': FileKind.image,
       'webp': FileKind.image,
-      'svg': FileKind.image,
+      'bmp': FileKind.image,
       'mp4': FileKind.video,
       'mkv': FileKind.video,
       'avi': FileKind.video,
       'mov': FileKind.video,
+      'webm': FileKind.video,
       'mp3': FileKind.audio,
       'wav': FileKind.audio,
       'flac': FileKind.audio,
+      'm4a': FileKind.audio,
       'zip': FileKind.archive,
       'gz': FileKind.archive,
       '7z': FileKind.archive,
       'tar': FileKind.archive,
+      'rar': FileKind.archive,
       'apk': FileKind.apk,
     };
     return map[ext] ?? FileKind.other;
   }
 }
 
-/// 保留旧模型（其它模块可能引用），新浏览器不再用它渲染。
+/// 保留旧模型（其它模块可能引用）。
 class FileEntry {
   const FileEntry({
     required this.name,
@@ -135,24 +155,14 @@ class FileEntry {
 
   FileKind get kind => FileKind.fromName(name, isDir: isDir);
 
-  String get sizeLabel {
-    if (isDir) return '';
-    if (sizeBytes < 1024) return '$sizeBytes B';
-    if (sizeBytes < 1024 * 1024) {
-      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
-    }
-    if (sizeBytes < 1024 * 1024 * 1024) {
-      return '${(sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB';
-    }
-    return '${(sizeBytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
-  }
+  @override
+  String toString() => name;
 }
 
 class FilesPage extends StatefulWidget {
   const FilesPage({
     super.key,
     this.onBack,
-    // 以下参数保留仅为兼容旧调用，新浏览器不再使用。
     this.pathSegments = const [],
     this.entries = const [],
     this.onOpenDir,
@@ -173,8 +183,6 @@ class FilesPage extends StatefulWidget {
   final VoidCallback? onNewFolder;
   final VoidCallback? onRefresh;
   final bool loading;
-
-  /// 首次打开定位的目录（不传则由库记住上次位置 / 落到根）。
   final String? initialDirectory;
 
   @override
@@ -182,73 +190,875 @@ class FilesPage extends StatefulWidget {
 }
 
 class _FilesPageState extends State<FilesPage> {
-  late final FilePickerOptions _options;
+  /// Web 或桌面端（Windows/macOS/Linux）：内置查看器不用，转交系统。
+  bool get _isDesktop =>
+      kIsWeb ||
+      (!Platform.isAndroid && !Platform.isIOS);
+
+  String _root = '';
+  String _current = '';
+  List<Workspace> _workspaces = const [];
+  String _workspaceId = '';
+  List<FileSystemEntity> _items = const [];
+  bool _loading = true;
+  String? _error;
+  final _searchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    _options = FilePickerOptions(
-      mode: FilePickerMode.open,
-      type: FilePickerType.any,
-      selection: SelectionMode.single,
-      showThumbnails: true,
-      showShortcutsSidebar: true,
-      watchDirectoryChanges: true,
-      rememberLastDirectory: true,
-      locationKey: 'workspace2_files',
-      initialViewMode: FilePickerViewMode.list,
-      initialDirectory: widget.initialDirectory,
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    setState(() => _loading = true);
+    try {
+      await WorkspaceStore.instance.ensureLoaded();
+      final support = await getApplicationSupportDirectory();
+      await WorkspaceStore.instance.initBase(support.path);
+      await WorkspaceStore.instance.ensureLoaded();
+      final list = WorkspaceStore.instance.all;
+      final cur = list.isEmpty ? null : WorkspaceStore.instance.current;
+      final target = cur ?? (list.isEmpty ? null : list.first);
+      if (target == null) {
+        throw StateError('没有工作区');
+      }
+      if (!mounted) return;
+      setState(() {
+        _workspaces = list;
+        _workspaceId = target.id;
+        _root = target.path;
+        _current = widget.initialDirectory ?? target.path;
+      });
+      await _loadDir();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '工作区加载失败：$e';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _switchWorkspace(String id) async {
+    await WorkspaceStore.instance.select(id);
+    final ws = WorkspaceStore.instance.current;
+    if (ws == null || !mounted) return;
+    setState(() {
+      _workspaceId = id;
+      _root = ws.path;
+      _current = ws.path;
+    });
+    await _loadDir();
+  }
+
+  Future<void> _loadDir() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final dir = Directory(_current);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final ents = await dir.list(followLinks: false).toList();
+      ents.sort((a, b) {
+        final ad = a is Directory;
+        final bd = b is Directory;
+        if (ad != bd) return ad ? -1 : 1;
+        return a.path.split(Platform.pathSeparator).last.toLowerCase().compareTo(
+            b.path.split(Platform.pathSeparator).last.toLowerCase());
+      });
+      if (!mounted) return;
+      setState(() {
+        _items = ents;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '读取失败：$e';
+        _loading = false;
+      });
+    }
+  }
+
+  /// 面包屑中每一段的路径。
+  List<(String, String)> get _crumbs {
+    if (_root.isEmpty || !_current.startsWith(_root)) {
+      return [('工作区', _current)];
+    }
+    final rel = _current.substring(_root.length).replaceAll(r'\', '/');
+    final out = <(String, String)>[('工作区', _root)];
+    var acc = _root;
+    for (final seg in rel.split('/').where((s) => s.isNotEmpty)) {
+      acc = '$acc${Platform.pathSeparator}$seg';
+      out.add((seg, acc));
+    }
+    return out;
+  }
+
+  bool _insideRoot(String path) {
+    if (_root.isEmpty) return false;
+    final r = _root.replaceAll(r'\', '/');
+    final p = path.replaceAll(r'\', '/');
+    return p == r || p.startsWith('$r/');
+  }
+
+  void _enter(FileSystemEntity e) {
+    if (e is Directory) {
+      setState(() => _current = e.path);
+      _loadDir();
+      return;
+    }
+    // 【桌面端/Windows/macOS/Linux】内置文本编辑/图片/视频查看在这些平台
+    // 体验不好（尤其视频解码），主人定案：全部转交系统文件管理器/默认应用。
+    if (_isDesktop) {
+      _openExternal(e.path);
+      return;
+    }
+    final kind = FileKind.fromName(e.path.split(Platform.pathSeparator).last);
+    switch (kind) {
+      case FileKind.text:
+      case FileKind.code:
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => TextEditorPage(path: e.path),
+        ));
+        break;
+      case FileKind.image:
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ImageViewerPage(
+            paths: _items
+                .where((x) => x is File &&
+                    FileKind.fromName(x.path.split(Platform.pathSeparator).last) ==
+                        FileKind.image)
+                .map((x) => x.path)
+                .toList(),
+            initial: e.path,
+          ),
+        ));
+        break;
+      case FileKind.video:
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => VideoViewerPage(path: e.path),
+        ));
+        break;
+      default:
+        _openExternal(e.path);
+    }
+  }
+
+  Future<void> _openExternal(String path) async {
+    final uri = Uri.file(path);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有找到可以打开该文件的应用')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开失败：$e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _create({required bool dir}) async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(dir ? '新建文件夹' : '新建文件'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: dir ? '文件夹名' : '文件名（含扩展名）',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, ctrl.text.trim()),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
     );
+    if (name == null || name.isEmpty) return;
+    if (name.contains('/') || name.contains('\\')) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('名称不能包含路径分隔符')),
+        );
+      }
+      return;
+    }
+    final target = '$_current${Platform.pathSeparator}$name';
+    try {
+      if (dir) {
+        await Directory(target).create();
+      } else {
+        final f = File(target);
+        if (await f.exists()) throw StateError('文件已存在');
+        await f.writeAsString('');
+      }
+      await _loadDir();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('创建失败：$e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _rename(FileSystemEntity e) async {
+    final oldName = e.path.split(Platform.pathSeparator).last;
+    final ctrl = TextEditingController(text: oldName);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('重命名'),
+        content: TextField(controller: ctrl, autofocus: true),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, ctrl.text.trim()),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || name == oldName) return;
+    if (name.contains('/') || name.contains('\\')) return;
+    try {
+      final target = '$_current${Platform.pathSeparator}$name';
+      if (e is Directory) {
+        await e.rename(target);
+      } else {
+        await File(e.path).rename(target);
+      }
+      await _loadDir();
+    } catch (e2) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('重命名失败：$e2')),
+        );
+      }
+    }
+  }
+
+  Future<void> _delete(FileSystemEntity e) async {
+    final name = e.path.split(Platform.pathSeparator).last;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('删除'),
+        content: Text('确定删除「$name」？此操作不可撤销。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    // 只允许删工作区内的东西，防误删
+    if (!_insideRoot(e.path)) return;
+    try {
+      if (e is Directory) {
+        await e.delete(recursive: true);
+      } else {
+        await File(e.path).delete();
+      }
+      await _loadDir();
+    } catch (e2) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('删除失败：$e2')),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AColors.paper,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            // 自己的顶栏（FilePickerScreen 内部是面包屑+侧栏，不重复大标题）
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                QSpace.sm,
-                QSpace.sm,
-                QSpace.sm,
-                QSpace.xs,
+    final wsName = _workspaces
+            .where((w) => w.id == _workspaceId)
+            .map((w) => w.name)
+            .firstOrNull ??
+        'AI 工作区';
+    return QScaffold(
+      title: '工作区文件',
+      subtitle: wsName,
+      onBack: widget.onBack,
+      actions: [
+        QIconButton(
+          icon: Icons.create_new_folder_outlined,
+          tooltip: '新建文件夹',
+          background: Colors.transparent,
+          onTap: () => _create(dir: true),
+        ),
+        QIconButton(
+          icon: Icons.note_add_outlined,
+          tooltip: '新建文件',
+          background: Colors.transparent,
+          onTap: () => _create(dir: false),
+        ),
+        QIconButton(
+          icon: Icons.refresh,
+          tooltip: '刷新',
+          background: Colors.transparent,
+          onTap: _loadDir,
+        ),
+      ],
+      child: Column(
+        children: [
+          _toolbar(wsName),
+          const SizedBox(height: QSpace.sm),
+          Expanded(child: _body()),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolbar(String wsName) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 工作区选择
+          Row(
+            children: [
+              Icon(Icons.folder_special_outlined, size: 16, color: AColors.accent),
+              const SizedBox(width: 6),
+              Text('工作区', style: TextStyle(fontSize: 11, color: AColors.muted)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: DropdownButton<String>(
+                  value: _workspaceId.isEmpty ? null : _workspaceId,
+                  isExpanded: true,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final w in _workspaces)
+                      DropdownMenuItem(value: w.id, child: Text(w.name)),
+                  ],
+                  onChanged: (v) => v == null ? null : _switchWorkspace(v),
+                ),
               ),
-              child: Row(
-                children: [
-                  if (widget.onBack != null)
-                    QIconButton(
-                      icon: Icons.arrow_back,
-                      onTap: widget.onBack,
-                      background: Colors.transparent,
-                    ),
-                  const SizedBox(width: QSpace.xs),
-                  Expanded(
+            ],
+          ),
+          const SizedBox(height: QSpace.sm),
+          // 面包屑（单顶栏，不再有外面一层"文件"+里面一层"Select files"）
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (var i = 0; i < _crumbs.length; i++) ...[
+                  if (i > 0) const Icon(Icons.chevron_right, size: 14, color: AColors.faint),
+                  GestureDetector(
+                    onTap: () {
+                      setState(() => _current = _crumbs[i].$2);
+                      _loadDir();
+                    },
                     child: Text(
-                      '文件',
+                      _crumbs[i].$1,
                       style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w700,
-                        color: AColors.ink,
+                        fontSize: 12.5,
+                        color: i == _crumbs.length - 1
+                            ? AColors.accent
+                            : AColors.muted,
+                        fontWeight: i == _crumbs.length - 1
+                            ? FontWeight.w600
+                            : FontWeight.w400,
                       ),
                     ),
                   ),
                 ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (_error != null) {
+      return QEmpty(
+        icon: Icons.error_outline,
+        text: _error!,
+        action: QButton(
+          label: '重试',
+          onTap: _boot,
+          style: QButtonStyle.tonal,
+        ),
+      );
+    }
+    // 搜索过滤
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final shown = q.isEmpty
+        ? _items
+        : _items
+            .where((e) => e.path
+                .split(Platform.pathSeparator)
+                .last
+                .toLowerCase()
+                .contains(q))
+            .toList();
+    if (shown.isEmpty) {
+      return QEmpty(
+        icon: Icons.folder_off_outlined,
+        text: q.isEmpty ? '这个工作区是空的' : '没有匹配的文件',
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(
+        QSpace.page,
+        0,
+        QSpace.page,
+        QSpace.xxl,
+      ),
+      itemCount: shown.length,
+      separatorBuilder: (_, __) => Divider(height: 1, color: AColors.lineSoft),
+      itemBuilder: (_, i) => _row(shown[i]),
+    );
+  }
+
+  Widget _row(FileSystemEntity e) {
+    final isDir = e is Directory;
+    final name = e.path.split(Platform.pathSeparator).last;
+    final kind = FileKind.fromName(name, isDir: isDir);
+    return InkWell(
+      onTap: () => _enter(e),
+      onLongPress: () => _showActions(e),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: kind.color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(kind.icon, size: 22, color: kind.color),
+            ),
+            const SizedBox(width: QSpace.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.ink),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    isDir
+                        ? '文件夹'
+                        : '${kind.label} · ${_sizeOf(e as File)}',
+                    style: TextStyle(fontSize: 11, color: AColors.faint),
+                  ),
+                ],
               ),
             ),
-            // 真文件浏览器（内嵌，不用模态对话框）
-            Expanded(
-              child: FilePickerScreen(
-                key: ValueKey(_options),
-                options: _options,
-              ),
+            IconButton(
+              icon: Icon(Icons.more_vert, size: 18, color: AColors.muted),
+              onPressed: () => _showActions(e),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  void _showActions(FileSystemEntity e) {
+    final name = e.path.split(Platform.pathSeparator).last;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text('$name',
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.ink)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.open_in_new),
+              title: const Text('打开'),
+              onTap: () {
+                Navigator.pop(context);
+                _enter(e);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('重命名'),
+              onTap: () {
+                Navigator.pop(context);
+                _rename(e);
+              },
+            ),
+            if (e is! Directory)
+              ListTile(
+                leading: const Icon(Icons.share_outlined),
+                title: const Text('用其他应用打开'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _openExternal(e.path);
+                },
+              ),
+            ListTile(
+              leading: Icon(Icons.delete_outline, color: AColors.danger),
+              title: Text('删除', style: TextStyle(color: AColors.danger)),
+              onTap: () {
+                Navigator.pop(context);
+                _delete(e);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _sizeOf(File f) {
+    try {
+      final n = f.lengthSync();
+      if (n < 1024) return '$n B';
+      if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+      if (n < 1024 * 1024 * 1024) {
+        return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
+      }
+      return '${(n / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+    } catch (_) {
+      return '';
+    }
+  }
+}
+
+extension _FirstOrNull<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}
+
+// ============================================================
+// 文本 / 代码编辑器
+// ============================================================
+class TextEditorPage extends StatefulWidget {
+  const TextEditorPage({super.key, required this.path});
+  final String path;
+
+  @override
+  State<TextEditorPage> createState() => _TextEditorPageState();
+}
+
+class _TextEditorPageState extends State<TextEditorPage> {
+  late final TextEditingController _ctrl;
+  String _original = '';
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final f = File(widget.path);
+      final raw = await f.readAsString();
+      if (!mounted) return;
+      setState(() {
+        _original = raw;
+        _ctrl.text = raw;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _original = '无法读取文件：$e';
+        _ctrl.text = _original;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    try {
+      await File(widget.path).writeAsString(_ctrl.text);
+      if (!mounted) return;
+      setState(() => _original = _ctrl.text);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已保存')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存失败：$e')),
+        );
+      }
+    }
+  }
+
+  bool get _dirty => _ctrl.text != _original;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.path.split(Platform.pathSeparator).last;
+    return Scaffold(
+      backgroundColor: AColors.paper,
+      appBar: AppBar(
+        title: Text(name, style: TextStyle(fontSize: 15, color: AColors.ink)),
+        backgroundColor: AColors.surface,
+        iconTheme: IconThemeData(color: AColors.ink),
+        actions: [
+          if (_dirty)
+            TextButton(onPressed: _save, child: const Text('保存')),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          : Padding(
+              padding: const EdgeInsets.all(12),
+              child: TextField(
+                controller: _ctrl,
+                maxLines: null,
+                expands: true,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 13,
+                  color: AColors.ink,
+                  height: 1.5,
+                ),
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  contentPadding: EdgeInsets.all(8),
+                ),
+              ),
+            ),
+    );
+  }
+}
+
+// ============================================================
+// 图片查看器（支持缩放 + 左右切换）
+// ============================================================
+class ImageViewerPage extends StatefulWidget {
+  const ImageViewerPage({
+    super.key,
+    required this.paths,
+    required this.initial,
+  });
+  final List<String> paths;
+  final String initial;
+
+  @override
+  State<ImageViewerPage> createState() => _ImageViewerPageState();
+}
+
+class _ImageViewerPageState extends State<ImageViewerPage> {
+  late final PageController _page;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.paths.indexOf(widget.initial);
+    if (_index < 0) _index = 0;
+    _page = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.paths.isEmpty) {
+      return const Scaffold(body: Center(child: Text('没有图片')));
+    }
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text(
+          '${_index + 1} / ${widget.paths.length}',
+          style: const TextStyle(fontSize: 14, color: Colors.white),
+        ),
+      ),
+      body: PageView.builder(
+        controller: _page,
+        itemCount: widget.paths.length,
+        onPageChanged: (i) => setState(() => _index = i),
+        itemBuilder: (_, i) => InteractiveViewer(
+          minScale: 0.5,
+          maxScale: 5,
+          child: Center(
+            child: Image.file(
+              File(widget.paths[i]),
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('图片加载失败',
+                    style: TextStyle(color: Colors.white70)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+// 视频播放器
+// ============================================================
+class VideoViewerPage extends StatefulWidget {
+  const VideoViewerPage({super.key, required this.path});
+  final String path;
+
+  @override
+  State<VideoViewerPage> createState() => _VideoViewerPageState();
+}
+
+class _VideoViewerPageState extends State<VideoViewerPage> {
+  VideoPlayerController? _ctrl;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final c = VideoPlayerController.file(File(widget.path));
+      await c.initialize();
+      if (!mounted) {
+        await c.dispose();
+        return;
+      }
+      setState(() {
+        _ctrl = c;
+        _loading = false;
+      });
+      await c.play();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '视频无法播放：$e\n可尝试「用其他应用打开」';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.path.split(Platform.pathSeparator).last;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text(name,
+            style: const TextStyle(fontSize: 14, color: Colors.white)),
+        actions: [
+          if (_error != null)
+            IconButton(
+              icon: const Icon(Icons.open_in_new, color: Colors.white),
+              onPressed: () => launchUrl(
+                Uri.file(widget.path),
+                mode: LaunchMode.externalApplication,
+              ),
+            ),
+        ],
+      ),
+      body: Center(
+        child: _loading
+            ? const CircularProgressIndicator()
+            : _error != null
+                ? Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(_error!,
+                        style: const TextStyle(color: Colors.white70)),
+                  )
+                : AspectRatio(
+                    aspectRatio: _ctrl!.value.aspectRatio,
+                    child: VideoPlayer(_ctrl!),
+                  ),
+      ),
+      floatingActionButton: _ctrl == null
+          ? null
+          : FloatingActionButton(
+              onPressed: () {
+                setState(() {
+                  if (_ctrl!.value.isPlaying) {
+                    _ctrl!.pause();
+                  } else {
+                    _ctrl!.play();
+                  }
+                });
+              },
+              child: Icon(
+                _ctrl!.value.isPlaying ? Icons.pause : Icons.play_arrow,
+              ),
+            ),
     );
   }
 }
