@@ -216,8 +216,16 @@ class WorkspaceStore {
     final i = _list.indexWhere((w) => w.id == id);
     if (i < 0) return;
     final w = _list[i];
+    // 【Bug 修复】这里以前重建 Workspace 时**漏了 sessionId**，
+    //   导致改名后该工作区与会话解绑（sessionId 变 null），
+    //   下次 forSession() 又新建一个，列表里就出现两条一样的。
     _list[i] = Workspace(
-        id: w.id, name: newName, path: w.path, createdAt: w.createdAt);
+      id: w.id,
+      name: newName,
+      path: w.path,
+      createdAt: w.createdAt,
+      sessionId: w.sessionId,
+    );
     await _persist(await SharedPreferences.getInstance());
   }
 

@@ -1,25 +1,24 @@
-// MCP 设置页 —— 照一代 McpActivity.kt 的结构重做（不再是五个空框）。
+// MCP 插件页 —— 照一代 McpActivity.kt 的**视觉语言**重做。
 //
-// 【为什么推倒重做】
-//   上一版是「一行 QCard + 一个全字段添加对话框」：ID / 名称 /
-//   transport / command / url 五个空框平铺给用户填。主人原话
-//   「UI 太难看了，而且压根不是给人用的，复杂要死」——原话没错，
-//   那是给开发者看的 JSON 表单，不是给人用的。
+// 【主人的原话（必须记住）】
+//   「一代不只有服务端，一代明明有客户端，而且他 UI 要比你这个要好 1 万倍」
+//   `「我不是要你添加服务端」`
+//   → 所以：**不加服务端**，只把界面做成一代那个样子。
+//   一代的客户端 UI 好在哪：它不是一个 QCard 里塞一行字 + Switch，
+//   而是「图标盒子 + 主标题 + 说明副行 + 右侧开关」的完整卡片，
+//   每条都带状态徽标（运行中/工具数）+ 一排文字 chip（测试刷新/编辑/删除），
+//   空态是「大图标 + 标题 + 说明 + 居中的大按钮」。
 //
-// 【一代真源 McpActivity.kt:86-266 的形态】
-//   ① 服务端段：开关 + 运行状态卡（端点可一键复制）+ 端口/令牌/工具白名单
-//   ② 客户端段：卡片列表（名称/地址/工具数/状态）+ 三个 chip
-//      （测试刷新 / 编辑 / 删除）+ 空态引导
-//   ③ 底部「怎么用？」帮助卡
+// 【一代真源对照】
+//   McpActivity.kt:304-347  RemoteCard —— 图标盒子 + 名称/URL + Switch
+//                                        + StatusBadge（N 个工具 / 连接失败）
+//                                        + MiniChip 三连（测试刷新/编辑/删除）
+//   McpActivity.kt:350-361  MiniChip   —— 圆角胶囊，10% 底色
+//   McpActivity.kt:241-244  EmptyState —— 图标 + 标题 + 说明 + 大按钮
 //
-// 【本版差异（二代独有）】
-//   一代的「本机作为服务端」我们还没实现 Dart 版 McpServer，
-//   所以第一段换成 **MCP 插件市场**（见 agent/mcp_market.dart），
-//   这是二代相对一代多出来的能力。第二段完整保留一代的卡片+chip。
-//   添加方式从「五个必填框」压缩成三种入口：
-//     · 从市场安装（推荐，用户一个 JSON 都不用抄）
-//     · 添加远程服务（名称 + 地址 + 可选 token）
-//     · 添加本地命令（名称 + 一行命令）
+// 【本版不做的】
+//   · 一代的「本机作为 MCP 服务端」整段（主人明确不要）
+//   · 五个空框的表单（改成三种入口，见 _pickAddMode）
 import 'package:flutter/material.dart';
 
 import '../../agent/mcp_client.dart';
@@ -40,6 +39,9 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
   List<McpServerConfig> _configs = const [];
   Map<String, Map<String, dynamic>> _status = const {};
 
+  /// 正在探测的 id（一代 probingId）。
+  String? _probing;
+
   @override
   void initState() {
     super.initState();
@@ -58,6 +60,25 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     });
   }
 
+  /// 一代「测试 & 刷新工具」：重连 + 报告工具数。
+  Future<void> _probe(McpServerConfig cfg) async {
+    setState(() => _probing = cfg.id);
+    final msg = await McpManager.instance.setEnabled(cfg.id, true);
+    await _load();
+    if (!mounted) return;
+    setState(() => _probing = null);
+    final st = _status[cfg.id];
+    final tools = '${st?['tools'] ?? 0}';
+    final err = '${st?['error'] ?? ''}';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(err.isNotEmpty && err != 'null'
+            ? '连接失败：$err'
+            : '$msg（$tools 个工具）'),
+      ),
+    );
+  }
+
   Future<void> _toggle(McpServerConfig cfg) async {
     await McpManager.instance.setEnabled(cfg.id, !cfg.enabled);
     await _load();
@@ -67,7 +88,7 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => QDialog(
-        title: '删除 MCP 服务',
+        title: '删除 MCP',
         message: '确定删除「${cfg.name}」？它的工具会立刻从 AI 工具列表消失。',
         danger: true,
         confirmText: '删除',
@@ -80,11 +101,39 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     await _load();
   }
 
-  /// 打开 MCP 插件市场。
-  ///
-  /// 【为什么要忽略返回值】
-  ///   市场页安装完直接写进 McpManager，返回后只要重新拉一次列表就同步了，
-  ///   不需要回传具体装了哪一条。所以这里用 void 路由。
+  /// 一代「编辑」：目前只做重命名（其它字段交给删除重装，比给一堆空框友好）。
+  Future<void> _edit(McpServerConfig cfg) async {
+    final ctrl = TextEditingController(text: cfg.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => QDialog(
+        title: '重命名',
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '显示名称'),
+        ),
+        confirmText: '保存',
+        onConfirm: () => Navigator.of(context).pop(ctrl.text.trim()),
+        onCancel: () => Navigator.of(context).pop(),
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || name == cfg.name) return;
+    await McpManager.instance.addServer(McpServerConfig(
+      id: cfg.id,
+      name: name,
+      transport: cfg.transport,
+      command: cfg.command,
+      arguments: cfg.arguments,
+      environment: cfg.environment,
+      url: cfg.url,
+      headers: cfg.headers,
+      enabled: cfg.enabled,
+    ));
+    await _load();
+  }
+
   Future<void> _openMarket() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(builder: (_) => const McpMarketPage()),
@@ -92,7 +141,39 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     await _load();
   }
 
-  /// 添加远程服务（一代 RemoteEditDialog 的简化版）。
+  /// 一行命令解析（stdio）。
+  Future<void> _addStdio() async {
+    final ctrls = [TextEditingController(), TextEditingController()];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => _AddDialog(
+        title: '添加本地 MCP',
+        hint: '填启动命令，形如\nnpx -y @modelcontextprotocol/server-filesystem /sdcard',
+        labels: const ['名称', '启动命令'],
+        required: const [true, true],
+        hints: const ['如「本地文件」', '整行命令，空格分隔'],
+        ctrls: ctrls,
+        lastMaxLines: 2,
+      ),
+    );
+    final name = ctrls[0].text.trim();
+    final raw = ctrls[1].text.trim();
+    for (final c in ctrls) {
+      c.dispose();
+    }
+    if (ok != true || raw.isEmpty) return;
+    final parts = raw.split(RegExp(r'\s+'));
+    await McpManager.instance.addServer(McpServerConfig(
+      id: 'mcp_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.isEmpty ? parts.first : name,
+      transport: 'stdio',
+      command: parts.first,
+      arguments: parts.length > 1 ? parts.sublist(1) : const [],
+    ));
+    await _load();
+  }
+
+  /// 远程端点（一代 RemoteEditDialog：名称 / URL / Token / 是否暴露）。
   Future<void> _addRemote() async {
     final ctrls = [
       TextEditingController(),
@@ -134,39 +215,6 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     await _load();
   }
 
-  /// 添加本地命令（stdio）。只问「名称 + 一行命令」。
-  Future<void> _addStdio() async {
-    final ctrls = [TextEditingController(), TextEditingController()];
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => _AddDialog(
-        title: '添加本地 MCP',
-        hint: '填启动命令，形如\nnpx -y @modelcontextprotocol/server-filesystem /sdcard',
-        labels: const ['名称', '启动命令'],
-        required: const [true, true],
-        hints: const ['如「本地文件」', '整行命令，空格分隔'],
-        ctrls: ctrls,
-        lastMaxLines: 2,
-      ),
-    );
-    final name = ctrls[0].text.trim();
-    final raw = ctrls[1].text.trim();
-    for (final c in ctrls) {
-      c.dispose();
-    }
-    if (ok != true || raw.isEmpty) return;
-    final parts = raw.split(RegExp(r'\s+'));
-    await McpManager.instance.addServer(McpServerConfig(
-      id: 'mcp_${DateTime.now().millisecondsSinceEpoch}',
-      name: name.isEmpty ? parts.first : name,
-      transport: 'stdio',
-      command: parts.first,
-      arguments: parts.length > 1 ? parts.sublist(1) : const [],
-    ));
-    await _load();
-  }
-
-  /// 添加入口三选一（而不是一堆空框）。
   Future<void> _pickAddMode() async {
     final mode = await showModalBottomSheet<String>(
       context: context,
@@ -242,16 +290,8 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
         ),
         child: Row(
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(QRadius.icon),
-              ),
-              child: Icon(icon, size: 18, color: color),
-            ),
-            const SizedBox(width: QSpace.md),
+            _IconBox(icon: icon, color: color),
+            const SizedBox(width: 13),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -277,8 +317,8 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
   @override
   Widget build(BuildContext context) {
     return QScaffold(
-      title: '插件',
-      subtitle: 'MCP 插件市场 + 已接入的服务',
+      title: 'MCP 插件',
+      subtitle: '逛市场装插件，或接入别人的 MCP 服务',
       onBack: widget.onBack,
       actions: [
         QIconButton(
@@ -298,45 +338,45 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
                 QSpace.xxl,
               ),
               children: [
-                QStaggeredIn(index: 0, child: _marketEntry()),
-                const SizedBox(height: QSpace.lg),
-                Row(
-                  children: [
-                    Text('已接入',
-                        style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: AColors.muted)),
-                    const SizedBox(width: 6),
-                    Text('${_configs.length}',
-                        style:
-                            TextStyle(fontSize: 12, color: AColors.faint)),
-                  ],
+                // ---- 市场入口（一代 EmptyState 那种「大块可点区」的写法）----
+                QStaggeredIn(index: 0, child: _marketCard()),
+                const SizedBox(height: 22),
+
+                // ---- 已接入（一代 RemoteCard 列表）----
+                _SectionLabel(
+                  '已接入的 MCP Server',
+                  trailing: _configs.isEmpty
+                      ? null
+                      : Text('${_configs.length} 个',
+                          style: TextStyle(
+                              fontSize: 11.5, color: AColors.faint)),
                 ),
-                const SizedBox(height: QSpace.sm),
+                const SizedBox(height: 10),
                 if (_configs.isEmpty)
-                  QEmpty(
+                  _EmptyState(
                     icon: Icons.extension_outlined,
-                    text: '还没有接入任何 MCP\n先从上面的市场装一个试试',
-                    action: QButton(
-                      label: '逛逛市场',
-                      pill: true,
-                      onTap: _openMarket,
-                    ),
+                    title: '还没有接入任何 MCP',
+                    subtitle: '先从上面的市场装一个，或点右上「+ 添加」',
+                    buttonText: '逛逛市场',
+                    onTap: _openMarket,
                   )
                 else
                   for (var i = 0; i < _configs.length; i++) ...[
-                    QStaggeredIn(index: 1 + i, child: _row(_configs[i])),
+                    QStaggeredIn(
+                        index: 1 + i, child: _remoteCard(_configs[i])),
                     const SizedBox(height: 10),
                   ],
-                const SizedBox(height: QSpace.md),
+
+                const SizedBox(height: 18),
                 _helpCard(),
               ],
             ),
     );
   }
 
-  Widget _marketEntry() {
+  // ---------------- 市场入口卡片 ----------------
+
+  Widget _marketCard() {
     return QCard(
       onTap: _openMarket,
       padding: EdgeInsets.zero,
@@ -348,23 +388,24 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              AColors.accent.withValues(alpha: 0.16),
-              AColors.violet.withValues(alpha: 0.10),
+              AColors.accent.withValues(alpha: 0.14),
+              AColors.violet.withValues(alpha: 0.09),
             ],
           ),
         ),
         child: Row(
           children: [
             Container(
-              width: 42,
-              height: 42,
+              width: 46,
+              height: 46,
               decoration: BoxDecoration(
                 color: AColors.accent.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(QRadius.icon),
+                borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(Icons.storefront, size: 22, color: AColors.accent),
+              child:
+                  Icon(Icons.storefront, size: 24, color: AColors.accent),
             ),
-            const SizedBox(width: QSpace.md),
+            const SizedBox(width: 13),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -375,10 +416,12 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
                           fontSize: 15,
                           fontWeight: FontWeight.w600,
                           color: AColors.ink)),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 4),
                   Text('现成插件一键安装，需要 key 的会弹表单让你填',
-                      style:
-                          TextStyle(fontSize: 11.5, color: AColors.muted)),
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.4,
+                          color: AColors.muted)),
                 ],
               ),
             ),
@@ -389,47 +432,53 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     );
   }
 
-  Widget _row(McpServerConfig cfg) {
+  // ---------------- 单个 MCP 卡片（一代 RemoteCard 1:1）----------------
+
+  Widget _remoteCard(McpServerConfig cfg) {
     final st = _status[cfg.id];
     final connected = st?['status'] == 'connected';
     final toolCount = '${st?['tools'] ?? 0}';
     final err = '${st?['error'] ?? ''}';
+    final hasErr = err.isNotEmpty && err != 'null';
+    final probing = _probing == cfg.id;
+
+    // 一代用「图标盒子颜色」表达状态：正常紫、失败红。
+    final boxColor = hasErr ? AColors.danger : AColors.violet;
+
     return QCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ---- 头部：图标盒子 + 名称/URL + 开关 ----
           Row(
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: (connected ? AColors.success : AColors.muted)
-                      .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(QRadius.icon),
-                ),
-                child: Icon(Icons.extension_outlined,
-                    size: 18,
-                    color: connected ? AColors.success : AColors.muted),
-              ),
-              const SizedBox(width: QSpace.md),
+              _IconBox(icon: Icons.extension_outlined, color: boxColor),
+              const SizedBox(width: 13),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(cfg.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AColors.ink)),
                     Text(
-                      _subtitleOf(cfg, toolCount, connected),
+                      cfg.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11, color: AColors.muted),
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: AColors.ink),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      cfg.transport == 'stdio'
+                          ? (cfg.command.isEmpty
+                              ? 'stdio'
+                              : '${cfg.command} ${cfg.arguments.join(' ')}')
+                          : cfg.url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 11, color: AColors.muted),
                     ),
                   ],
                 ),
@@ -441,21 +490,56 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
               ),
             ],
           ),
-          if (err.isNotEmpty && err != 'null')
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text('连接失败：$err',
-                  style: TextStyle(fontSize: 11, color: AColors.danger)),
-            ),
-          const SizedBox(height: QSpace.sm),
+
+          // ---- 状态徽标（一代 StatusBadge）----
+          const SizedBox(height: 8),
           Row(
             children: [
-              _chip('测试刷新', AColors.accent, () async {
-                await McpManager.instance.setEnabled(cfg.id, true);
-                await _load();
-              }),
-              const SizedBox(width: 6),
-              _chip('删除', AColors.danger, () => _remove(cfg)),
+              if (hasErr)
+                _StatusBadge(
+                    state: _BadgeState.fail, text: '连接失败')
+              else if (connected)
+                _StatusBadge(
+                    state: _BadgeState.ok, text: '$toolCount 个工具')
+              else
+                _StatusBadge(
+                    state: _BadgeState.idle, text: '未连接'),
+              const Spacer(),
+            ],
+          ),
+
+          if (hasErr)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('错误：$err',
+                  style: TextStyle(
+                      fontSize: 11,
+                      height: 1.45,
+                      color: AColors.danger)),
+            ),
+
+          // ---- 三个 chip（一代 MiniChip 三连）----
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _MiniChip(
+                text: probing ? '探测中…' : '测试 & 刷新工具',
+                color: AColors.accent,
+                enabled: _probing == null,
+                onTap: () => _probe(cfg),
+              ),
+              const SizedBox(width: 8),
+              _MiniChip(
+                text: '编辑',
+                color: AColors.muted,
+                onTap: () => _edit(cfg),
+              ),
+              const SizedBox(width: 8),
+              _MiniChip(
+                text: '删除',
+                color: AColors.danger,
+                onTap: () => _remove(cfg),
+              ),
             ],
           ),
         ],
@@ -463,34 +547,11 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     );
   }
 
-  String _subtitleOf(McpServerConfig cfg, String toolCount, bool connected) {
-    final t = cfg.transport == 'stdio'
-        ? (cfg.command.isEmpty ? 'stdio' : '${cfg.command} …')
-        : cfg.url;
-    final state = connected ? '$toolCount 个工具' : '未连接';
-    return '$t · $state';
-  }
-
-  Widget _chip(String label, Color color, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(QRadius.pill),
-        ),
-        child: Text(label,
-            style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: color)),
-      ),
-    );
-  }
-
   Widget _helpCard() {
     return QCard(
+      color: AColors.surfaceAlt,
+      border: false,
+      shadow: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -499,7 +560,6 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: AColors.ink)),
-          const SizedBox(height: QSpace.sm),
           for (final line in const [
             '· 装好的 MCP，其工具会以 mcp__<服务>__<工具名> 出现在 AI 工具列表里',
             '· 可以直接跟 AI 说「用 mcp_list 看看装了哪些插件」',
@@ -507,11 +567,183 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
             '· 删除只是解绑，不会动市场里的条目',
           ])
             Padding(
-              padding: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.only(top: 7),
               child: Text(line,
                   style: TextStyle(
-                      fontSize: 11.5, height: 1.5, color: AColors.muted)),
+                      fontSize: 12, height: 1.5, color: AColors.muted)),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// 一代的视觉组件（McpActivity.kt 里那几个 Composable 的 Dart 版）
+// ============================================================
+
+/// 段标题（一代 SectionLabel：13sp w600 + 可选右侧动作）。
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text, {this.trailing});
+  final String text;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(text,
+            style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AColors.ink)),
+        const Spacer(),
+        if (trailing != null) trailing!,
+      ],
+    );
+  }
+}
+
+/// 图标盒子（一代 IconBox：圆角方形 + 12% 底色 + 居中图标）。
+class _IconBox extends StatelessWidget {
+  const _IconBox({required this.icon, required this.color, this.size = 40});
+  final IconData icon;
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(size * 0.28),
+      ),
+      child: Icon(icon, size: size * 0.5, color: color),
+    );
+  }
+}
+
+/// 状态徽标（一代 StatusBadge：小圆点 + 文字，10% 底色胶囊）。
+enum _BadgeState { ok, fail, idle }
+
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({required this.state, required this.text});
+  final _BadgeState state;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (state) {
+      _BadgeState.ok => AColors.success,
+      _BadgeState.fail => AColors.danger,
+      _BadgeState.idle => AColors.muted,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(99),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(text,
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: color)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 文字 chip（一代 MiniChip：圆角胶囊 + 10% 底色 + 12sp w600）。
+class _MiniChip extends StatelessWidget {
+  const _MiniChip({
+    required this.text,
+    required this.color,
+    required this.onTap,
+    this.enabled = true,
+  });
+
+  final String text;
+  final Color color;
+  final VoidCallback onTap;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: enabled ? onTap : null,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: enabled ? 0.10 : 0.05),
+          borderRadius: BorderRadius.circular(QRadius.pill),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: enabled ? color : color.withValues(alpha: 0.4),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 空态（一代 EmptyState：大图标 + 标题 + 说明 + 居中大按钮）。
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.buttonText,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String buttonText;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+      decoration: BoxDecoration(
+        color: AColors.surfaceAlt.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(QRadius.card),
+        border: Border.all(color: AColors.lineSoft.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, size: 40, color: AColors.faint),
+          const SizedBox(height: 12),
+          Text(title,
+              style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AColors.ink)),
+          const SizedBox(height: 6),
+          Text(subtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 11.5, height: 1.5, color: AColors.muted)),
+          const SizedBox(height: 16),
+          QButton(label: buttonText, pill: true, onTap: onTap),
         ],
       ),
     );
@@ -599,8 +831,7 @@ class _AddDialogState extends State<_AddDialog> {
                   decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
-                    hintText:
-                        widget.hints != null ? widget.hints![i] : null,
+                    hintText: widget.hints != null ? widget.hints![i] : null,
                     hintStyle:
                         TextStyle(fontSize: 12.5, color: AColors.faint),
                     contentPadding: const EdgeInsets.symmetric(

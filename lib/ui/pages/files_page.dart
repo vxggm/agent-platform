@@ -16,6 +16,7 @@
 //       其它格式 → 转交系统应用（Intent.ACTION_VIEW / url_launcher）
 //   · 顶部可切换工作区（多会话工作区下拉）。
 //   · 新建文件夹 / 新建文件 / 重命名 / 删除 / 搜索。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -25,6 +26,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../data/session_store.dart';
 import '../../data/workspace_store.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
@@ -231,6 +233,9 @@ class _FilesPageState extends State<FilesPage> {
         _current = widget.initialDirectory ?? target.path;
       });
       await _loadDir();
+      // 后台算一次统计，让选择器一打开就有「N 个文件 · 大小」而不是
+      // 一片「统计中…」。算完自己 setState。
+      unawaited(_computeAllStats());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -556,33 +561,321 @@ class _FilesPageState extends State<FilesPage> {
     );
   }
 
-  Widget _toolbar(String wsName) {
+  /// 工作区选择器 —— 替代原来的裸 DropdownButton。
+///
+/// 【为什么重做】
+///   原实现是 `DropdownButton<String>`，只渲染 `w.name`。而所有会话工作区
+///   的名字都叫「对话工作区」（见 WorkspaceStore.forSession），所以下拉里
+///   一列完全相同的文字 —— 主人原话「一点区分能力都没有」。
+///
+/// 【区分维度（都是本地可算的，不需要额外索引）】
+///   · 会话标题：sessionId → SessionStore 的标题（真正的辨识信息）
+///   · 文件数 + 总大小：一眼看出这个工作区是空的还是有东西
+///   · 相对时间：最近用过的排前面
+///   · 类型徽标：会话专属 / 手动通用
+///
+/// 【交互】点当前项 → 底部弹层列出全部工作区（带上面这些信息）→ 点一条切换。
+Widget _workspaceSelector(String wsName) {
+  return GestureDetector(
+    onTap: _showWorkspacePicker,
+    child: Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: QSpace.md, vertical: 9),
+      decoration: BoxDecoration(
+        color: AColors.surface,
+        borderRadius: BorderRadius.circular(QRadius.input),
+        border: Border.all(color: AColors.lineSoft),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.folder_special_outlined,
+              size: 16, color: AColors.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  wsName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AColors.ink),
+                ),
+                Text(
+                  _wsSummary(_currentWorkspace),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                ),
+              ],
+            ),
+          ),
+          Text('${_workspaces.length}',
+              style: TextStyle(fontSize: 11, color: AColors.faint)),
+          const SizedBox(width: 4),
+          Icon(Icons.unfold_more, size: 16, color: AColors.muted),
+        ],
+      ),
+    ),
+  );
+}
+
+Workspace? get _currentWorkspace =>
+    _workspaces.where((w) => w.id == _workspaceId).firstOrNull;
+
+/// 一个工作区的摘要行：类型 · N 个文件 · 大小 · 相对时间。
+String _wsSummary(Workspace? w) {
+  if (w == null) return '未选择';
+  final stat = _wsStats[w.id];
+  if (stat == null) {
+    return w.sessionId == null ? '通用工作区' : '会话专属 · 统计中…';
+  }
+  final kind = w.sessionId == null ? '通用' : '会话专属';
+  final parts = <String>[
+    kind,
+    '${stat.files} 个文件',
+    if (stat.bytes > 0) _fmtBytes(stat.bytes),
+    _fmtAgo(w.createdAt),
+  ];
+  return parts.join(' · ');
+}
+
+String _fmtBytes(int b) {
+  if (b >= 1024 * 1024) return '${(b / 1024 / 1024).toStringAsFixed(1)}MB';
+  if (b >= 1024) return '${(b / 1024).toStringAsFixed(0)}KB';
+  return '${b}B';
+}
+
+String _fmtAgo(int ms) {
+  if (ms <= 0) return '';
+  final d =
+      DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+  if (d.inDays >= 30) return '${(d.inDays / 30).floor()}月前';
+  if (d.inDays >= 1) return '${d.inDays}天前';
+  if (d.inHours >= 1) return '${d.inHours}小时前';
+  if (d.inMinutes >= 1) return '${d.inMinutes}分钟前';
+  return '刚刚';
+}
+
+/// 点当前项弹出工作区选择器（底部弹层，带统计与会话标题）。
+Future<void> _showWorkspacePicker() async {
+  // 先把统计算好，弹层里直接显示，避免打开时一片「统计中…」
+  await _computeAllStats();
+  if (!mounted) return;
+  final picked = await showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: AColors.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius:
+          BorderRadius.vertical(top: Radius.circular(QRadius.sheet)),
+    ),
+    builder: (_) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: QSpace.sm),
+          Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: AColors.lineSoft,
+              borderRadius: BorderRadius.circular(99),
+            ),
+          ),
+          const SizedBox(height: QSpace.md),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
+            child: Row(
+              children: [
+                Text('切换工作区',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.ink)),
+                const Spacer(),
+                Text('${_workspaces.length} 个',
+                    style: TextStyle(fontSize: 11.5, color: AColors.faint)),
+              ],
+            ),
+          ),
+          const SizedBox(height: QSpace.sm),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(
+                  horizontal: QSpace.page, vertical: QSpace.xs),
+              itemCount: _workspaces.length,
+              itemBuilder: (_, i) {
+                final w = _workspaces[i];
+                final selected = w.id == _workspaceId;
+                final stat = _wsStats[w.id];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(QRadius.input),
+                    onTap: () => Navigator.of(context).pop(w.id),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: QSpace.md, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? AColors.accent.withValues(alpha: 0.10)
+                            : AColors.surfaceAlt.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(QRadius.input),
+                        border: Border.all(
+                          color: selected
+                              ? AColors.accent.withValues(alpha: 0.45)
+                              : AColors.lineSoft.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            w.sessionId == null
+                                ? Icons.folder_outlined
+                                : Icons.chat_bubble_outline,
+                            size: 18,
+                            color: selected
+                                ? AColors.accent
+                                : AColors.muted,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  w.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? AColors.accent
+                                        : AColors.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _wsSummary(w),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: AColors.muted),
+                                ),
+                                // 会话标题（真正的辨识信息）
+                                if (w.sessionId != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      '会话：${_wsStats[w.id]?.title ?? w.sessionId}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          color: AColors.faint),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (stat != null && stat.files > 0)
+                            Text('${stat.files}',
+                                style: TextStyle(
+                                    fontSize: 11, color: AColors.faint)),
+                          if (selected) ...[
+                            const SizedBox(width: 6),
+                            Icon(Icons.check,
+                                size: 15, color: AColors.accent),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: QSpace.sm),
+        ],
+      ),
+    ),
+  );
+  if (picked != null && picked != _workspaceId) {
+    await _switchWorkspace(picked);
+  }
+}
+
+/// 单个工作区的统计（文件数 / 字节数 / 会话标题）。
+class _WsStat {
+  _WsStat({required this.files, required this.bytes, this.title});
+  final int files;
+  final int bytes;
+  final String? title;
+}
+
+/// 缓存：工作区 id → 统计。打开选择器时按需算一次。
+final Map<String, _WsStat> _wsStats = {};
+
+/// 算全部工作区统计（有上限，避免巨型工作区把 UI 卡死）。
+Future<void> _computeAllStats() async {
+  for (final w in _workspaces) {
+    if (_wsStats.containsKey(w.id)) continue;
+    var files = 0;
+    var bytes = 0;
+    try {
+      final dir = Directory(w.path);
+      if (await dir.exists()) {
+        await for (final e
+            in dir.list(recursive: true, followLinks: false)) {
+          if (e is File) {
+            files++;
+            try {
+              bytes += await e.length();
+            } catch (_) {}
+          }
+          if (files > 2000) break; // 够用了，别把大工作区扫穿
+        }
+      }
+    } catch (_) {}
+    String? title;
+    if (w.sessionId != null) title = await _sessionTitle(w.sessionId!);
+    _wsStats[w.id] = _WsStat(files: files, bytes: bytes, title: title);
+  }
+  if (mounted) setState(() {});
+}
+
+/// 从 SessionStore 索引取会话标题；取不到就返回 null（UI 退回显示 id）。
+Future<String?> _sessionTitle(String sessionId) async {
+  try {
+    final metas = await SessionStore.list();
+    for (final m in metas) {
+      if (m.id == sessionId) {
+        final t = m.title.trim();
+        return t.isEmpty ? null : t;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+Widget _toolbar(String wsName) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: QSpace.page),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 工作区选择
-          Row(
-            children: [
-              Icon(Icons.folder_special_outlined, size: 16, color: AColors.accent),
-              const SizedBox(width: 6),
-              Text('工作区', style: TextStyle(fontSize: 11, color: AColors.muted)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: DropdownButton<String>(
-                  value: _workspaceId.isEmpty ? null : _workspaceId,
-                  isExpanded: true,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final w in _workspaces)
-                      DropdownMenuItem(value: w.id, child: Text(w.name)),
-                  ],
-                  onChanged: (v) => v == null ? null : _switchWorkspace(v),
-                ),
-              ),
-            ],
-          ),
+          _workspaceSelector(wsName),
           const SizedBox(height: QSpace.sm),
           // 面包屑（单顶栏，不再有外面一层"文件"+里面一层"Select files"）
           SingleChildScrollView(
