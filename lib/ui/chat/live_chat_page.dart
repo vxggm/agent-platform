@@ -985,10 +985,16 @@ class _MsgBlockThinkTools extends _MsgBlock {
     required this.parts,
     required this.stableKey,
     required this.isLast,
+    this.messageStreaming = false,
   });
   final List<UIMessagePart> parts;
   final String stableKey;
   final bool isLast;
+
+  /// 【49 版 hasLiveXmlStream 的等价】整条助手消息是否还在流式。
+  ///   工具执行完（ToolPart.isRunning=false）但消息还在输出正文时，
+  ///   组必须保持展开——否则就是"流式展开一下又收起"的 bug。
+  final bool messageStreaming;
 }
 
 /// 【49 版思考块】单段纯思考（走 ThinkPanel，不是 3.2.0 CotStep）。
@@ -1079,6 +1085,7 @@ class _MessageRow extends StatelessWidget {
               parts.sublist(item.start, item.endInclusive + 1)),
           stableKey: item.stableKey,
           isLast: item.endInclusive == parts.length - 1,
+          messageStreaming: msg.streaming,
         ));
         continue;
       }
@@ -1098,6 +1105,7 @@ class _MessageRow extends StatelessWidget {
           parts: [part],
           stableKey: 'think-tools-single-${part.toolCallId}',
           isLast: true,
+          messageStreaming: msg.streaming,
         ));
       } else if (part is ImagePart) {
         // 图片独立成块（一代 Media 瓦片）
@@ -1209,7 +1217,8 @@ class _MessageRow extends StatelessWidget {
             _MsgBlockThinkTools(
               :final parts,
               :final stableKey,
-              :final isLast
+              :final isLast,
+              :final messageStreaming
             ) =>
               ThinkToolsGroup(
                 key: ValueKey('ttg-$stableKey'),
@@ -1217,6 +1226,7 @@ class _MessageRow extends StatelessWidget {
                 stableKey: stableKey,
                 isLast: isLast,
                 isVisible: true,
+                messageStreaming: messageStreaming,
               ),
             // 【49 版思考块】单段纯思考走 ThinkPanel
             _MsgBlockThink(:final part, :final isStreaming) => Padding(

@@ -12,11 +12,13 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
-
 import '../../agent/plugin_installer.dart';
 import '../../data/backend_api.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
+
+/// 排序切换动画时长（照 QDur.expand 的手感）。
+const _sortAnimMs = 260;
 
 /// 保留旧模型（旧调用可能引用）。真实数据用 [MarketPluginInfo]。
 class MarketPlugin {
@@ -322,8 +324,10 @@ class _MarketPageState extends State<MarketPage> {
   @override
   Widget build(BuildContext context) {
     return QScaffold(
-      title: '插件市场',
-      subtitle: '共 ${_items.length} 个插件',
+      // 【正统定位】一代最初就叫「应用市场」，后来才扩建成插件/技能市场。
+      //   这里把名字改回「应用市场」，副标题点明它已扩展到 AI 插件。
+      title: '应用市场',
+      subtitle: '${_items.length} 个应用/插件 · 从应用市场扩展到 AI 插件',
       onBack: widget.onBack,
       actions: [
         QIconButton(
@@ -424,10 +428,16 @@ class _MarketPageState extends State<MarketPage> {
                   final selected = i == _sort && !_mineOnly;
                   return GestureDetector(
                     onTap: () {
-                      setState(() => _sort = i);
-                      _load();
+                      if (i != _sort) {
+                        setState(() => _sort = i);
+                        _load();
+                      }
                     },
-                    child: Container(
+                    // 【切换动画】颜色/边框/字重用 AnimatedContainer 平滑过渡，
+                    // 不再瞬间变色（主人：「切换热门什么的没有动画」）。
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: _sortAnimMs),
+                      curve: Curves.easeOutCubic,
                       padding: const EdgeInsets.symmetric(
                         horizontal: QSpace.lg,
                         vertical: QSpace.sm,
@@ -438,15 +448,26 @@ class _MarketPageState extends State<MarketPage> {
                         border: Border.all(
                           color: selected ? AColors.accent : AColors.lineSoft,
                         ),
+                        boxShadow: selected
+                            ? <BoxShadow>[
+                                BoxShadow(
+                                  color: AColors.accent.withValues(alpha: 0.24),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ]
+                            : null,
                       ),
-                      child: Text(
-                        _sortLabels[i],
+                      child: AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: _sortAnimMs),
+                        curve: Curves.easeOutCubic,
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight:
                               selected ? FontWeight.w600 : FontWeight.w400,
                           color: selected ? Colors.white : AColors.muted,
                         ),
+                        child: Text(_sortLabels[i]),
                       ),
                     ),
                   );
@@ -493,23 +514,26 @@ class _MarketPageState extends State<MarketPage> {
         text: _mineOnly ? '你还没有发布插件' : '还没有插件',
       );
     }
-    return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(
-        QSpace.page,
-        QSpace.xs,
-        QSpace.page,
-        QSpace.xxl,
-      ),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 320,
-        mainAxisSpacing: QSpace.md,
-        crossAxisSpacing: QSpace.md,
-        childAspectRatio: 1.45,
-      ),
-      itemCount: _items.length,
-      itemBuilder: (_, i) => QStaggeredIn(
-        index: i,
-        child: _card(_items[i]),
+    // 【2026-12-07 自适应】主人：「一个软件就是个方框，固定的，导致有些
+    // 描述没占那么多空间」。GridView 的 childAspectRatio 强制等高，短描述卡片
+    // 底部一大片空白。改成 ListView：每张卡片高度随描述内容自适应。
+    // 切换排序/搜索时用 ValueKey(sort+query) 触发 AnimatedSwitcher 淡入，补上切换动画。
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: _sortAnimMs),
+      switchInCurve: Curves.easeOutCubic,
+      child: ListView.builder(
+        key: ValueKey('${_sort}-${_mineOnly}-${_searchCtrl.text}'),
+        padding: const EdgeInsets.fromLTRB(
+          QSpace.page,
+          QSpace.xs,
+          QSpace.page,
+          QSpace.xxl,
+        ),
+        itemCount: _items.length,
+        itemBuilder: (_, i) => Padding(
+          padding: const EdgeInsets.only(bottom: QSpace.md),
+          child: QStaggeredIn(index: i, child: _card(_items[i])),
+        ),
       ),
     );
   }
@@ -572,16 +596,16 @@ class _MarketPageState extends State<MarketPage> {
               ],
             ),
             const SizedBox(height: QSpace.sm),
-            Expanded(
-              child: Text(
-                p.description.isEmpty ? '（无简介）' : p.description,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.4,
-                  color: AColors.muted,
-                ),
+            // 【自适应】描述最多 4 行，跟随内容高度，不再用 Expanded
+            // 撑满固定方格（那样短描述底部一大片空白）。
+            Text(
+              p.description.isEmpty ? '（无简介）' : p.description,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.4,
+                color: AColors.muted,
               ),
             ),
             const SizedBox(height: QSpace.sm),

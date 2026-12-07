@@ -63,6 +63,7 @@ class ThinkToolsGroup extends StatefulWidget {
     required this.isLast,
     required this.isVisible,
     this.forceExpandGroups = false,
+    this.messageStreaming = false,
   });
 
   final List<UIMessagePart> parts;
@@ -70,6 +71,10 @@ class ThinkToolsGroup extends StatefulWidget {
   final bool isLast;
   final bool isVisible;
   final bool forceExpandGroups;
+
+  /// 【49 版 hasLiveXmlStream 等价】整条助手消息还在流式。
+  ///   工具结果已返回（isRunning=false）但正文还没输出完时，组要保持展开。
+  final bool messageStreaming;
 
   @override
   State<ThinkToolsGroup> createState() => _ThinkToolsGroupState();
@@ -134,9 +139,19 @@ class _ThinkToolsGroupState extends State<ThinkToolsGroup>
     _ticker = null;
   }
 
-  /// 组内是否有正在运行的工具（对应 49 版 isExecutionActive）。
-  bool get _isExecutionActive =>
-      widget.parts.any((p) => p is ToolPart && p.isRunning) && widget.isLast;
+  /// 【对应 49 版 isExecutionActive = hasLiveXmlStream && isLastContentGroup】
+  ///   只要满足其一就算"执行中"（保持展开 + 秒表）：
+  ///     ① 组内还有工具在跑（ToolPart.isRunning）
+  ///     ② 整条助手消息还在流式且这是最后一个活动组
+  ///        —— 工具结果已返回、但 AI 正基于结果继续输出正文，
+  ///           此时 hasLiveXmlStream 在 49 版仍为 true（流未关闭），
+  ///           等价到我们这里就是 messageStreaming && isLast。
+  ///   修掉"工具一结束就强制收起、流式展开一下又没了"的 bug。
+  bool get _isExecutionActive {
+    if (!widget.isLast) return false;
+    final hasRunningTool = widget.parts.any((p) => p is ToolPart && p.isRunning);
+    return hasRunningTool || widget.messageStreaming;
+  }
 
   // ---------------- 49 版 :229-300 自动跟随 ----------------
 

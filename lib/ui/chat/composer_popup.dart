@@ -238,15 +238,33 @@ Future<T?> showAnchoredPopup<T>({
   final completer = Completer<T?>();
   final dismiss = dismissOut ?? ValueNotifier<bool>(false);
   OverlayEntry? entry;
-  void close([T? value]) {
-    if (dismiss.value) return;
-    // 没显式传值就取 resultOut（模型选择器在 _pick 里写好再关闭）。
-    final resolved = value ?? resultOut?.value;
-    dismiss.value = true;
+  bool _finalized = false;
+
+  // 【关键修复：点其他东西没反应】
+  //   之前只有 close() 里手动 remove entry。但模型/加号面板内部选中时
+  //   调的是自己的 _close()（只置 dismiss.value=true），绕过 close()，
+  //   entry 永远不 remove → 全屏透明遮罩吃掉所有点击。
+  //   现在监听 dismiss：只要 value 变 true（无论谁触发），统一 finalize。
+  void finalize() {
+    if (_finalized) return;
+    _finalized = true;
     Future<void>.delayed(const Duration(milliseconds: 300), () {
+      dismiss.removeListener(_onDismissChanged);
       entry?.remove();
-      if (!completer.isCompleted) completer.complete(resolved);
+      if (!completer.isCompleted) completer.complete(resultOut?.value);
     });
+  }
+
+  void _onDismissChanged() {
+    if (dismiss.value) finalize();
+  }
+
+  dismiss.addListener(_onDismissChanged);
+
+  void close([T? value]) {
+    if (value != null && resultOut != null) resultOut.value = value;
+    if (dismiss.value) return;
+    dismiss.value = true; // → _onDismissChanged → finalize
   }
   entry = OverlayEntry(
     builder: (ctx) => Stack(
