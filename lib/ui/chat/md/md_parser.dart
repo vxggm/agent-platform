@@ -264,16 +264,17 @@ class _Parser {
     final t = lines[i].trim();
     if (t.isEmpty) return true;
     if (t.startsWith(r'$$') || t.startsWith(r'\[')) return true;
-    if (t.startsWith('```')) return true;
+    // 【二代规则】行首最多 3 空格 + 至少 3 个反引号
+    if (RegExp(r'^ {0,3}`{3,}').hasMatch(lines[i])) return true;
     if (RegExp(r'^#{1,6}\s').hasMatch(t)) return true;
     if (RegExp(r'^(---+|\*\*\*+|___+)$').hasMatch(t)) return true;
     if (RegExp(r'^>\s?').hasMatch(t)) return true;
     if (RegExp(r'^(\s*)([-*+]|\d+\.)\s+').hasMatch(lines[i])) return true;
     if (RegExp(r'^!\[[^\]]*\]\([^\)]+\)$').hasMatch(t)) return true;
-    // 表格：本行含 | 且下一行是分隔行
-    if (t.contains('|') && i + 1 < lines.length) {
+    // 表格：本行以 | 行首 且 下一行是分隔行（真源同款）
+    if (lines[i].startsWith('|') && i + 1 < lines.length) {
       final next = lines[i + 1].trim();
-      if (RegExp(r'^[\|\-\:\s]+$').hasMatch(next) && next.contains('-')) {
+      if (RegExp(r'^\|[\|\-\:\s]+$').hasMatch(next) && next.contains('-')) {
         return true;
       }
     }
@@ -335,76 +336,55 @@ class _Parser {
     );
   }
 
-  /// 代码围栏。
+  /// 代码围栏 —— 1:1 照二代 `StreamMarkdownFencedCodeBlockPlugin` 的规则。
   ///
-  /// 【处理「围栏前粘连正文」】
-  ///   AI 常写：`一段代码```python`
-  ///   本行含 ``` 但前面有正文 → 把正文作为 leadText 返回，
-  ///   围栏从 ``` 开始算。这与现有 markdown_body.dart 的
-  ///   `_parseFence` 行为一致。
+  /// 【二代真源 StreamMarkdownPlugin.rs:17-147 的关键点】
+  ///   ① 开围栏：行首最多 3 个空格 + 至少 3 个反引号 + info string
+  ///   ② 闭围栏：行首最多 3 个空格 + 反引号数 **>= 开围栏数** + 只剩空白
+  ///   ③ 闭合行若有多余字符（如 ```` x`、`    ````）→ 算**代码内容**，
+  ///      不能提前闭合（这正是以前代码块「断裂/后面格式全乱」的根因）
+  ///   ④ 支持 4 个以上反引号（code 里含 ``` 时用 ```` 包裹）
   _FenceResult? _tryParseFence(List<String> lines, int start) {
     final raw = lines[start];
-    final fenceAt = raw.indexOf('```');
-    if (fenceAt < 0) return null;
 
-    final leadText = fenceAt > 0 ? raw.substring(0, fenceAt).trim() : '';
-    final afterFence = raw.substring(fenceAt + 3);
+    // 开围栏：^( {0,3})(`{3,})(.*)$
+    final opening = RegExp(r'^( {0,3})(`{3,})(.*)$').firstMatch(raw);
+    if (opening == null) return null;
+    final fenceLen = opening.group(2)!.length;
+    final info = opening.group(3)!.trim();
+    final indent = opening.group(1)!;
 
-    // 语言标签：围栏后到行尾，必须是合理形态（不是整句话）
-    // 【为什么要校验】否则正文里「用 ``` 包裹」会被误判成开围栏
-    final langRaw = afterFence.trim();
-    final langLooksValid = langRaw.isEmpty ||
-        RegExp(r'^[A-Za-z0-9_+\-#.]+$').hasMatch(langRaw.split(RegExp(r'\s')).first);
+    // info string 里若还有反引号，不算合法开围栏
+    if (info.contains('`')) return null;
 
-    if (!langLooksValid && leadText.isEmpty) {
-      // 不像围栏起点，当普通正文
-      return null;
-    }
-
-    final lang = langLooksValid
-        ? (langRaw.split(RegExp(r'\s')).first)
-        : '';
-
-    // 同行闭合：```code```
-    if (afterFence.contains('```')) {
-      final closeAt = afterFence.indexOf('```');
-      final inlineCode = afterFence.substring(0, closeAt);
-      return _FenceResult(
-        node: MarkdownNodeStable(
-          type: MarkdownNodeType.codeBlock,
-          // 节点 content 存完整围栏源码，渲染层自己剥围栏
-          content: '```$lang\n${inlineCode.trim()}\n```',
-          isStreaming: false,
-          stableKey: _nextKey(),
-        ),
-        leadText: leadText,
-        nextIndex: start + 1,
-      );
-    }
-
-    // 多行：收集到闭合围栏
-    final buf = <String>['```$lang'];
+    final leadText = ''; // 严格真源：围栏必须在行首（前导空格算缩进）
+    final buf = <String>['$indent${'`' * fenceLen}$info'];
     var i = start + 1;
+    var closed = false;
     while (i < lines.length) {
       final l = lines[i];
-      if (l.contains('```')) {
-        // 闭合行前面可能还有内容（「代码结束```」）
-        final closeAt = l.indexOf('```');
-        final tail = l.substring(0, closeAt);
-        if (tail.trim().isNotEmpty) buf.add(tail);
+      // 闭围栏判定：indent(≤3) + 反引号(>=fenceLen) + 纯空白
+      final cm = RegExp(r'^( {0,3})(`+)([ \t\r]*)$').firstMatch(l);
+      if (cm != null && cm.group(2)!.length >= fenceLen) {
+        closed = true;
         i++;
         break;
       }
       buf.add(l);
       i++;
     }
-    buf.add('```');
+    if (!closed) {
+      // 流式未闭合：保留已有内容（渲染层 parseCodeFence 会兜底）
+      buf.add('`');
+    }
+    buf.add('`' * fenceLen);
 
     return _FenceResult(
       node: MarkdownNodeStable(
         type: MarkdownNodeType.codeBlock,
+        // content 存完整围栏源码，MdCodeBlock 自己再解析
         content: buf.join('\n'),
-        isStreaming: false,
+        isStreaming: !closed,
         stableKey: _nextKey(),
       ),
       leadText: leadText,
@@ -412,21 +392,30 @@ class _Parser {
     );
   }
 
-  /// 表格：表头 + 分隔行 + 数据行。
+  /// 表格：1:1 照二代 `StreamMarkdownTablePlugin` 的规则。
+  ///
+  /// 【二代真源 StreamMarkdownPlugin.rs:811-918】
+  ///   ① 表格行**必须以 `|` 行首**（允许前导空格？真源不允许，只有行首 `|`）
+  ///   ② 第二行是分隔行（`| --- | :---: |`）才认定是表格
+  ///   ③ 后续行必须继续以 `|` 开头；遇到 `$`/`` ` ``/`#`/`>`/`*`/`-`/`+`
+  ///      等块起点就结束，避免把后面的正文吞进表格
   _BlockResult? _tryParseTable(List<String> lines, int start) {
     if (start + 1 >= lines.length) return null;
     final header = lines[start];
-    if (!header.contains('|')) return null;
+    // 【关键修正】必须是行首 `|`（真源 at_start_of_line && c == '|'）
+    if (!header.startsWith('|')) return null;
 
     final delimiter = lines[start + 1].trim();
-    if (!RegExp(r'^[\|\-\:\s]+$').hasMatch(delimiter)) return null;
+    if (!delimiter.startsWith('|')) return null;
+    // 分隔行只由 | - : 和空白组成，且至少有一个 -
+    if (!RegExp(r'^\|[\|\-\:\s]+$').hasMatch(delimiter)) return null;
     if (!delimiter.contains('-')) return null;
 
     final buf = <String>[header, lines[start + 1]];
     var i = start + 2;
     while (i < lines.length) {
       final l = lines[i];
-      if (l.trim().isEmpty || !l.contains('|')) break;
+      if (!l.startsWith('|')) break; // 真源：非 | 行首即结束
       buf.add(l);
       i++;
     }
