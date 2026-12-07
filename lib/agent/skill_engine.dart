@@ -16,8 +16,76 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:js_interpreter/js_interpreter.dart';
 import 'package:path_provider/path_provider.dart';
+
+/// 一代插件宿主网络桥适配。
+///
+/// 【为什么需要】博查搜索这类一代市场插件用 `run(args, host)` 签名，
+///   内部调 `host.http.request({url,method,headers,body})` **同步**发网络请求。
+///   二代纯 Dart js_interpreter 无法在同步回调里 await 异步 HTTP。
+/// 【做法】加载时机械改写源码：同步 run → async run，host.http.request →
+///   await __skillHttp(...)，host.time → __skillTime(...)。Dart 侧用
+///   onMessage 的 async handler 真正发 HTTP，JS 侧 await 它。
+SkillAdaptation _adaptSkillSource(String js) {
+  final needsHost = js.contains('host.http') ||
+      js.contains('host.time') ||
+      js.contains('host.env');
+  if (!needsHost) return SkillAdaptation(js, false);
+  var out = js;
+
+  // 1) run 改 async（兼容 `function run` / `async function run` 两种）。
+  out = out.replaceAllMapped(
+    RegExp(r'(?<!async\s)\bfunction\s+run\s*\('),
+    (m) => 'async function run(',
+  );
+
+  // 2) 宿主网络调用改成 await。一代插件原本同步调 host.http.*，
+  //    二代桥接是异步（sendMessageAsync → Promise），必须 await。
+  //    用正则加 await，跳过已经有 await 的，覆盖 request/get/post/put/delete/fetch。
+  for (final m in ['request', 'get', 'post', 'put', 'delete', 'fetch']) {
+    final call = 'host.http.$m(';
+    // 只替换前面不是 "await " 的调用。
+    out = out.replaceAllMapped(
+      RegExp(r'(?<!await\s)host\.http\.' + m + r'\('),
+      (_) => 'await $call',
+    );
+  }
+
+  // 3) 注入通用 host 对象（任何一代插件拿到的第二个参数都是它）。
+  //    http.* 返回 Promise 走 sendMessageAsync；time/env 是同步 sendMessage。
+  //    js_interpreter 内置全局 sendMessage / sendMessageAsync。
+  const prelude = '''
+var __skillHost = {
+  http: {
+    request: function(req) { return sendMessageAsync('__skillHttp', req); },
+    get: function(url, opts) {
+      return sendMessageAsync('__skillHttp', {url: url, method: 'GET', headers: (opts && opts.headers) || {}});
+    },
+    post: function(url, body, opts) {
+      return sendMessageAsync('__skillHttp', {url: url, method: 'POST', headers: (opts && opts.headers) || {}, body: body});
+    },
+    put: function(url, body, opts) {
+      return sendMessageAsync('__skillHttp', {url: url, method: 'PUT', headers: (opts && opts.headers) || {}, body: body});
+    },
+    delete: function(url, opts) {
+      return sendMessageAsync('__skillHttp', {url: url, method: 'DELETE', headers: (opts && opts.headers) || {}});
+    },
+    fetch: function(url, opts) { return sendMessageAsync('__skillHttp', opts ? Object.assign({url: url}, opts) : {url: url}); }
+  },
+  time: function() { return sendMessage('__skillTime', null); },
+  env: function(key) { return sendMessage('__skillEnv', key); }
+};
+''';
+  return SkillAdaptation(prelude + out, true);
+}
+
+class SkillAdaptation {
+  const SkillAdaptation(this.source, this.usesHostBridge);
+  final String source;
+  final bool usesHostBridge;
+}
 
 /// 技能清单（manifest.json）。
 class SkillManifest {
@@ -45,9 +113,10 @@ class SkillManifest {
 }
 
 class _LoadedSkill {
-  _LoadedSkill(this.manifest, this.runtime);
+  _LoadedSkill(this.manifest, this.runtime, this.usesHostBridge);
   final SkillManifest manifest;
   final JSInterpreter runtime;
+  final bool usesHostBridge;
 }
 
 /// 技能管理器（单例，懒加载）。
@@ -94,21 +163,74 @@ class SkillManager {
           if (manifest.id.isEmpty) continue;
           final mainFile = File('${e.path}/${manifest.main}');
           if (!await mainFile.exists()) continue;
-          final js = await mainFile.readAsString();
+          final rawJs = await mainFile.readAsString();
+          final adapted = _adaptSkillSource(rawJs);
           final rt = JSInterpreter();
+          // 一代宿主桥：博查这类插件用 host.http / host.time。
+          if (adapted.usesHostBridge) {
+            rt.onMessage('__skillHttp', (dynamic message) async {
+              return _hostHttp(message);
+            });
+            rt.onMessage('__skillTime', (dynamic _) {
+              return DateTime.now().millisecondsSinceEpoch;
+            });
+            rt.onMessage('__skillEnv', (dynamic key) {
+              return ''; // 插件 env 读取：二代暂无等价环境变量，返回空串
+            });
+          }
           try {
             // js_interpreter：eval 执行脚本，定义里面的 run 函数。
-            rt.eval(js);
+            rt.eval(adapted.source);
           } catch (_) {
             continue; // 脚本语法错，跳过这个技能
           }
-          _skills[manifest.id] = _LoadedSkill(manifest, rt);
+          _skills[manifest.id] =
+              _LoadedSkill(manifest, rt, adapted.usesHostBridge);
         } catch (_) {
           // 单个技能损坏不影响其它技能
         }
       }
     } catch (_) {
       // 技能系统整体不可用 = 纯对话模式，不硬凑
+    }
+  }
+
+  /// 一代插件 host.http.request 桥：真正发网络请求，返回响应文本。
+  ///   JS 侧传 {url, method, headers, body}；博查要的是 JSON 字符串响应。
+  Future<String> _hostHttp(dynamic message) async {
+    try {
+      final req = message is Map ? message : <dynamic, dynamic>{};
+      final url = '${req['url'] ?? ''}';
+      if (url.isEmpty) return '';
+      final method = ('${req['method'] ?? 'GET'}').toUpperCase();
+      final headers = <String, String>{};
+      final rawHeaders = req['headers'];
+      if (rawHeaders is Map) {
+        rawHeaders.forEach((k, v) => headers['$k'] = '$v');
+      }
+      final body = req['body'];
+      final uri = Uri.parse(url);
+      late final http.Response resp;
+      if (method == 'POST') {
+        resp = await http
+            .post(uri, headers: headers, body: body?.toString())
+            .timeout(const Duration(seconds: 30));
+      } else if (method == 'PUT') {
+        resp = await http
+            .put(uri, headers: headers, body: body?.toString())
+            .timeout(const Duration(seconds: 30));
+      } else if (method == 'DELETE') {
+        resp = await http
+            .delete(uri, headers: headers)
+            .timeout(const Duration(seconds: 30));
+      } else {
+        resp = await http
+            .get(uri, headers: headers)
+            .timeout(const Duration(seconds: 30));
+      }
+      return resp.body;
+    } catch (e) {
+      return 'ERROR: $e';
     }
   }
 
@@ -132,11 +254,19 @@ class SkillManager {
       // JS 端 JSON.stringify 成字符串，拿到纯字符串直接回传。
       final rt = skill.runtime;
       final paramsJs = jsonEncode(params);
-      final expr = '(function(){'
-          'if (typeof run !== "function") return JSON.stringify({error:"技能未定义 run(params) 函数"});'
-          'var r = run($paramsJs);'
-          'return (typeof r === "string") ? r : JSON.stringify(r);'
-          '})()';
+      // 一代宿主桥插件：run 已被改写成 async，必须 await。
+      // 普通技能：run 是同步的，直接调用。
+      final expr = skill.usesHostBridge
+          ? '(async function(){'
+              'if (typeof run !== "function") return JSON.stringify({error:"技能未定义 run(params) 函数"});'
+              'var r = await run($paramsJs, {});'
+              'return (typeof r === "string") ? r : JSON.stringify(r);'
+              '})()'
+          : '(function(){'
+              'if (typeof run !== "function") return JSON.stringify({error:"技能未定义 run(params) 函数"});'
+              'var r = run($paramsJs);'
+              'return (typeof r === "string") ? r : JSON.stringify(r);'
+              '})()';
       final res = await rt.evalAsyncToDart(expr);
       if (res is String) return res;
       return jsonEncode(res);

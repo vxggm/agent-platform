@@ -58,6 +58,7 @@ import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
+import 'ui/pages/permission_setup_page.dart';
 import 'ui/pages/profile_page.dart';
 import 'ui/pages/settings_page.dart';
 
@@ -252,6 +253,9 @@ class _RootHostState extends State<_RootHost> {
 
   /// 首帧之前先别渲染，避免闪一下占位页。
   bool _booting = true;
+
+  /// 权限引导是否已完成（Android 首次启动先走权限页，再进 API 配置）。
+  bool _permissionsDone = true;
 
   /// 当前思考深度档位。
   ///
@@ -635,12 +639,12 @@ class _RootHostState extends State<_RootHost> {
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
 
-    // 【启动即申请储存权限】主人 2026-12-03 指令，2026-12-04 落地补完。
-    //   Android 11+：跳「所有文件访问」授权页（带包名直达）；
-    //   Android 10-：标准 runtime 弹窗。
-    //   fire-and-forget，绝不 await —— 授权页盖上来时启动流程已完成，
-    //   不会白屏。真源：lib/agent/storage_permission.dart
-    StoragePermission.requestOnBoot();
+    // 【权限引导】Android 首次启动先走权限授权页（存储/终端/沙箱），
+    //   授权完再进 API 配置/对话。非 Android 恒 onboarded=true 直接跳过。
+    //   用户点「已授权，继续」后 markOnboarded，下次不再弹。
+    final permissionsDone = await StoragePermission.isOnboarded();
+    if (!mounted) return;
+    setState(() => _permissionsDone = permissionsDone);
 
     // 账号态：restore 本地 token → 有心跳则拉在线数 → 有钱包则拉余额。
     // 【为什么在 _boot 里而不是每个页面 initState】
@@ -1136,6 +1140,17 @@ class _RootHostState extends State<_RootHost> {
             color: AColors.accent,
           ),
         ),
+      );
+    }
+
+    // 【权限授权页先行】Android 首次启动先走权限页，授权完再进 API 配置/对话。
+    //   非 Android / 已 onboarded 直接进主界面。
+    if (!_permissionsDone) {
+      return PermissionSetupPage(
+        onDone: () {
+          if (!mounted) return;
+          setState(() => _permissionsDone = true);
+        },
       );
     }
 

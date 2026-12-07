@@ -26,6 +26,7 @@ import 'dart:io' show File, Directory, Platform;
 
 import 'package:flutter/foundation.dart';
 
+import 'mcp_client.dart';
 import 'plugin_installer.dart';
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
@@ -177,8 +178,19 @@ class ToolRegistry {
       out.add(_specCreateSkill);
       out.add(_specListSkills);
       out.add(_specDeleteSkill);
+      out.add(_specMcpList);
       if (onPublishPlugin != null) out.add(_specPublishPlugin);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
+      // 【MCP】把已连接 MCP 服务的工具转成 ToolSpec 暴露给模型。
+      for (final t in McpManager.instance.tools) {
+        out.add(ToolSpec.named(
+          name: t.qualifiedName,
+          description: t.description.isEmpty
+              ? 'MCP tool ${t.name} (server ${t.serverId})'
+              : t.description,
+          parametersSchema: t.schemaJson,
+        ));
+      }
     }
     return out;
   }
@@ -373,7 +385,19 @@ class ToolRegistry {
             name: call.name,
             content: await _deleteSkill(a),
           );
+        case 'mcp_list':
+          // 管理入口：列出已连接 MCP 服务及其工具。
+          return ToolResult(id: call.id, name: call.name, content: _mcpList());
         default:
+          // 【MCP 工具分发】mcp__<server>__<tool>
+          if (call.name.startsWith('mcp__')) {
+            final r = await McpManager.instance.call(call.name, a);
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: r ?? '错误：MCP 工具 ${call.name} 不存在或 server 未连接',
+            );
+          }
           return ToolResult(
             id: call.id,
             name: call.name,
@@ -466,6 +490,25 @@ class ToolRegistry {
     if (id.isEmpty) return '错误：skill_id 为空';
     final ok = await PluginInstaller.instance.uninstall(id);
     return ok ? '已卸载技能 $id' : '卸载失败：技能 $id 不存在或路径非法';
+  }
+
+  /// 列出已连接 MCP 服务及其工具。
+  String _mcpList() {
+    final statuses = McpManager.instance.serverStatuses();
+    if (statuses.isEmpty) return '（没有配置 MCP 服务。可在设置里添加本地或远程 MCP server）';
+    final buf = StringBuffer('MCP 服务：\n');
+    for (final s in statuses) {
+      buf.writeln('· ${s['name']} [${s['id']}] — ${s['status']}，${s['tools']} 个工具'
+          '${s['error'] != null && '${s['error']}'.isNotEmpty ? '（${s['error']}）' : ''}');
+    }
+    final tools = McpManager.instance.tools;
+    if (tools.isNotEmpty) {
+      buf.writeln('\n可用 MCP 工具：');
+      for (final t in tools) {
+        buf.writeln('· ${t.qualifiedName} — ${t.description}');
+      }
+    }
+    return buf.toString();
   }
 
   // ---------------- 路径解析 ----------------
@@ -774,7 +817,14 @@ class ToolRegistry {
   static const _specDeleteSkill = ToolSpec(
     'delete_skill',
     'Uninstall/delete a local skill by id.',
-    '{"type":"object","properties":{"skill_id":{"type":"string"}},'
-        '"required":["skill_id"]}',
+    '{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"]}',
+  );
+
+  static const _specMcpList = ToolSpec(
+    'mcp_list',
+    'List connected MCP servers and their available tools. MCP servers expose '
+        'powerful external capabilities (file, web, databases, custom local '
+        'services). Call this to discover mcp__* tools before using them.',
+    '{"type":"object","properties":{}}',
   );
 }

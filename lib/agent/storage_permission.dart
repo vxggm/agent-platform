@@ -15,11 +15,31 @@
 //   用户回来时下次 _start() 自然复查。
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class StoragePermission {
   StoragePermission._();
 
   static const MethodChannel _system = MethodChannel('workspace2/system');
+  static const _keyOnboarded = 'permissions_onboarded_v1';
+
+  /// 是否已经走过权限引导页（存本地，别每次启动都弹）。
+  static Future<bool> isOnboarded() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_keyOnboarded) ?? false;
+  }
+
+  static Future<void> markOnboarded() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_keyOnboarded, true);
+  }
+
+  /// 重置引导（设置里可加入口，重新走权限页）。
+  static Future<void> resetOnboarded() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_keyOnboarded);
+  }
 
   /// 是否已拿到完整储存访问权（桌面/Web 恒 true）。
   static Future<bool> isGranted() async {
