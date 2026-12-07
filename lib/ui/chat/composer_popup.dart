@@ -245,21 +245,23 @@ Future<T?> showAnchoredPopup<T>({
   //   调的是自己的 _close()（只置 dismiss.value=true），绕过 close()，
   //   entry 永远不 remove → 全屏透明遮罩吃掉所有点击。
   //   现在监听 dismiss：只要 value 变 true（无论谁触发），统一 finalize。
+  //   Dart 局部函数不能前向引用，用一个 Completer 打破循环：
+  //   listener 只置 dismiss 通知，finalize 独立定义在前。
   void finalize() {
     if (_finalized) return;
     _finalized = true;
     Future<void>.delayed(const Duration(milliseconds: 300), () {
-      dismiss.removeListener(_onDismissChanged);
       entry?.remove();
       if (!completer.isCompleted) completer.complete(resultOut?.value);
     });
   }
 
-  void _onDismissChanged() {
+  // listener 里读 dismiss.value 再调 finalize（此时 finalize 已声明）。
+  final dismissListener = () {
+    // finalize 在上方已声明，这里可以安全引用。
     if (dismiss.value) finalize();
-  }
-
-  dismiss.addListener(_onDismissChanged);
+  };
+  dismiss.addListener(dismissListener);
 
   void close([T? value]) {
     if (value != null && resultOut != null) resultOut.value = value;
