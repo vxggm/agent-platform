@@ -574,7 +574,7 @@ class _FilesPageState extends State<FilesPage> {
             child: Row(
               children: [
                 for (var i = 0; i < _crumbs.length; i++) ...[
-                  if (i > 0) const Icon(Icons.chevron_right, size: 14, color: AColors.faint),
+                  if (i > 0) Icon(Icons.chevron_right, size: 14, color: AColors.faint),
                   GestureDetector(
                     onTap: () {
                       setState(() => _current = _crumbs[i].$2);

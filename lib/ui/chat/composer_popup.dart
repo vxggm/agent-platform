@@ -232,7 +232,7 @@ Future<T?> showAnchoredPopup<T>({
               behavior: HitTestBehavior.translucent,
               onTap: () {}, // 吃掉点击，不穿透关闭
               child: PopupSpringTransition(
-                anchorRect: anchorRect,
+                anchorRect: resolvedRect,
                 alignment: alignment,
                 dismiss: dismiss,
                 builder: (ctx2, anim) => PopupSurface(

@@ -13,8 +13,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:unified_file_picker/unified_file_picker.dart'
-    show UnifiedFilePickerLocalizations;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -152,9 +150,6 @@ class AgentPlatformApp extends StatelessWidget {
       //   flutter_localizations 里带了 zh 的完整翻译，直接挂上即可，
       //   不需要自己写 SelectionToolbar。
       localizationsDelegates: const [
-        // 【unified_file_picker 0.1.8 要求】不注册这个，文件页/迁移页的
-        // 内置 UI 字符串（面包屑/排序/权限提示）会抛 NoLocalizationError。
-        UnifiedFilePickerLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,

@@ -4,8 +4,8 @@
 //   · 导出 → 选目标目录 → MigrationStore.exportTo() 打 zip（manifest + files/sessions）
 //   · 导入 → 选 zip → MigrationStore.importFrom() 解包 + 重建索引
 // 格式与一代 MigrationExporter 逐字节兼容，一代导出的包能直接导入二代。
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:unified_file_picker/unified_file_picker.dart';
 
 import '../../data/migration_store.dart';
 import '../../theme/theme_store.dart';
@@ -33,13 +33,13 @@ class _MigrationPageState extends State<MigrationPage> {
       _status = '选择导出目录…';
     });
     try {
-      final dirs = await UnifiedFilePicker.pickFolder(context);
-      if (dirs == null || dirs.isEmpty) {
+      final dir = await getDirectoryPath();
+      if (dir == null || dir.isEmpty) {
         if (mounted) setState(() => _busy = false);
         return;
       }
       if (mounted) setState(() => _status = '正在打包会话…');
-      final r = await MigrationStore.exportTo(dirs.first.path);
+      final r = await MigrationStore.exportTo(dir);
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -61,13 +61,13 @@ class _MigrationPageState extends State<MigrationPage> {
       _status = '选择迁移包…';
     });
     try {
-      final files = await UnifiedFilePicker.pickFiles(context);
-      if (files == null || files.isEmpty) {
+      final file = await openFile();
+      if (file == null) {
         if (mounted) setState(() => _busy = false);
         return;
       }
       if (mounted) setState(() => _status = '正在导入…');
-      final r = await MigrationStore.importFrom(files.first.path);
+      final r = await MigrationStore.importFrom(file.path);
       if (!mounted) return;
       setState(() {
         _busy = false;
