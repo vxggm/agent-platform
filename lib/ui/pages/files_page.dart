@@ -212,6 +212,39 @@ class _FilesPageState extends State<FilesPage> {
     _boot();
   }
 
+  /// 算全部工作区统计（有上限，避免巨型工作区把 UI 卡死）。
+  ///
+  /// 【必须是 State 方法】末尾要 setState 刷新 UI。
+  /// 【`_WsStat` 必须是顶层类】Dart 不允许类嵌套声明 ——
+  ///   上一版把 class 塞进本类里，analyze 过了但 kernel_snapshot 炸，
+  ///   8 个平台全挂（run#243 的失败原因）。
+  Future<void> _computeAllStats() async {
+    for (final w in _workspaces) {
+      if (_wsStats.containsKey(w.id)) continue;
+      var files = 0;
+      var bytes = 0;
+      try {
+        final dir = Directory(w.path);
+        if (await dir.exists()) {
+          await for (final e
+              in dir.list(recursive: true, followLinks: false)) {
+            if (e is File) {
+              files++;
+              try {
+                bytes += await e.length();
+              } catch (_) {}
+            }
+            if (files > 2000) break; // 够用了，别把大工作区扫穿
+          }
+        }
+      } catch (_) {}
+      String? title;
+      if (w.sessionId != null) title = await _sessionTitleOf(w.sessionId!);
+      _wsStats[w.id] = _WsStat(files: files, bytes: bytes, title: title);
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _boot() async {
     setState(() => _loading = true);
     try {
@@ -814,9 +847,14 @@ Future<void> _showWorkspacePicker() async {
   if (picked != null && picked != _workspaceId) {
     await _switchWorkspace(picked);
   }
+  }
 }
 
-/// 单个工作区的统计（文件数 / 字节数 / 会话标题）。
+// ============================================================
+// 顶层辅助（注意：`_WsStat` 是类，必须是顶层声明）
+// ============================================================
+
+/// 单个工作区的统计（文件数 / 字节数 / 会话标题）。顶层类。
 class _WsStat {
   _WsStat({required this.files, required this.bytes, this.title});
   final int files;
@@ -825,38 +863,13 @@ class _WsStat {
 }
 
 /// 缓存：工作区 id → 统计。打开选择器时按需算一次。
+///
+/// 【为什么放顶层而不是 State 里】
+///   切换工作区/重建页面时统计不该丢，缓存命中就不必重扫磁盘。
 final Map<String, _WsStat> _wsStats = {};
 
-/// 算全部工作区统计（有上限，避免巨型工作区把 UI 卡死）。
-Future<void> _computeAllStats() async {
-  for (final w in _workspaces) {
-    if (_wsStats.containsKey(w.id)) continue;
-    var files = 0;
-    var bytes = 0;
-    try {
-      final dir = Directory(w.path);
-      if (await dir.exists()) {
-        await for (final e
-            in dir.list(recursive: true, followLinks: false)) {
-          if (e is File) {
-            files++;
-            try {
-              bytes += await e.length();
-            } catch (_) {}
-          }
-          if (files > 2000) break; // 够用了，别把大工作区扫穿
-        }
-      }
-    } catch (_) {}
-    String? title;
-    if (w.sessionId != null) title = await _sessionTitle(w.sessionId!);
-    _wsStats[w.id] = _WsStat(files: files, bytes: bytes, title: title);
-  }
-  if (mounted) setState(() {});
-}
-
-/// 从 SessionStore 索引取会话标题；取不到就返回 null（UI 退回显示 id）。
-Future<String?> _sessionTitle(String sessionId) async {
+/// 从 SessionStore 索引取会话标题；取不到返回 null（UI 退回显示 id）。
+Future<String?> _sessionTitleOf(String sessionId) async {
   try {
     final metas = await SessionStore.list();
     for (final m in metas) {
@@ -1188,7 +1201,6 @@ Widget _toolbar(String wsName) {
       return '';
     }
   }
-}
 
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
