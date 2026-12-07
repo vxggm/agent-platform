@@ -23,6 +23,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../data/config_store.dart';
 import '../../theme/theme_store.dart';
+import '../auto_model_logo.dart';
 import '../chat/reasoning_picker.dart';
 import '../chat/thinking_slider.dart';
 import '../design/q_design.dart';
@@ -160,7 +161,27 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
                       style: TextStyle(fontSize: 12, color: AColors.muted),
                     ),
                   )
-                else
+                else ...[
+                  // 【1:1 照源码 _CurrentModelLine:1763-1865】
+                  // 「模型 <模型名> · <provider>  [配置管理]」
+                  _StaggeredReveal(
+                    animation: _entry,
+                    index: 1,
+                    child: _CurrentModelLine(
+                      modelName: () {
+                        final cur = widget.profiles.where(
+                            (p) => p.name == widget.activeName);
+                        if (cur.isEmpty) return '';
+                        final m = cur.first.config.model;
+                        return m.isEmpty ? '未选模型' : m;
+                      }(),
+                      providerName: widget.activeName ?? '',
+                      onManageClick: () {
+                        Navigator.of(context).pop();
+                        widget.onManage?.call();
+                      },
+                    ),
+                  ),
                   Flexible(
                     child: ListView.separated(
                       shrinkWrap: true,
@@ -171,7 +192,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
                         final p = widget.profiles[i];
                         return _StaggeredReveal(
                           animation: _entry,
-                          index: i,
+                          index: 2 + i,
                           child: _ProviderRow(
                             profile: p,
                             active: p.name == widget.activeName,
@@ -291,7 +312,7 @@ class _StaggeredReveal extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final start = (index.clamp(0, 8) * 0.055).toDouble();
+    final start = (index.clamp(0, 16) * 0.055).toDouble();
     return AnimatedBuilder(
       animation: animation,
       child: child,
@@ -416,16 +437,25 @@ class _SmoothExpandCollapseState extends State<_SmoothExpandCollapse>
 
 /// 箭头旋转（真源 _AnimatedChevron:2495-2515，260ms easeOutBack）。
 class _AnimatedChevron extends StatelessWidget {
-  const _AnimatedChevron({required this.expanded, this.size = 16});
+  const _AnimatedChevron({
+    required this.expanded,
+    this.size = 16,
+    this.color,
+  });
   final bool expanded;
   final double size;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) => AnimatedRotation(
         turns: expanded ? 0.5 : 0,
         duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutBack,
-        child: Icon(Icons.keyboard_arrow_down, size: size, color: AColors.muted),
+        child: Icon(
+          Icons.keyboard_arrow_down,
+          size: size,
+          color: color ?? AColors.muted,
+        ),
       );
 }
 
@@ -433,6 +463,9 @@ class _AnimatedChevron extends StatelessWidget {
 // provider（方案）行 + 模型家族
 // ============================================================
 
+/// 1:1 照源码 AgentModelProviderRow:1372-1640。
+/// horizontal:8 / vertical:3 / minHeight 22 / 圆角6 / Logo 16dp /
+/// bodySmall w600 / 展开时 onSurface .06 底 + outlineVariant 描边。
 class _ProviderRow extends StatelessWidget {
   const _ProviderRow({
     required this.profile,
@@ -458,95 +491,88 @@ class _ProviderRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final models = profile.effectiveModels;
     final families = _groupFamilies(models);
+    final hasMultiple = models.length > 1;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _TactilePress(
-          scale: 0.975,
+          scale: 0.96,
           haptic: true,
-          onTap: models.length > 1 ? onToggle : () {
-            if (models.isNotEmpty) onPick(profile.config.model.isEmpty ? models.first : profile.config.model);
-          },
+          onTap: hasMultiple
+              ? onToggle
+              : () {
+                  if (models.isNotEmpty) {
+                    onPick(profile.config.model.isEmpty
+                        ? models.first
+                        : profile.config.model);
+                  } else {
+                    onToggle();
+                  }
+                },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
               color: active
                   ? AColors.accent.withValues(alpha: 0.10)
-                  : (expanded ? AColors.surfaceAlt : Colors.transparent),
-              borderRadius: BorderRadius.circular(10),
+                  : expanded
+                      ? AColors.ink.withValues(alpha: 0.06)
+                      : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: expanded && !active
-                    ? AColors.line
+                    ? AColors.line.withValues(alpha: 0.35)
                     : Colors.transparent,
               ),
             ),
-            child: Row(
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: AColors.accentSoft,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    profile.name.characters.first,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AColors.accent,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 22),
+              child: Row(
+                children: [
+                  // 源码用 ProviderLogo(16dp)，我们用 AutoModelLogo 同尺寸
+                  AutoModelLogo(name: profile.config.model, size: 16),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      profile.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: active ? AColors.accent : AColors.ink,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        profile.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: active ? AColors.accent : AColors.ink,
-                        ),
+                  const SizedBox(width: 4),
+                  if (hasMultiple) ...[
+                    Text(
+                      '${models.length}',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight:
+                            expanded ? FontWeight.w600 : FontWeight.normal,
+                        color: expanded ? AColors.accent : AColors.muted,
                       ),
-                      Text(
-                        profile.config.model.isEmpty ? '未选模型' : profile.config.model,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: AColors.muted),
-                      ),
-                    ],
-                  ),
-                ),
-                if (models.length > 1) ...[
-                  Text(
-                    '${models.length}',
-                    style: TextStyle(fontSize: 11, color: AColors.muted),
-                  ),
-                  const SizedBox(width: 2),
-                  _AnimatedChevron(expanded: expanded),
-                ] else if (active)
-                  Icon(Icons.check, size: 14, color: AColors.accent),
-              ],
+                    ),
+                    const SizedBox(width: 2),
+                    _AnimatedChevron(
+                      expanded: expanded,
+                      size: 14,
+                      color: expanded ? AColors.accent : AColors.muted,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
-        if (models.length > 1)
+        if (hasMultiple)
           _SmoothExpandCollapse(
             expanded: expanded,
-            child: Container(
-              margin: const EdgeInsets.only(left: 14, top: 2, bottom: 4),
-              decoration: BoxDecoration(
-                border: Border(left: BorderSide(color: AColors.accent.withValues(alpha: 0.24), width: 1.5)),
-              ),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 12, top: 1, bottom: 2),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -570,35 +596,130 @@ class _ProviderRow extends StatelessWidget {
     );
   }
 
-  /// 照真源 _modelFamilyOf：按 id 前缀分组。
+  /// 照源码 _modelFamilies:1751-1760：按 id 前缀分组，未匹配归「其他」。
   static List<(String, List<String>)> _groupFamilies(List<String> models) {
-    const rules = <(String, String)>[
-      (r'^(gpt|o[134])', 'GPT'),
-      (r'^claude', 'Claude'),
-      (r'^gemini', 'Gemini'),
-      (r'^deepseek', 'DeepSeek'),
-      (r'^llama', 'Llama'),
-      (r'^qwen', 'Qwen'),
-      (r'^glm', 'GLM'),
-      (r'^kimi', 'Kimi'),
-      (r'^doubao', 'Doubao'),
-      (r'^minimax', 'MiniMax'),
-    ];
     final out = <String, List<String>>{};
-    String familyOf(String id) {
-      final lower = id.toLowerCase();
-      for (final (pattern, label) in rules) {
-        if (RegExp(pattern).hasMatch(lower)) return label;
-      }
-      return '其他';
-    }
     for (final m in models) {
-      out.putIfAbsent(familyOf(m), () => []).add(m);
+      final family = _modelFamilyOf(m) ?? '其他';
+      out.putIfAbsent(family, () => []).add(m);
     }
     return out.entries.map((e) => (e.key, e.value)).toList();
   }
 }
 
+/// 照源码 _modelFamilyOf:1728-1748（规则一字不差）。
+String? _modelFamilyOf(String modelId) {
+  const rules = <(String, String)>[
+    (r'^(gpt|o[134])', 'GPT'),
+    (r'^claude', 'Claude'),
+    (r'^gemini', 'Gemini'),
+    (r'^deepseek', 'DeepSeek'),
+    (r'^llama', 'Llama'),
+    (r'^qwen', 'Qwen'),
+    (r'^glm', 'GLM'),
+    (r'^kimi', 'Kimi'),
+    (r'^doubao', 'Doubao'),
+    (r'^minimax', 'MiniMax'),
+  ];
+  final lower = modelId.toLowerCase();
+  for (final (pattern, label) in rules) {
+    if (RegExp(pattern).hasMatch(lower)) return label;
+  }
+  return null;
+}
+
+/// 1:1 照源码 _CurrentModelLine:1763-1865：
+/// 「模型」小标签 + 模型名(primary w600) + · + provider名 + [配置管理] 胶囊。
+class _CurrentModelLine extends StatelessWidget {
+  const _CurrentModelLine({
+    required this.modelName,
+    required this.providerName,
+    required this.onManageClick,
+  });
+
+  final String modelName;
+  final String providerName;
+  final VoidCallback onManageClick;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 30),
+        child: Row(
+          children: [
+            Text(
+              '模型',
+              style: TextStyle(fontSize: 10.5, color: AColors.muted),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    flex: 3,
+                    child: Text(
+                      modelName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AColors.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '·',
+                    style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    flex: 1,
+                    child: Text(
+                      providerName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: AColors.muted),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            _TactilePress(
+              scale: 0.94,
+              haptic: true,
+              onTap: onManageClick,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AColors.accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '配置管理',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: AColors.accent,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 1:1 照源码 _ModelFamilyRow:1650-1725。
+/// horizontal:8 / vertical:2 / minHeight 20 / 圆角5 / labelSmall /
+/// 展开 primary .08 底，chevron 12dp。
 class _FamilySection extends StatelessWidget {
   const _FamilySection({
     required this.profile,
@@ -638,27 +759,42 @@ class _FamilySection extends StatelessWidget {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: open ? AColors.accent.withValues(alpha: 0.08) : Colors.transparent,
-                borderRadius: BorderRadius.circular(6),
+                color: open
+                    ? AColors.accent.withValues(alpha: 0.08)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
               ),
-              child: Row(
-                children: [
-                  Text(
-                    family,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: open ? AColors.accent : AColors.inkSoft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 20),
+                child: Row(
+                  children: [
+                    Text(
+                      family,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: open ? AColors.accent : AColors.ink,
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  Text('${modelIds.length}',
-                      style: TextStyle(fontSize: 11, color: AColors.muted)),
-                  const SizedBox(width: 2),
-                  _AnimatedChevron(expanded: open, size: 13),
-                ],
+                    const Spacer(),
+                    Text(
+                      '${modelIds.length}',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: open ? FontWeight.w600 : FontWeight.normal,
+                        color: open ? AColors.accent : AColors.muted,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    _AnimatedChevron(
+                      expanded: open,
+                      size: 12,
+                      color: open ? AColors.accent : AColors.muted,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -666,7 +802,7 @@ class _FamilySection extends StatelessWidget {
         _SmoothExpandCollapse(
           expanded: open,
           child: Padding(
-            padding: const EdgeInsets.only(left: 14),
+            padding: const EdgeInsets.only(left: 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -731,6 +867,8 @@ class _ModelNameRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 1:1 照源码 _ModelNameRow:1867-1934：
+    // horizontal:8 / vertical:1 / minHeight 20 / 圆角5 / labelSmall / check 11dp
     return _TactilePress(
       scale: 0.96,
       haptic: true,
@@ -739,11 +877,13 @@ class _ModelNameRow extends StatelessWidget {
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
         width: double.infinity,
-        constraints: const BoxConstraints(minHeight: 26),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        constraints: const BoxConstraints(minHeight: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
         decoration: BoxDecoration(
-          color: selected ? AColors.accent.withValues(alpha: 0.12) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
+          color: selected
+              ? AColors.accent.withValues(alpha: 0.12)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(5),
         ),
         child: Row(
           children: [
@@ -753,14 +893,16 @@ class _ModelNameRow extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 10.5,
                   fontWeight: selected ? FontWeight.bold : FontWeight.normal,
                   color: selected ? AColors.accent : AColors.ink,
                 ),
               ),
             ),
-            if (selected)
-              Icon(Icons.check, size: 12, color: AColors.accent),
+            if (selected) ...[
+              const SizedBox(width: 4),
+              Icon(Icons.check, size: 11, color: AColors.accent),
+            ],
           ],
         ),
       ),
