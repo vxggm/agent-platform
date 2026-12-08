@@ -1,4 +1,4 @@
-// 浏览器驱动实现 —— 安卓走系统 WebView（MethodChannel），桌面走 CDP 占位。
+// 浏览器驱动 —— 安卓走系统 WebView（MethodChannel），桌面/macOS 走 CDP。
 // 控制层 JS 脚本在 browser_control.dart（照二代 RuntimeBrowserAutomationController）。
 library;
 
@@ -7,85 +7,138 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 import 'browser_control.dart' show BrowserDriver;
+import 'cdp_client.dart' show CdpEndpoint, CdpSession, CdpTarget;
 
-/// 安卓系统 WebView 驱动（离屏内核，MethodChannel workspace2/browser）。
+/// 安卓系统 WebView 驱动（离屏，MethodChannel workspace2/browser）。
 class AndroidWebViewDriver implements BrowserDriver {
   AndroidWebViewDriver() : _ch = const MethodChannel('workspace2/browser');
   final MethodChannel _ch;
 
   @override
   bool get available => !kIsWeb && Platform.isAndroid;
+  @override
+  Future<String> navigate(String url) async =>
+      await _ch.invokeMethod<String>('navigate', {'url': url}) ?? 'OK';
+  @override
+  Future<void> navigateBack() async =>
+      await _ch.invokeMethod<void>('navigateBack');
+  @override
+  Future<void> close() async => await _ch.invokeMethod<void>('close');
+  @override
+  Future<void> closeAll() async => await _ch.invokeMethod<void>('closeAll');
+  @override
+  Future<String> tabs(String action, {String? url, int? index}) async =>
+      await _ch.invokeMethod<String>('tabs', {
+        'action': action,
+        if (url != null) 'url': url,
+        if (index != null) 'index': index,
+      }) ?? '[]';
+  @override
+  Future<Object?> runJavaScript(String script,
+      {bool returningResult = false}) async {
+    return _ch.invokeMethod<Object?>('runJavaScript', {
+      'script': script, 'returningResult': returningResult,
+    });
+  }
+}
+
+/// 桌面 CDP 驱动 —— chrome-headless-shell（Windows/macOS/Linux）。
+class DesktopCdpDriver implements BrowserDriver {
+  DesktopCdpDriver({this.port = 9222});
+  final int port;
+  late final CdpEndpoint _endpoint = CdpEndpoint(port);
+  CdpSession? _session;
+  String _targetId = '';
+
+  @override
+  bool get available => !kIsWeb &&
+      (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  Future<CdpSession> _ensure() async {
+    if (_session != null) return _session!;
+    final targets = await _endpoint.listTargets();
+    final CdpTarget target;
+    if (targets.isNotEmpty) {
+      target = targets.first;
+    } else {
+      final t = await _endpoint.newTarget(url: 'about:blank');
+      if (t == null) {
+        throw StateError('CDP 标签创建失败：headless-shell 未启动（下载环境安装后需先启动）');
+      }
+      target = t;
+    }
+    _targetId = target.id;
+    _session = await CdpSession.connect(target.webSocketDebuggerUrl);
+    return _session!;
+  }
 
   @override
   Future<String> navigate(String url) async {
-    final r = await _ch.invokeMethod<String>('navigate', {'url': url});
-    return r ?? 'OK';
+    final s = await _ensure();
+    await s.call('Page.navigate', {'url': url});
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return url;
   }
 
   @override
   Future<void> navigateBack() async {
-    await _ch.invokeMethod<void>('navigateBack');
+    final s = await _ensure();
+    await s.call('Runtime.evaluate', {'expression': 'history.back()'});
   }
 
   @override
   Future<void> close() async {
-    await _ch.invokeMethod<void>('close');
+    if (_targetId.isNotEmpty) await _endpoint.closeTarget(_targetId);
+    _session?.close();
+    _session = null;
+    _targetId = '';
   }
 
   @override
   Future<void> closeAll() async {
-    await _ch.invokeMethod<void>('closeAll');
+    for (final t in await _endpoint.listTargets()) {
+      await _endpoint.closeTarget(t.id);
+    }
+    _session?.close();
+    _session = null;
   }
 
   @override
   Future<String> tabs(String action, {String? url, int? index}) async {
-    final r = await _ch.invokeMethod<String>('tabs', {
-      'action': action,
-      if (url != null) 'url': url,
-      if (index != null) 'index': index,
-    });
-    return r ?? '[]';
+    final targets = await _endpoint.listTargets();
+    switch (action) {
+      case 'list':
+        return '[' + targets.map((t) =>
+          '{"sessionId":"${t.id}","url":"${t.url}"}').join(',') + ']';
+      case 'create':
+        return (await _endpoint.newTarget(url: url))?.id ?? '';
+      case 'select':
+        if (index != null && index < targets.length) {
+          await _endpoint.activate(targets[index].id);
+          _session = null;
+          return targets[index].id;
+        }
+        return '';
+      case 'close':
+        if (index != null && index < targets.length) {
+          await _endpoint.closeTarget(targets[index].id);
+        }
+        return 'OK';
+      default:
+        return 'OK';
+    }
   }
 
   @override
   Future<Object?> runJavaScript(String script,
       {bool returningResult = false}) async {
-    return _ch.invokeMethod<Object?>('runJavaScript', {
-      'script': script,
-      'returningResult': returningResult,
-    });
+    final s = await _ensure();
+    if (returningResult) return s.evaluate(script);
+    await s.evaluate(script);
+    return 'OK';
   }
 }
 
-/// 桌面 CDP 驱动占位 —— 下载环境装上 chrome-headless-shell 后启用。
-/// 现在返回明确提示，不崩、不悬空。
-class DesktopCdpDriver implements BrowserDriver {
-  DesktopCdpDriver({this.binaryPath});
-  final String? binaryPath;
-
-  @override
-  bool get available => false; // 装上 headless-shell 后改 true
-
-  @override
-  Future<String> navigate(String url) async => _notReady();
-  @override
-  Future<void> navigateBack() async => _notReady();
-  @override
-  Future<void> close() async => _notReady();
-  @override
-  Future<void> closeAll() async => _notReady();
-  @override
-  Future<String> tabs(String action, {String? url, int? index}) async =>
-      _notReady();
-  @override
-  Future<Object?> runJavaScript(String script,
-      {bool returningResult = false}) async => _notReady();
-
-  Never _notReady() => throw StateError(
-      '桌面浏览器内核未就绪：请在「设置 → 下载环境」安装 Chrome Headless Shell');
-}
-
-/// 按平台选驱动。
 BrowserDriver createBrowserDriver() {
   if (!kIsWeb && Platform.isAndroid) return AndroidWebViewDriver();
   return DesktopCdpDriver();
