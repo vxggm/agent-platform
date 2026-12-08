@@ -84,7 +84,7 @@ Future<GrepResult> grepCode({
             .replaceAll('.', r'\.')
             .replaceAll('*', '.*')
             .replaceAll('?', '.') +
-        '$',
+        r'$',
     caseSensitive: false,
   );
 

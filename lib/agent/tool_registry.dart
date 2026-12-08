@@ -29,6 +29,7 @@ import 'package:flutter/foundation.dart';
 import 'mcp_client.dart';
 import 'memory_store.dart';
 import 'proot_terminal.dart' show ProotTerminal;
+import 'persistent_shell.dart' show PersistentShell;
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'tool_types.dart';
