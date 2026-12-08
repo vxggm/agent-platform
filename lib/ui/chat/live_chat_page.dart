@@ -438,12 +438,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
   }
 
   Future<void> _openToolsSheet(ChatController c) async {
-    // 【2026-12-06 修「加号终端一直提示没下载环境」】
-    //   原来写死 false，现在读真实执行器可用性：
-    //     Android = ProotTerminal.isAvailable（rootfs 装没装）
-    //     桌面   = DesktopShellExecutor.isAvailable（恒 true）
-    final term = c.agentRegistry?.terminal;
-    final terminalAvailable = term?.isAvailable ?? false;
+    // 【2026-12-09】终端控制入口已移到顶栏，加号面板不再需要 terminalAvailable。
     // 【2026-12-07】锚定模式与底部 sheet 模式的关闭方式不同：
     //   锚定浮层不是路由，Navigator.pop 会误关整页（黑屏）。
     //   这里用 showChatToolsSheet 返回值 + 统一 _closeTools 处理。
@@ -451,7 +446,6 @@ class _LiveChatPageState extends State<LiveChatPage> {
     _toolsDismiss = ValueNotifier<bool>(false);
     await showChatToolsSheet(
       context,
-      terminalAvailable: terminalAvailable,
       anchor: _toolsAnchor,
       dismissOut: _toolsDismiss,
       actions: ChatToolsActions(
@@ -489,14 +483,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
         workspaceLabel: c.hasCustomWorkspace
             ? (c.workspacePath ?? '自定义工作区')
             : '默认会话工作区（点此可换）',
-        // 【2026-12-06 修「终端控制点不开」】
-        //   onOpenTerminal 一直没传（null），点了没反应。
-        //   现在 push TerminalPage：持久化模式下它自己接管常驻 shell，
-        //   backend 传 null（TerminalPage 已改可选）。
-        onOpenTerminal: () {
-          _closeTools();
-          _openTerminalPage(c);
-        },
+        // 【2026-12-09】加号面板不再放终端入口（顶栏已有快捷按钮）。
         // 【显示时间戳开关】
         showTimestamp: _showTimestamp,
         onShowTimestampChanged: (v) {

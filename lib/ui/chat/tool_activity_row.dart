@@ -159,8 +159,30 @@ class ToolPresentation {
         return Icons.checklist_outlined;
       case 'ask_user':
         return Icons.help_outline;
-      case 'terminal_screen':
+      case 'get_terminal_session_screen':
+      case 'terminal_observe':
         return Icons.screenshot_outlined;
+      case 'create_terminal_session':
+      case 'close_terminal_session':
+      case 'input_in_terminal_session':
+      case 'execute_hidden_terminal_command':
+        return Icons.terminal;
+      case 'grep_code':
+        return Icons.search;
+      case 'toast':
+      case 'send_notification':
+        return Icons.notifications_outlined;
+      case 'set_clipboard_text':
+        return Icons.copy;
+      case 'capture_screenshot':
+        return Icons.screenshot_outlined;
+      case 'device_info':
+        return Icons.phone_android;
+      case 'start_app':
+      case 'stop_app':
+      case 'uninstall_app':
+      case 'list_installed_apps':
+        return Icons.apps;
       default:
         return Icons.build_outlined;
     }
@@ -170,7 +192,38 @@ class ToolPresentation {
   ///   UI 显示给主人时翻译成中文，未知工具原样显示。
   static const _zhNames = <String, String>{
     'terminal': '终端',
-    'terminal_screen': '读取终端',
+    'create_terminal_session': '新建终端会话',
+    'close_terminal_session': '关闭终端会话',
+    'get_terminal_session_screen': '读取终端',
+    'terminal_observe': '观察终端',
+    'input_in_terminal_session': '终端输入',
+    'execute_hidden_terminal_command': '终端命令',
+    'get_terminal_info': '终端信息',
+    'grep_code': '搜索代码',
+    'toast': '提示',
+    'set_clipboard_text': '复制到剪贴板',
+    'send_notification': '发通知',
+    'modify_system_setting': '改系统设置',
+    'get_system_setting': '读系统设置',
+    'uninstall_app': '卸载应用',
+    'list_installed_apps': '应用列表',
+    'start_app': '启动应用',
+    'stop_app': '停止应用',
+    'get_notifications': '读取通知',
+    'get_app_usage_time': '应用使用时长',
+    'get_device_location': '设备定位',
+    'device_info': '设备信息',
+    'capture_screenshot': '截图',
+    'create_new_chat': '新建对话',
+    'switch_chat': '切换对话',
+    'delete_chat': '删除对话',
+    'update_chat_title': '重命名对话',
+    'list_chats': '对话列表',
+    'find_chat': '查找对话',
+    'get_chat_messages': '读对话消息',
+    'get_chat_messages_range': '读对话消息区间',
+    'chat_send_message': '发对话消息',
+    'agent_status': '助手状态',
     'read_file': '读取文件',
     'write_file': '写入文件',
     'edit_file': '编辑文件',

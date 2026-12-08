@@ -1032,6 +1032,38 @@ Rules:
     return map;
   }
 
+  /// 【2026-12-09 兼容 workbuddy/kami 类网关】一条消息展开成多条 wire 消息。
+  ///
+  /// 为什么必须展开：OpenAI 协议要求 assistant 的每条 tool_calls 后面紧跟一条
+  /// `role:tool, tool_call_id, content` 结果消息。二代把工具调用和结果塞在
+  /// 同一个 ToolPart 里（output 字段），_toWireMessage 只吐了 tool_calls，
+  /// 把 role:tool 丢了 —— 下一轮回放历史时网关校验「工具记录不完整」直接 400。
+  /// （AgentLoop 当前轮内是配对的，问题只出在**跨轮历史回放**。）
+  List<Map<String, dynamic>> _toWireMessages(
+    ChatMessage m, {
+    bool includeImages = true,
+  }) {
+    final base = _toWireMessage(m, includeImages: includeImages);
+    final tools = m.message.parts.whereType<ToolPart>().toList();
+    if (tools.isEmpty || m.systemNotice || base['role'] != 'assistant') {
+      return [base];
+    }
+    final out = <Map<String, dynamic>>[base];
+    for (final t in tools) {
+      // 工具结果展平成纯文本（ToolPart.output 只会是 TextPart）。
+      final resultText = t.output
+          .whereType<TextPart>()
+          .map((p) => p.text)
+          .join('\n');
+      out.add({
+        'role': 'tool',
+        'tool_call_id': t.toolCallId,
+        'content': resultText.isEmpty ? '(no result)' : resultText,
+      });
+    }
+    return out;
+  }
+
   /// 发起一轮助手回复（建占位 + 订阅流 + 收尾）。
   ///
   /// 【为什么抽出来】
@@ -1255,7 +1287,7 @@ Rules:
         {'role': 'user', 'content': memWire.textContent},
       for (final m in _messages)
         if (m.id != assistantId && (!hasLastUser || m.id != lastUserMsg.id))
-          _toWireMessage(m, includeImages: false),
+          ..._toWireMessages(m, includeImages: false),
     ];
 
     final loop = AgentLoop(

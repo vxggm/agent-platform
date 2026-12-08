@@ -347,6 +347,20 @@ class PersistentShell {
     return s.run(command, timeoutMs: timeoutMs);
   }
 
+  /// 【2026-12-09】读某会话的输出缓冲快照（terminal_screen / observe 用）。
+  String screenOf(String sessionId) {
+    final s = _sessions[sessionId];
+    return s?.snapshot ?? '';
+  }
+
+  /// 【2026-12-09】向某会话注入原始输入（不取结果，terminal_input 用）。
+  Future<bool> inputInto(String sessionId, String data) async {
+    final s = _sessions[sessionId];
+    if (s == null) return false;
+    s.write(data);
+    return true;
+  }
+
   /// 启动当前会话（幂等）。兼容旧调用点。
   Future<bool> ensureStarted(
     SharedTerminal shared, {

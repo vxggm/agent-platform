@@ -12,7 +12,8 @@
 //
 // 【我们的功能映射】
 //   输入：文件 / 照片 / 拍照
-//   上下文与能力：工作区文件(跳文件管理) / 任务规划 / 终端控制
+//   上下文与能力：工作区文件(跳文件管理) / 任务规划 / 记忆
+//   （终端控制入口 2026-12-09 移到顶栏快捷按钮，不再放这里）
 //   扩展：搜索消息 / 显示时间戳 / 绑定工作区 / 清除聊天记录
 import 'dart:async';
 
@@ -30,7 +31,6 @@ class ChatToolsActions {
     this.onPickImages,
     this.onPickFiles,
     this.onTakePhoto,
-    this.onOpenTerminal,
     this.onOpenPlan,
     this.onOpenMemory,
     this.onBindWorkspace,
@@ -45,7 +45,6 @@ class ChatToolsActions {
   final VoidCallback? onPickImages;
   final VoidCallback? onPickFiles;
   final VoidCallback? onTakePhoto;
-  final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
   final VoidCallback? onOpenMemory;
   final VoidCallback? onBindWorkspace;
@@ -61,7 +60,6 @@ class ChatToolsActions {
 Future<void> showChatToolsSheet(
   BuildContext context, {
   required ChatToolsActions actions,
-  required bool terminalAvailable,
   List<(String, String)> plan = const [],
   Rect? anchor,
   ValueNotifier<bool>? dismissOut,
@@ -80,7 +78,6 @@ Future<void> showChatToolsSheet(
       maxHeight: 420,
       builder: (ctx, anim, dismiss) => _ToolsSheet(
         actions: actions,
-        terminalAvailable: terminalAvailable,
         plan: plan,
         dismiss: dismiss,
         transition: anim,
@@ -93,7 +90,6 @@ Future<void> showChatToolsSheet(
     isScrollControlled: true,
     builder: (ctx) => _ToolsSheet(
       actions: actions,
-      terminalAvailable: terminalAvailable,
       plan: plan,
     ),
   );
@@ -102,14 +98,12 @@ Future<void> showChatToolsSheet(
 class _ToolsSheet extends StatefulWidget {
   const _ToolsSheet({
     required this.actions,
-    required this.terminalAvailable,
     required this.plan,
     this.dismiss,
     this.transition,
   });
 
   final ChatToolsActions actions;
-  final bool terminalAvailable;
   final List<(String, String)> plan;
   final ValueNotifier<bool>? dismiss;
   final Animation<double>? transition;
@@ -238,16 +232,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
             accent: true,
             action: a.onOpenPlan,
           ),
-          _menuRow(
-            index: 3,
-            icon: Icons.terminal_outlined,
-            title: '终端控制',
-            subtitle: widget.terminalAvailable
-                ? '打开 proot 终端（与 AI 共享）'
-                : '未安装 proot 环境，去「下载环境」安装',
-            badgeText: widget.terminalAvailable ? null : '未装',
-            action: widget.terminalAvailable ? a.onOpenTerminal : null,
-          ),
+          // 【2026-12-09】终端控制入口已移到顶栏快捷按钮，加号面板不再重复。
           _menuRow(
             index: 4,
             icon: Icons.psychology_outlined,

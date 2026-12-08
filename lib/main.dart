@@ -30,6 +30,7 @@ import 'ui/pages/terminal_settings_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
+import 'agent/chat_manager_bridge.dart';
 import 'data/app_log.dart';
 import 'data/workspace_store.dart';
 import 'data/config_store.dart';
@@ -233,7 +234,7 @@ class _RootHost extends StatefulWidget {
   State<_RootHost> createState() => _RootHostState();
 }
 
-class _RootHostState extends State<_RootHost> {
+class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   /// 当前 AI 配置。冷启动时从 ConfigStore 读回——这是「每次进入都要重配」的修复点。
   ///
   /// ⚠ 绝不在这里写死任何 apiKey（= 主人的铁律）。
@@ -868,6 +869,7 @@ class _RootHostState extends State<_RootHost> {
           toolchainDir: toolchainDir,
           onPublishPlugin: _aiPublishPlugin,
           onManageMarketApp: _aiManageMarketApp,
+          chatManager: this,
           terminal: proot,
         )..registerScreenControl(ScreenControlTool.create()));
         appLog.i('agent',
@@ -879,6 +881,7 @@ class _RootHostState extends State<_RootHost> {
           toolchainDir: toolchainDir,
           onPublishPlugin: _aiPublishPlugin,
           onManageMarketApp: _aiManageMarketApp,
+          chatManager: this,
           terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));
         appLog.i('agent', 'Agent 已接入（桌面 shell, ws=$workspaceRoot）');
@@ -973,6 +976,184 @@ class _RootHostState extends State<_RootHost> {
     } else {
       await _reloadSessions();
     }
+  }
+
+  // ============================================================
+  // ChatManagerBridge 实现（2026-12-09，给 AI 的 chat_* 工具用）
+  // ============================================================
+
+  /// 待切会话 id：AI 调 chat_switch 时只记录，本轮收尾后再真正切换，
+  /// 避免流式输出中被换掉导致 UI 错乱。
+  String? _pendingSwitchSessionId;
+
+  /// 按 id 或标题解析会话（精确 id 优先，再精确标题，再模糊标题）。
+  SessionMeta? _resolveChat(String idOrTitle) {
+    final q = idOrTitle.trim();
+    if (q.isEmpty) return null;
+    for (final s in _sessions) {
+      if (s.id == q) return s;
+    }
+    for (final s in _sessions) {
+      if (s.title == q) return s;
+    }
+    for (final s in _sessions) {
+      if (s.title.contains(q)) return s;
+    }
+    return null;
+  }
+
+  @override
+  Future<String> newChat({String? title}) async {
+    await _chat?.flush();
+    final cfg = _config ?? _emptyConfig;
+    final next = ChatController(
+      config: cfg,
+      title: (title == null || title.trim().isEmpty) ? null : title.trim(),
+    );
+    if (title != null && title.trim().isNotEmpty) {
+      next.lockTitle(title.trim());
+    }
+    _attachAgent(next);
+    if (!mounted) return '已新建会话，但界面已销毁';
+    setState(() => _chat = next);
+    await _reloadSessions();
+    return '已新建会话：${next.sessionId}（${next.sessionTitle}）';
+  }
+
+  @override
+  Future<String> switchChat(String idOrTitle) async {
+    final target = _resolveChat(idOrTitle);
+    if (target == null) return '错误：找不到会话「$idOrTitle」';
+    if (_chat?.sessionId == target.id) return '当前已经是会话「${target.title}」';
+    // 延后提交：本轮 Agent 收尾后再切。
+    _pendingSwitchSessionId = target.id;
+    return '已安排切换到会话「${target.title}」（${target.id}），本轮回复结束后生效。';
+  }
+
+  /// 本轮收尾后执行挂起的切换（由 ChatController 收尾回调无法直接拿到，
+  /// 退而求其次：在 UI 下一次 build 时检查。见 [_maybeApplyPendingSwitch]）。
+  void _maybeApplyPendingSwitch() {
+    final id = _pendingSwitchSessionId;
+    if (id == null || !mounted) return;
+    if (_chat?.isBusy ?? false) return; // 还在流式，等下一帧
+    _pendingSwitchSessionId = null;
+    final target = _sessions.firstWhere(
+      (s) => s.id == id,
+      orElse: () => SessionMeta(
+        id: id, title: id, updatedAt: DateTime.now(),
+        messageCount: 0, preview: '',
+      ),
+    );
+    unawaited(_openSession(target.id, target.title));
+  }
+
+  @override
+  Future<String> deleteChat(String idOrTitle) async {
+    final target = _resolveChat(idOrTitle);
+    if (target == null) return '错误：找不到会话「$idOrTitle」';
+    await _deleteSession(target.id);
+    return '已删除会话「${target.title}」（${target.id}）';
+  }
+
+  @override
+  Future<String> renameChat(String idOrTitle, String newTitle) async {
+    final target = _resolveChat(idOrTitle);
+    if (target == null) return '错误：找不到会话「$idOrTitle」';
+    final t = newTitle.trim();
+    if (t.isEmpty) return '错误：new_title 为空';
+    if (_chat?.sessionId == target.id && _chat != null) {
+      _chat!.lockTitle(t);
+      await _chat!.flush();
+    } else {
+      await SessionStore.renameSession(target.id, t);
+    }
+    await _reloadSessions();
+    return '已把会话「${target.title}」改名为「$t」';
+  }
+
+  @override
+  Future<List<ChatSummary>> listChats() async {
+    final metas = await SessionStore.list();
+    return metas
+        .map((m) => ChatSummary(
+              id: m.id,
+              title: m.title,
+              updatedAt: m.updatedAt,
+              messageCount: m.messageCount,
+              preview: m.preview,
+              isCurrent: m.id == _chat?.sessionId,
+            ))
+        .toList();
+  }
+
+  @override
+  Future<List<ChatSummary>> findChat(String query) async {
+    final all = await listChats();
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return all;
+    return all
+        .where((s) =>
+            s.id.toLowerCase().contains(q) || s.title.toLowerCase().contains(q))
+        .toList();
+  }
+
+  @override
+  Future<List<ChatMessageView>> getMessages(String idOrTitle) async {
+    final target = _resolveChat(idOrTitle) ??
+        (_chat != null
+            ? SessionMeta(
+                id: _chat!.sessionId,
+                title: _chat!.sessionTitle,
+                updatedAt: DateTime.now())
+            : null);
+    if (target == null) return const [];
+    final stored = await SessionStore.loadMessages(target.id);
+    return stored
+        .map((m) => ChatMessageView(
+              id: m.id,
+              role: m.message.role.value,
+              content: m.content,
+              createdAt: m.message.createdAt,
+            ))
+        .toList();
+  }
+
+  @override
+  Future<List<ChatMessageView>> getMessagesRange(
+    String idOrTitle,
+    int start,
+    int end,
+  ) async {
+    final all = await getMessages(idOrTitle);
+    final s = start < 0 ? 0 : start;
+    final e = end > all.length ? all.length : end;
+    if (s >= e) return const [];
+    return all.sublist(s, e);
+  }
+
+  @override
+  Future<String> sendMessage(String idOrTitle, String text) async {
+    final target = _resolveChat(idOrTitle);
+    final content = text.trim();
+    if (content.isEmpty) return '错误：text 为空';
+    if (target == null || target.id == _chat?.sessionId) {
+      if (_chat == null) return '错误：当前没有活动会话';
+      await _chat!.send(content);
+      return '已发送消息并触发 AI 回复';
+    }
+    // 其它会话：先切过去再发（延后切换无法立刻发，直接同步切）。
+    await _openSession(target.id, target.title);
+    await _chat?.send(content);
+    return '已切换到会话「${target.title}」并发送消息';
+  }
+
+  @override
+  Future<String> agentStatus() async {
+    final busy = _chat?.isBusy ?? false;
+    final id = _chat?.sessionId ?? '（无）';
+    final title = _chat?.sessionTitle ?? '（无）';
+    return 'Agent 状态：${busy ? '正在生成' : '空闲'}；当前会话：$id（$title）；'
+        '会话总数：${_sessions.length}';
   }
 
   /// 弹出思考深度选择器，并把结果写进当前渠道配置（会持久化）。
@@ -1197,6 +1378,11 @@ class _RootHostState extends State<_RootHost> {
   @override
   Widget build(BuildContext context) {
     final store = context.watch<ThemeStore>();
+
+    // 【2026-12-09】AI 调 chat_switch 后，本轮输出结束时执行挂起的切换。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _maybeApplyPendingSwitch();
+    });
 
     // 读 prefs 是异步的，首帧先给个纯净的背景，避免闪一下占位页。
     if (_booting) {

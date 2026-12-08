@@ -72,6 +72,9 @@ class _TerminalPageState extends State<TerminalPage> {
   /// 桌面持久化标记（走 PersistentDesktop 而不是 PersistentShell）。
   bool _desktopPersistent = false;
 
+  /// 【2026-12-09 多窗口】当前显示的会话 id（'main' = AI 主会话）。
+  String _sessionId = 'main';
+
   @override
   void initState() {
     super.initState();
@@ -273,6 +276,79 @@ class _TerminalPageState extends State<TerminalPage> {
   // 顶栏操作
   // ============================================================
 
+  /// 【2026-12-09 多窗口】列出所有会话（main 永远第一）。
+  List<String> _sessionIds() {
+    final ids = PersistentShell.instance.sessionIds.toList();
+    if (!ids.contains('main')) ids.insert(0, 'main');
+    ids.sort((a, b) {
+      if (a == 'main') return -1;
+      if (b == 'main') return 1;
+      return a.compareTo(b);
+    });
+    return ids;
+  }
+
+  /// 新建会话：弹框取名 → proot.createWindow → 切过去。
+  Future<void> _createSession() async {
+    final proot = widget.proot;
+    if (proot == null) {
+      _termNotice('当前平台不支持多窗口（仅 Android proot）');
+      return;
+    }
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: TermColors.chromeAlt,
+        title: const Text('新建终端窗口',
+            style: TextStyle(color: TermColors.fg, fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(color: TermColors.fg, fontSize: 13),
+          decoration: const InputDecoration(
+            hintText: '窗口名，如 build1',
+            hintStyle: TextStyle(color: TermColors.hint),
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消', style: TextStyle(color: TermColors.muted))),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+              child: const Text('创建', style: TextStyle(color: TermColors.ok))),
+        ],
+      ),
+    );
+    final clean = (name ?? '').trim();
+    if (clean.isEmpty || clean == 'main') return;
+    await proot.createWindow(clean);
+    _switchSession(clean);
+  }
+
+  /// 切换会话：switchSession 会自动清屏+回放该会话快照。
+  void _switchSession(String id) {
+    if (id == 'main' || PersistentShell.instance.sessionIds.contains(id)) {
+      PersistentShell.instance.switchSession(id);
+      setState(() => _sessionId = id);
+    }
+  }
+
+  /// 关闭会话：main 不可关。
+  void _closeSession(String id) {
+    if (id == 'main') {
+      _termNotice('main 是 AI 主会话，不能关闭');
+      return;
+    }
+    PersistentShell.instance.closeSession(id);
+    if (_sessionId == id) setState(() => _sessionId = 'main');
+  }
+
+  void _termNotice(String msg) {
+    if (!mounted) return;
+    _terminal.write('\r\n\u001b[33m$msg\u001b[0m\r\n');
+  }
+
   Future<void> _restartShell() async {
     if (_desktopPersistent) {
       await PersistentDesktop.instance.restart();
@@ -414,6 +490,62 @@ class _TerminalPageState extends State<TerminalPage> {
             icon: const Icon(Icons.send, size: 18),
             color: TermColors.muted,
             tooltip: '发送命令',
+          ),
+        // 【2026-12-09 多窗口】会话切换/新建/关闭（仅 Android proot）。
+        if (_persistent && widget.proot != null)
+          PopupMenuButton<String>(
+            icon: Icon(Icons.tab_unselected, size: 18, color: TermColors.muted),
+            color: TermColors.chromeAlt,
+            tooltip: '终端会话（当前：$_sessionId）',
+            onSelected: (v) {
+              if (v == '__new__') {
+                _createSession();
+              } else if (v.startsWith('__close__')) {
+                _closeSession(v.substring('__close__'.length));
+              } else {
+                _switchSession(v);
+              }
+            },
+            itemBuilder: (_) {
+              final ids = _sessionIds();
+              return <PopupMenuEntry<String>>[
+                const PopupMenuItem(
+                  value: '__new__',
+                  child: Row(children: [
+                    Icon(Icons.add, size: 16, color: TermColors.ok),
+                    SizedBox(width: 8),
+                    Text('新建窗口…', style: TextStyle(color: TermColors.fg)),
+                  ]),
+                ),
+                const PopupMenuDivider(),
+                ...ids.map((id) => PopupMenuItem<String>(
+                      value: id,
+                      child: Row(children: [
+                        Icon(
+                          id == _sessionId
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                          size: 15,
+                          color: id == _sessionId ? TermColors.ok : TermColors.muted,
+                        ),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(id,
+                              style: TextStyle(
+                                  color: id == _sessionId
+                                      ? TermColors.ok
+                                      : TermColors.fg)),
+                        ),
+                        if (id != 'main')
+                          GestureDetector(
+                            onTap: () => Navigator.of(context).pop('__close__$id'),
+                            child: const Icon(Icons.close,
+                                size: 16, color: TermColors.danger),
+                          ),
+                      ]),
+                    )),
+              ];
+            },
           ),
         // 【字号可调】xterm 版恢复字号控制。
         IconButton(

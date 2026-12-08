@@ -32,6 +32,9 @@ import 'proot_terminal.dart' show ProotTerminal;
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'tool_types.dart';
+import 'system_ops.dart' show SystemOps;
+import 'chat_manager_bridge.dart';
+import 'file_search.dart' show grepCode, renderGrepHits;
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
@@ -73,7 +76,16 @@ class ToolRegistry {
     this.toolchainDir = '',
     this.onPublishPlugin,
     this.onManageMarketApp,
-  });
+    this.chatManager,
+    SystemOps? systemOps,
+  }) : _systemOps = systemOps ?? SystemOps.instance;
+
+  /// 【2026-12-09】聊天管理桥（main.dart 注入）。
+  ///   null = 不暴露聊天管理工具（Web / 未注入时）。
+  final ChatManagerBridge? chatManager;
+
+  /// 【2026-12-09】系统操作通道（可测：注入 mock）。
+  final SystemOps _systemOps;
 
   /// 【2026-12-07】AI 发布插件到市场：回调注入（不硬编码 token，
   ///   由持有 MarketApi 的 main 提供）。args = {plugin_id, name, description}。
@@ -146,6 +158,7 @@ class ToolRegistry {
       _specWriteFile,
       _specEditFile,
       _specListFiles,
+      _specGrepCode,
       _specPlan,
     ];
     // 【terminal 常驻注册（2026-12-04 主人定案）】
@@ -159,15 +172,19 @@ class ToolRegistry {
     //   Web 端仍不注册（主人铁律：Web 只做纯对话）。
     if (!_isWebLike) {
       out.add(_specTerminal);
-      out.add(_specTerminalScreen);
-      // 【2026-12-08 多窗口终端】AI 可建新终端窗口、按 id 执行、列/关窗口。
-      //   每个窗口独立 pty，建新窗口不影响 main（AI 主会话）。
-      out.add(_specTerminalCreate);
-      out.add(_specTerminalList);
-      out.add(_specTerminalClose);
+      // 【2026-12-09 终端补齐】名字/参数逐字对齐二代 BuiltinToolName。
+      out.add(_specTerminalCreate); // create_terminal_session
+      out.add(_specTerminalClose); // close_terminal_session
+      out.add(_specTerminalScreen); // get_terminal_session_screen
+      out.add(_specTerminalObserve); // terminal_observe
+      out.add(_specTerminalInput); // input_in_terminal_session
+      out.add(_specTerminalHidden); // execute_hidden_terminal_command
+      out.add(_specTerminalInfo); // get_terminal_info
     }
     if (_isAndroid) {
       out.add(_specInstallApk);
+      // 【2026-12-09】系统操作全 14+ 项（对齐二代 StandardSystemOperationTools）。
+      out.addAll(_systemSpecs);
     }
     // 屏幕控制（一代 ScreenControlTools.register 同条件：服务支持才暴露）
     if (screenControl != null && !_isWebLike) {
@@ -189,6 +206,8 @@ class ToolRegistry {
       out.add(_specLinkMemories);
       if (onPublishPlugin != null) out.add(_specPublishPlugin);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
+      // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
+      if (chatManager != null) out.addAll(_chatSpecs);
       // 【MCP】把已连接 MCP 服务的工具转成 ToolSpec 暴露给模型。
       for (final t in McpManager.instance.tools) {
         out.add(ToolSpec.named(
@@ -237,6 +256,12 @@ class ToolRegistry {
             id: call.id,
             name: call.name,
             content: await _listFiles(a),
+          );
+        case 'grep_code':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _grepCode(a),
           );
         case 'plan':
           return ToolResult(
@@ -315,57 +340,43 @@ class ToolRegistry {
               ? await t.runInWindow(sid, cmd, timeoutMs: timeoutMs)
               : await t.run(cmd, timeoutMs: timeoutMs);
           return ToolResult(id: call.id, name: call.name, content: out);
-        case 'terminal_create':
-          // 【2026-12-08】AI 新建独立终端窗口（不影响 main 会话）。
+        // 【终端补全 —— 工具名/参数逐字对齐二代 BuiltinToolName】
+        case 'create_terminal_session':
           final t = terminal;
           if (t == null || t is! ProotTerminal) {
-            return ToolResult(
-              id: call.id,
-              name: call.name,
-              content: '错误：当前平台不支持多终端窗口（仅 Android proot 可用）');
+            return ToolResult(id: call.id, name: call.name,
+                content: '错误：当前平台不支持多终端会话（仅 Android proot 可用）');
           }
-          final wid = '${a['session_id'] ?? a['id'] ?? ''}'.trim();
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await t.createWindow(wid.isEmpty ? 'win' : wid),
-          );
-        case 'terminal_list':
-          // 【2026-12-08】列出所有终端窗口。
+          final name = '${a['session_name'] ?? ''}'.trim();
+          if (name.isEmpty) {
+            return ToolResult(id: call.id, name: call.name,
+                content: '错误：session_name 为空');
+          }
+          return ToolResult(id: call.id, name: call.name,
+              content: await t.createWindow(name));
+        case 'close_terminal_session':
           final t = terminal;
           if (t == null || t is! ProotTerminal) {
-            return ToolResult(
-              id: call.id,
-              name: call.name,
-              content: '（当前平台不支持多窗口，只有 main 会话）');
+            return ToolResult(id: call.id, name: call.name,
+                content: '错误：当前平台不支持多终端会话');
           }
-          return ToolResult(
-            id: call.id, name: call.name, content: await t.listWindows());
-        case 'terminal_close':
-          // 【2026-12-08】关闭一个终端窗口（main 不可关）。
-          final t = terminal;
-          if (t == null || t is! ProotTerminal) {
-            return ToolResult(
-              id: call.id,
-              name: call.name,
-              content: '错误：当前平台不支持多终端窗口');
-          }
-          final wid = '${a['session_id'] ?? a['id'] ?? ''}'.trim();
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: await t.closeWindow(wid),
-          );
-        case 'terminal_screen':
-          // 常驻注册后必须回答「有这能力但暂时不可用」。
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: terminal?.isAvailable ?? false
-                ? '错误：terminal_screen 尚未接入（P2 共享终端 so 落地后可用）'
-                : '错误：终端环境尚未安装，无法读取终端输出。\n'
-                    '请用户先在「设置 → 下载环境」安装 Cocoon AI OS 后再试。',
-          );
+          return ToolResult(id: call.id, name: call.name,
+              content: await t.closeWindow('${a['session_id'] ?? ''}'.trim()));
+        case 'get_terminal_session_screen':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _terminalScreen(a));
+        case 'terminal_observe':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _terminalObserve(a));
+        case 'input_in_terminal_session':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _terminalInput(a));
+        case 'execute_hidden_terminal_command':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _terminalHidden(a));
+        case 'get_terminal_info':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _terminalInfo(a));
         case 'install_apk':
           if (!_isAndroid) {
             return ToolResult(
@@ -374,6 +385,91 @@ class ToolRegistry {
                 content: '错误：install_apk 仅 Android 可用');
           }
           return _installApk(a, call);
+        // ---- 系统操作 —— 参数逐字对齐 StandardSystemOperationTools ----
+        case 'toast':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.toast('${a['message'] ?? ''}'));
+        case 'set_clipboard_text':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.setClipboard('${a['text'] ?? ''}'));
+        case 'send_notification':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.sendNotification(
+                  '${a['title'] ?? ''}', '${a['message'] ?? ''}'));
+        case 'modify_system_setting':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.modifySystemSetting(
+                  '${a['namespace'] ?? 'system'}',
+                  '${a['setting'] ?? ''}',
+                  '${a['value'] ?? ''}'));
+        case 'get_system_setting':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.getSystemSetting(
+                  '${a['namespace'] ?? 'system'}', '${a['setting'] ?? ''}'));
+        case 'uninstall_app':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.uninstallApp('${a['package_name'] ?? ''}'));
+        case 'list_installed_apps':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.listInstalledApps());
+        case 'start_app':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.startApp('${a['package_name'] ?? ''}'));
+        case 'stop_app':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.stopApp('${a['package_name'] ?? ''}'));
+        case 'get_notifications':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.getNotifications(
+                  limit: a['limit'] is int ? a['limit'] as int : 10,
+                  includeOngoing: a['include_ongoing'] == true));
+        case 'get_app_usage_time':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.getAppUsageTime(
+                  packageName: '${a['package_name'] ?? ''}',
+                  sinceHours: a['since_hours'] is int ? a['since_hours'] as int : 24,
+                  limit: a['limit'] is int ? a['limit'] as int : 20,
+                  includeSystemApps: a['include_system_apps'] == true));
+        case 'get_device_location':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.getDeviceLocation());
+        case 'device_info':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.deviceInfo());
+        case 'capture_screenshot':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _systemOps.captureScreenshot());
+        // ---- 聊天管理 —— 工具名逐字对齐二代 ----
+        case 'create_new_chat':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatNew(a));
+        case 'switch_chat':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatSwitch(a));
+        case 'delete_chat':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatDelete(a));
+        case 'update_chat_title':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatRename(a));
+        case 'list_chats':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatList());
+        case 'find_chat':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatFind(a));
+        case 'get_chat_messages':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatGetMessages(a));
+        case 'get_chat_messages_range':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatGetRange(a));
+        case 'chat_send_message':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatSendMessage(a));
+        case 'agent_status':
+          return ToolResult(id: call.id, name: call.name,
+              content: await _chatStatus());
         case 'screen_control':
           final sc = screenControl;
           if (sc == null) {
@@ -666,6 +762,187 @@ class ToolRegistry {
     return MemoryStore.instance.link(source, target, type: type, weight: weight);
   }
 
+  // ============================================================
+  // 2026-12-09 新增工具实现
+  // ============================================================
+
+  /// grep_code：内容搜索。
+  Future<String> _grepCode(Map<String, dynamic> a) async {
+    final pattern = '${a['pattern'] ?? ''}';
+    if (pattern.isEmpty) return '错误：pattern 为空（要搜的正则）';
+    final path = '${a['path'] ?? ''}';
+    final filePattern = '${a['file_pattern'] ?? '*'}';
+    final contextLines = a['context_lines'] is int ? a['context_lines'] as int : 2;
+    final maxResults = a['max_results'] is int ? a['max_results'] as int : 100;
+    final caseInsensitive = a['case_insensitive'] == true;
+    try {
+      final result = await grepCode(
+        pattern: pattern,
+        path: path,
+        filePattern: filePattern,
+        contextLines: contextLines.clamp(0, 10),
+        maxResults: maxResults.clamp(1, 500),
+        caseInsensitive: caseInsensitive,
+        resolvePath: resolve,
+      );
+      return renderGrepHits(result.hits, pattern: pattern,
+          filesScanned: result.filesScanned);
+    } catch (e) {
+      return '错误：正则无效或搜索失败：$e';
+    }
+  }
+
+  // ---- 终端补齐 ----
+  Future<String> _terminalScreen(Map<String, dynamic> a) async {
+    final t = terminal;
+    if (t == null) return '错误：当前平台没有终端能力。';
+    if (!t.isAvailable) {
+      return '错误：终端环境尚未安装。请用户去「设置 → 下载环境」安装 Cocoon AI OS。';
+    }
+    final sid = '${a['session_id'] ?? 'main'}'.trim();
+    final maxChars = a['max_chars'] is int ? a['max_chars'] as int : 6000;
+    final shell = PersistentShell.instance;
+    final snap = shell.screenOf(sid.isEmpty ? 'main' : sid);
+    if (snap.isEmpty) return '（终端窗口 $sid 暂无输出）';
+    return snap.length > maxChars
+        ? '…（尾部截断）${snap.substring(snap.length - maxChars)}'
+        : snap;
+  }
+
+  Future<String> _terminalObserve(Map<String, dynamic> a) async {
+    final sid = '${a['session_id'] ?? 'main'}'.trim();
+    final maxChars = a['max_chars'] is int ? a['max_chars'] as int : 4000;
+    final snap = PersistentShell.instance.screenOf(sid.isEmpty ? 'main' : sid);
+    if (snap.isEmpty) return '（窗口 $sid 无新输出）';
+    return snap.length > maxChars
+        ? '…${snap.substring(snap.length - maxChars)}'
+        : snap;
+  }
+
+  Future<String> _terminalInput(Map<String, dynamic> a) async {
+    final input = '${a['input'] ?? a['text'] ?? ''}';
+    if (input.isEmpty) return '错误：input 为空';
+    final sid = '${a['session_id'] ?? 'main'}'.trim();
+    final ok = await PersistentShell.instance.inputInto(
+        sid.isEmpty ? 'main' : sid, input);
+    return ok ? '已向窗口 $sid 注入输入' : '错误：窗口 $sid 不存在';
+  }
+
+  Future<String> _terminalHidden(Map<String, dynamic> a) async {
+    final t = terminal;
+    if (t == null || !t.isAvailable) {
+      return '错误：终端环境未安装，无法执行隐藏命令。';
+    }
+    final cmd = '${a['command'] ?? ''}'.trim();
+    if (cmd.isEmpty) return '错误：command 为空';
+    final timeoutMs = a['timeout_ms'] is int ? a['timeout_ms'] as int : 30000;
+    return await t.run(cmd, timeoutMs: timeoutMs);
+  }
+
+  Future<String> _terminalInfo(Map<String, dynamic> a) async {
+    final t = terminal;
+    final buf = StringBuffer('终端信息：\n');
+    buf.writeln('· 平台：${_isAndroid ? 'Android' : 'Desktop'}');
+    buf.writeln('· 可用：${t?.isAvailable ?? false}');
+    if (t != null) {
+      try {
+        buf.writeln('· 诊断：${t.diagnostics}');
+      } catch (_) {}
+    }
+    buf.writeln('· 会话窗口：${PersistentShell.instance.sessionIds.join(', ')}');
+    return buf.toString();
+  }
+
+  // ---- 聊天管理（全部委托 chatManager，null 给提示）----
+  String _noChatBridge(String tool) =>
+      '错误：$tool 未启用（聊天管理桥未注入，Web 端不支持）。';
+
+  Future<String> _chatNew(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('create_new_chat');
+    return cm.newChat(title: a['title'] != null ? '${a['title']}' : null);
+  }
+
+  Future<String> _chatSwitch(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('switch_chat');
+    return cm.switchChat('${a['chat_id'] ?? a['id'] ?? ''}'.trim());
+  }
+
+  Future<String> _chatDelete(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('delete_chat');
+    return cm.deleteChat('${a['chat_id'] ?? a['id'] ?? ''}'.trim());
+  }
+
+  Future<String> _chatRename(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('update_chat_title');
+    return cm.renameChat(
+      '${a['chat_id'] ?? a['id'] ?? ''}'.trim(),
+      '${a['title'] ?? a['new_title'] ?? ''}'.trim(),
+    );
+  }
+
+  Future<String> _chatList() async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('list_chats');
+    final list = await cm.listChats();
+    if (list.isEmpty) return '（还没有任何会话）';
+    final buf = StringBuffer('会话（${list.length}）：\n');
+    for (final s in list) {
+      buf.writeln('· ${s.id} | ${s.title}${s.isCurrent ? ' [当前]' : ''} '
+          '| ${s.messageCount} 条 | ${s.preview}');
+    }
+    return buf.toString();
+  }
+
+  Future<String> _chatFind(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('find_chat');
+    final list = await cm.findChat('${a['query'] ?? ''}'.trim());
+    if (list.isEmpty) return '没有匹配的会话';
+    return list.map((s) => '· ${s.id} | ${s.title} | ${s.preview}').join('\n');
+  }
+
+  Future<String> _chatGetMessages(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('get_chat_messages');
+    final msgs = await cm.getMessages('${a['chat_id'] ?? a['id'] ?? ''}'.trim());
+    if (msgs.isEmpty) return '（该会话没有消息）';
+    return msgs
+        .map((m) => '[${m.role}] ${m.content.replaceAll(RegExp(r'\s+'), ' ')}')
+        .join('\n');
+  }
+
+  Future<String> _chatGetRange(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('get_chat_messages_range');
+    final start = a['start'] is int ? a['start'] as int : 0;
+    final end = a['end'] is int ? a['end'] as int : start + 20;
+    final msgs = await cm.getMessagesRange(
+      '${a['chat_id'] ?? a['id'] ?? ''}'.trim(), start, end);
+    if (msgs.isEmpty) return '（区间内没有消息）';
+    return msgs
+        .map((m) => '[${m.role}] ${m.content.replaceAll(RegExp(r'\s+'), ' ')}')
+        .join('\n');
+  }
+
+  Future<String> _chatSendMessage(Map<String, dynamic> a) async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('chat_send_message');
+    return cm.sendMessage(
+      '${a['chat_id'] ?? a['id'] ?? ''}'.trim(),
+      '${a['message'] ?? a['text'] ?? ''}'.trim(),
+    );
+  }
+
+  Future<String> _chatStatus() async {
+    final cm = chatManager;
+    if (cm == null) return _noChatBridge('agent_status');
+    return cm.agentStatus();
+  }
+
   // ---------------- 路径解析 ----------------
   /// 工作区相对路径 → 绝对路径；绝对路径原样（照一代语义）。
   ///
@@ -889,47 +1166,34 @@ class ToolRegistry {
   static const _specTerminal = ToolSpec(
     'terminal',
     'Run a shell command in the interactive terminal. By default runs in the '
-        'main session; pass session_id to run in a named window you created '
-        'with terminal_create (isolated cwd/env, does not affect main).',
+        'main session; pass session_id to run in a named session you created '
+        'with create_terminal_session (isolated cwd/env, does not affect main).',
     '{"type":"object","properties":{"command":{"type":"string"},'
         '"timeout_ms":{"type":"integer"},'
-        '"session_id":{"type":"string","description":"target window id; omit for main"}},'
+        '"session_id":{"type":"string","description":"target session id; omit for main"}},'
         '"required":["command"]}',
   );
 
-  /// 【2026-12-08】AI 新建独立终端窗口。
+  /// 对齐二代 create_terminal_session（参数 session_name）。
   static const _specTerminalCreate = ToolSpec(
-    'terminal_create',
-    'Create a NEW isolated terminal window (independent shell session with its '
-        'own cwd/env). Use it to install MCP servers, run long builds, or keep '
-        'work separated without disturbing the main AI session. Returns the '
-        'window id to pass as session_id in terminal().',
-    '{"type":"object","properties":{"session_id":{"type":"string",'
-        '"description":"window id, e.g. mcp_build or build1"}},'
-        '"required":["session_id"]}',
+    'create_terminal_session',
+    'Create a NEW isolated terminal session (independent shell with its own '
+        'cwd/env). Use it to install MCP servers, run long builds, or keep work '
+        'separated without disturbing the main AI session. Returns the session '
+        'id to pass as session_id in terminal().',
+    '{"type":"object","properties":{"session_name":{"type":"string",'
+        '"description":"session name, e.g. mcp_build or build1"},'
+        '"type":{"type":"string"},'
+        '"profile_id":{"type":"string"}},"required":["session_name"]}',
   );
 
-  /// 【2026-12-08】列出所有终端窗口。
-  static const _specTerminalList = ToolSpec(
-    'terminal_list',
-    'List all terminal windows and their state. Shows the main AI session and '
-        'any windows you created with terminal_create.',
-    '{"type":"object","properties":{}}',
-  );
-
-  /// 【2026-12-08】关闭一个终端窗口（main 不可关）。
+  /// 对齐二代 close_terminal_session（参数 session_id / if_idle / session_name）。
   static const _specTerminalClose = ToolSpec(
-    'terminal_close',
-    'Close a terminal window you created. The main session cannot be closed.',
-    '{"type":"object","properties":{"session_id":{"type":"string"}},'
-        '"required":["session_id"]}',
-  );
-
-  static const _specTerminalScreen = ToolSpec(
-    'terminal_screen',
-    'Read output for a running or interactive task.',
+    'close_terminal_session',
+    'Close a terminal session you created. The main session cannot be closed.',
     '{"type":"object","properties":{"session_id":{"type":"string"},'
-        '"max_chars":{"type":"integer"}}}',
+        '"session_name":{"type":"string"},'
+        '"if_idle":{"type":"string"}},"required":["session_id"]}',
   );
 
   static const _specInstallApk = ToolSpec(
@@ -1046,4 +1310,113 @@ class ToolRegistry {
     '{"type":"object","properties":{"id":{"type":"string"},'
         '"enabled":{"type":"boolean"}},"required":["id","enabled"]}',
   );
+
+  // ============================================================
+  // 2026-12-09 新增工具规格
+  // ============================================================
+
+  static const _specGrepCode = ToolSpec(
+    'grep_code',
+    'Search file CONTENTS with a regular expression (like grep -rn). Much '
+    'faster and safer than running grep in the terminal. Returns matching '
+    'lines with file path, line number and context. Skips .git/node_modules/'
+    'build/reference and files over 2MB.',
+    '{"type":"object","properties":{"pattern":{"type":"string",'
+    '"description":"regex pattern to search"},'
+    '"path":{"type":"string","description":"start dir, workspace-relative or absolute (default workspace root)"},'
+    '"file_pattern":{"type":"string","description":"filename glob e.g. *.dart (default *)"},'
+    '"context_lines":{"type":"integer"},'
+    '"max_results":{"type":"integer"},'
+    '"case_insensitive":{"type":"boolean"}},"required":["pattern"]}',
+  );
+
+  // ---- 终端补齐（名字/参数逐字对齐二代 BuiltinToolName）----
+  static const _specTerminalScreen = ToolSpec(
+    'get_terminal_session_screen',
+    'Read the recent output of a terminal session (tail). Use session_id to '
+    'pick a session; omit for main.',
+    '{"type":"object","properties":{"session_id":{"type":"string"}}}',
+  );
+  static const _specTerminalObserve = ToolSpec(
+    'terminal_observe',
+    'Observe the latest output of a terminal session without executing a '
+    'command. Useful for long-running tasks.',
+    '{"type":"object","properties":{"session_id":{"type":"string"}}}',
+  );
+  static const _specTerminalInput = ToolSpec(
+    'input_in_terminal_session',
+    'Inject input into a terminal session (answer an interactive prompt, or '
+    'send control like ^C) without waiting for a command result.',
+    '{"type":"object","properties":{"input":{"type":"string"},'
+    '"session_id":{"type":"string"},"control":{"type":"string"}},'
+    '"required":["session_id"]}',
+  );
+  static const _specTerminalHidden = ToolSpec(
+    'execute_hidden_terminal_command',
+    'Run a shell command and get its output (housekeeping, no UI card).',
+    '{"type":"object","properties":{"command":{"type":"string"},'
+    '"session_name":{"type":"string"},'
+    '"timeout_ms":{"type":"integer"}},"required":["command"]}',
+  );
+  static const _specTerminalInfo = ToolSpec(
+    'get_terminal_info',
+    'Get terminal capability, diagnostics and open session ids.',
+    '{"type":"object","properties":{}}',
+  );
+
+  // ---- 系统操作（名字/参数逐字对齐二代 StandardSystemOperationTools）----
+  static const List<ToolSpec> _systemSpecs = [
+    ToolSpec('toast', 'Show a toast message on screen.',
+        '{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('set_clipboard_text', 'Write text to the system clipboard.',
+        '{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('send_notification', 'Post a system notification.',
+        '{"type":"object","properties":{"title":{"type":"string"},"message":{"type":"string"}},"required":["message"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('modify_system_setting', 'Modify a system setting (namespace: system/secure/global). Requires WRITE_SETTINGS; returns guidance if not granted.',
+        '{"type":"object","properties":{"namespace":{"type":"string","enum":["system","secure","global"]},"setting":{"type":"string"},"value":{"type":"string"}},"required":["setting","value"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('get_system_setting', 'Read a system setting by namespace+name.',
+        '{"type":"object","properties":{"namespace":{"type":"string","enum":["system","secure","global"]},"setting":{"type":"string"}},"required":["setting"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('uninstall_app', 'Uninstall an app by package_name (system confirm dialog).',
+        '{"type":"object","properties":{"package_name":{"type":"string"},"keep_data":{"type":"boolean"}},"required":["package_name"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('list_installed_apps', 'List installed apps.',
+        '{"type":"object","properties":{"include_system_apps":{"type":"boolean"}}}', platform: ToolPlatform.androidOnly),
+    ToolSpec('start_app', 'Launch an app by package_name.',
+        '{"type":"object","properties":{"package_name":{"type":"string"},"activity":{"type":"string"}},"required":["package_name"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('stop_app', 'Force-stop an app by package_name.',
+        '{"type":"object","properties":{"package_name":{"type":"string"}},"required":["package_name"]}', platform: ToolPlatform.androidOnly),
+    ToolSpec('get_notifications', 'Read recent notifications. Requires notification listener access; returns guidance if not granted.',
+        '{"type":"object","properties":{"limit":{"type":"integer"},"include_ongoing":{"type":"boolean"}}}', platform: ToolPlatform.androidOnly),
+    ToolSpec('get_app_usage_time', 'Read per-app usage time. Requires usage access; returns guidance if not granted.',
+        '{"type":"object","properties":{"package_name":{"type":"string"},"since_hours":{"type":"integer"},"limit":{"type":"integer"},"include_system_apps":{"type":"boolean"}}}', platform: ToolPlatform.androidOnly),
+    ToolSpec('get_device_location', 'Get current device location. Requires location permission; returns guidance if not granted.',
+        '{"type":"object","properties":{"timeout":{"type":"integer"},"high_accuracy":{"type":"boolean"},"include_address":{"type":"boolean"}}}', platform: ToolPlatform.androidOnly),
+    ToolSpec('device_info', 'Get device info: model, android version, screen, memory, battery.',
+        '{"type":"object","properties":{}}', platform: ToolPlatform.androidOnly),
+    ToolSpec('capture_screenshot', 'Capture a screenshot via MediaProjection (asks for screen-capture consent on first use; works on Android 5+ without accessibility/root).',
+        '{"type":"object","properties":{}}', platform: ToolPlatform.androidOnly),
+  ];
+
+  // ---- 聊天管理（名字/参数逐字对齐二代 StandardChatManagerTool）----
+  static const List<ToolSpec> _chatSpecs = [
+    ToolSpec('create_new_chat', 'Create a new chat session.',
+        '{"type":"object","properties":{"title":{"type":"string"}}}'),
+    ToolSpec('switch_chat', 'Switch the current chat by chat_id. Takes effect after this response finishes.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"}},"required":["chat_id"]}'),
+    ToolSpec('delete_chat', 'Delete a chat by chat_id.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"}},"required":["chat_id"]}'),
+    ToolSpec('update_chat_title', 'Update a chat title by chat_id.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"},"title":{"type":"string"}},"required":["chat_id","title"]}'),
+    ToolSpec('list_chats', 'List all chat sessions with id, title, message count and preview.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('find_chat', 'Find chat sessions by keyword.',
+        '{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}'),
+    ToolSpec('get_chat_messages', 'Read all messages of a chat by chat_id.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"}},"required":["chat_id"]}'),
+    ToolSpec('get_chat_messages_range', 'Read a range [start,end] of messages from a chat.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"}},"required":["chat_id"]}'),
+    ToolSpec('chat_send_message', 'Send a message to a chat and trigger an AI reply.',
+        '{"type":"object","properties":{"chat_id":{"type":"string"},"message":{"type":"string"}},"required":["message"]}'),
+    ToolSpec('agent_status', 'Get current agent status and current chat session.',
+        '{"type":"object","properties":{}}'),
+  ];
 }

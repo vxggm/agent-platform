@@ -3,6 +3,14 @@ package com.agentpad.workspace2
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjection
+import android.media.ImageReader
+import android.graphics.ImageFormat
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
@@ -18,6 +26,30 @@ import java.io.File
  * 【保留】screen_control 无障碍服务通道（照一代 ScreenControlManager）。
  */
 class MainActivity : io.flutter.embedding.android.FlutterActivity() {
+
+    // ===== 2026-12-09 MediaProjection 截图（全版本，不依赖无障碍/root）=====
+    private var projectionResult: io.flutter.plugin.common.MethodChannel.Result? = null
+    private var mediaProjection: MediaProjection? = null
+    private val screenshotReqCode = 4301
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == screenshotReqCode) {
+            val pending = projectionResult ?: return
+            projectionResult = null
+            if (resultCode != RESULT_OK || data == null) {
+                pending.success("错误：用户拒绝了屏幕捕获授权")
+                return
+            }
+            try {
+                val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mediaProjection = mpm.getMediaProjection(resultCode, data)
+                pending.success(captureWithProjection())
+            } catch (e: Exception) {
+                pending.success("截图失败：${e.message}")
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -86,6 +118,89 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         )
                         result.success(true)
                     }
+                    // ===== 2026-12-09 系统操作（对齐二代 SystemOperationTools）=====
+                    "toast" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+                        result.success(true.toString())
+                    }
+                    "setClipboard" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("workspace2", text))
+                        result.success("已复制到剪贴板")
+"sendNotification" -> {
+                        // Dart 传 body=message（system_ops.sendNotification）
+                        val title = call.argument<String>("title") ?: ""
+                        val body = call.argument<String>("body") ?: ""
+                        val ok = postSimpleNotification(title, body)
+                        result.success(if (ok) "已发送通知" else "通知发送失败（可能无 POST_NOTIFICATIONS 权限）")
+                    }
+                    "modifySystemSetting" -> {
+                        // Dart 传 namespace/setting/value
+                        val ns = call.argument<String>("namespace") ?: "system"
+                        val setting = call.argument<String>("setting") ?: ""
+                        val value = call.argument<String>("value") ?: ""
+                        result.success(modifySetting(ns, setting, value))
+                    }
+                    "getSystemSetting" -> {
+                        val ns = call.argument<String>("namespace") ?: "system"
+                        val setting = call.argument<String>("setting") ?: ""
+                        result.success(getSetting(ns, setting))
+                    }
+                    "uninstallApp" -> {
+                        val pkg = call.argument<String>("package_name") ?: ""
+                        if (pkg.isEmpty()) { result.success("错误：package_name 为空"); return@setMethodCallHandler }
+                        try {
+                            val i = Intent(Intent.ACTION_UNINSTALL_PACKAGE)
+                            i.data = Uri.parse("package:$pkg")
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(i)
+                            result.success("已调起卸载确认：$pkg")
+                        } catch (e: Exception) {
+                            result.success("卸载失败：${e.message}")
+                        }
+                    }
+                    "listInstalledApps" -> result.success(listLaunchableApps())
+                    "startApp" -> {
+                        val pkg = call.argument<String>("package_name") ?: ""
+                        val i = packageManager.getLaunchIntentForPackage(pkg)
+                        if (i == null) result.success("错误：找不到可启动应用 $pkg")
+                        else { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); result.success("已启动 $pkg") }
+                    }
+                    "stopApp" -> {
+                        val pkg = call.argument<String>("package_name") ?: ""
+                        result.success(stopApp(pkg))
+                    }
+                    "getNotifications" -> result.success(readNotifications())
+                    "getAppUsageTime" -> result.success(getUsageStats())
+                    "getDeviceLocation" -> result.success(getLocation())
+                    "deviceInfo" -> result.success(deviceInfo())
+                    "captureScreenshot" -> captureScreenshot(result)
+                    "requestLocationPermission" -> {
+                        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            result.success("已授权")
+                        } else {
+                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 4202)
+                            result.success("已弹出定位权限请求")
+                        }
+                    }
+                    "openNotificationAccessSettings" -> {
+                        startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success("已打开通知使用权设置")
+                    }
+                    "openUsageAccessSettings" -> {
+                        startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success("已打开使用情况访问设置")
+                    }
+                    "openWriteSettings" -> {
+                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success("已打开修改系统设置授权页")
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -153,6 +268,186 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     private fun runOnMainThread(block: () -> Unit) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) block()
         else android.os.Handler(android.os.Looper.getMainLooper()).post(block)
+    }
+
+    // ===== 2026-12-09 系统操作辅助实现 =====
+    private fun postSimpleNotification(title: String, body: String): Boolean {
+        return try {
+            val channelId = "workspace2_agent"
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                val ch = android.app.NotificationChannel(channelId, "Agent", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+                (getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).createNotificationChannel(ch)
+            }
+            val b = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                android.app.Notification.Builder(this, channelId)
+            } else {
+                @Suppress("DEPRECATION")
+                android.app.Notification.Builder(this)
+            }
+            b.setContentTitle(title).setContentText(body)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setAutoCancel(true)
+            val nm = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            @Suppress("MissingPermission")
+            nm.notify((System.currentTimeMillis() % 100000).toInt(), b.build())
+            true
+        } catch (e: Exception) { false }
+    }
+
+    private fun modifySetting(namespace: String, setting: String, value: String): String {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.System.canWrite(this)) {
+                return "错误：需要「修改系统设置」权限，请用户在引导页开启。"
+            }
+            val ok = when (namespace) {
+                "secure" -> android.provider.Settings.Secure.putString(contentResolver, setting, value)
+                "global" -> android.provider.Settings.Global.putString(contentResolver, setting, value)
+                else -> android.provider.Settings.System.putString(contentResolver, setting, value)
+            }
+            if (ok) "已修改 $namespace.$setting=$value" else "修改失败：$namespace.$setting"
+        } catch (e: Exception) { "修改系统设置失败：${e.message}" }
+    }
+
+    private fun getSetting(namespace: String, setting: String): String {
+        return try {
+            val v = when (namespace) {
+                "secure" -> android.provider.Settings.Secure.getString(contentResolver, setting)
+                "global" -> android.provider.Settings.Global.getString(contentResolver, setting)
+                else -> android.provider.Settings.System.getString(contentResolver, setting)
+            } ?: "（未设置）"
+            "$namespace.$setting=$v"
+        } catch (e: Exception) { "读取系统设置失败：${e.message}" }
+    }
+
+    private fun listLaunchableApps(): String {
+        val pm = packageManager
+        val apps = pm.getInstalledPackages(0).filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+        val sb = StringBuilder("已安装应用（${apps.size}）：\n")
+        for (it in apps) {
+            val label = it.applicationInfo?.let { ai -> pm.getApplicationLabel(ai).toString() } ?: it.packageName
+            sb.append("· ${it.packageName} | $label\n")
+        }
+        return sb.toString()
+    }
+
+    private fun stopApp(pkg: String): String {
+        return try {
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            @Suppress("MissingPermission")
+            am.killBackgroundProcesses(pkg)
+            "已请求停止 $pkg"
+        } catch (e: Exception) { "停止应用失败：${e.message}" }
+    }
+
+    private fun readNotifications(): String {
+        return "错误：读取通知需要「通知使用权」（ Notification Listener）。请用 open_notification_access_settings 引导用户开启后，通过无障碍服务读取。"
+    }
+
+    private fun getUsageStats(): String {
+        return "错误：读取应用使用时长需要「使用情况访问」权限（PACKAGE_USAGE_STATS）。请用 open_usage_access_settings 引导用户开启。"
+    }
+
+    private fun getLocation(): String {
+        return try {
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return "错误：定位权限未授予。请用 request_location_permission 申请，或在设置里授予。"
+            }
+            val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+            @Suppress("MissingPermission")
+            val loc = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+            if (loc == null) "（暂无定位缓存，请稍后重试）"
+            else "纬度=${loc.latitude}，经度=${loc.longitude}，精度=${loc.accuracy}m"
+        } catch (e: Exception) { "获取定位失败：${e.message}" }
+    }
+
+    private fun deviceInfo(): String {
+        return try {
+            val sb = StringBuilder("设备信息：\n")
+            sb.append("· 型号：${android.os.Build.MODEL}\n")
+            sb.append("· 品牌：${android.os.Build.BRAND}\n")
+            sb.append("· Android：${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
+            val metrics = resources.displayMetrics
+            sb.append("· 屏幕：${metrics.widthPixels}×${metrics.heightPixels} @${metrics.density}dpi\n")
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            sb.append("· 可用内存：${mi.availMem / 1024 / 1024}MB / 总 ${mi.totalMem / 1024 / 1024}MB\n")
+            sb.toString()
+        } catch (e: Exception) { "设备信息获取失败：${e.message}" }
+    }
+
+    private fun captureScreenshot(result: io.flutter.plugin.common.MethodChannel.Result) {
+        // 已有 projection 直接抓；没有就弹系统屏幕捕获授权（Android 5.0+/API 21 起可用，
+        // 不依赖无障碍/root；Android 10 及以下无需前台服务）。
+        if (mediaProjection != null) {
+            result.success(captureWithProjection())
+            return
+        }
+        try {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionResult = result
+            startActivityForResult(mpm.createScreenCaptureIntent(), screenshotReqCode)
+        } catch (e: Exception) {
+            projectionResult = null
+            result.success("截图授权启动失败：${e.message}")
+        }
+    }
+
+    private fun captureWithProjection(): String {
+        val mp = mediaProjection ?: return "错误：屏幕捕获未授权"
+        var reader: ImageReader? = null
+        var vd: android.hardware.display.VirtualDisplay? = null
+        try {
+            val metrics = resources.displayMetrics
+            val w = metrics.widthPixels
+            val h = metrics.heightPixels
+            val density = metrics.densityDpi
+            reader = ImageReader.newInstance(w, h, ImageFormat.RGB_565, 2)
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val holder = arrayOfNulls<ByteArray>(1)
+            reader.setOnImageAvailableListener({ r ->
+                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val plane = img.planes[0]
+                    val buf = plane.buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    holder[0] = bytes
+                } finally {
+                    img.close()
+                }
+                latch.countDown()
+            }, Handler(Looper.getMainLooper()))
+
+            vd = mp.createVirtualDisplay(
+                "workspace2-screenshot", w, h, density,
+                android.view.Display.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface, null, null
+            )
+            // 等最多 3 秒拿一帧
+            if (!latch.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                return "错误：截屏超时（未拿到画面帧）"
+            }
+            val pixels = holder[0] ?: return "错误：截屏无数据"
+            // RGB_565 → 保存为 PNG（用 Bitmap 做格式转换）
+            val bmp = android.graphics.Bitmap.createBitmap(
+                pixels, w, h, android.graphics.Bitmap.Config.RGB_565)
+            val dir = java.io.File(cacheDir, "screenshots")
+            if (!dir.exists()) dir.mkdirs()
+            val f = java.io.File(dir, "shot_${System.currentTimeMillis()}.png")
+            java.io.FileOutputStream(f).use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+            return "截图已保存：${f.absolutePath}（${w}×${h}）"
+        } catch (e: Exception) {
+            return "截图失败：${e.message}"
+        } finally {
+            vd?.release()
+            reader?.close()
+        }
     }
 
     /**
