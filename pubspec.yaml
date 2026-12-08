@@ -35,9 +35,12 @@ dependencies:
   flutter_svg: ^2.0.17
 
   # ---- AI Markdown 渲染（替代手写 md_parser，对标一代 BetterText）----
-  # gpt_markdown：生产级 AI 输出渲染器，CommonMark 0.31.2 通过 530/652，
-  # 支持流式 / LaTeX / 表格 / 代码高亮 / 容错畸形输入 —— 就是 Dart 版 BetterText。
-  gpt_markdown: ^1.4.1
+  # 用 GitHub 最新 commit（2026-11-28 b2f0c08），含 Flutter 3.50 RTL 修复、
+  # material_ui 1.2.0 兼容、表格裁剪修复。pub.dev 1.4.1 是 11-04 的，太旧。
+  gpt_markdown:
+    git:
+      url: https://github.com/useval/gpt_markdown.git
+      ref: b2f0c08
 
   # ---- 数学公式（LaTeX / KaTeX）----
   # 为什么必须引：AI 回答数学/物理问题时大量输出 $...$ 与 $$...$$，
