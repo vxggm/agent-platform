@@ -27,6 +27,8 @@ import 'dart:io' show File, Directory, Platform;
 import 'package:flutter/foundation.dart';
 
 import 'mcp_client.dart';
+import 'memory_store.dart';
+import 'proot_terminal.dart' show ProotTerminal;
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'tool_types.dart';
@@ -158,6 +160,11 @@ class ToolRegistry {
     if (!_isWebLike) {
       out.add(_specTerminal);
       out.add(_specTerminalScreen);
+      // 【2026-12-08 多窗口终端】AI 可建新终端窗口、按 id 执行、列/关窗口。
+      //   每个窗口独立 pty，建新窗口不影响 main（AI 主会话）。
+      out.add(_specTerminalCreate);
+      out.add(_specTerminalList);
+      out.add(_specTerminalClose);
     }
     if (_isAndroid) {
       out.add(_specInstallApk);
@@ -173,6 +180,13 @@ class ToolRegistry {
       out.add(_specMcpAdd);
       out.add(_specMcpRemove);
       out.add(_specMcpEnable);
+      // 【2026-12-08 记忆系统】二代记忆工具集（本地持久，非 Web）。
+      out.add(_specCreateMemory);
+      out.add(_specQueryMemory);
+      out.add(_specGetMemory);
+      out.add(_specUpdateMemory);
+      out.add(_specDeleteMemory);
+      out.add(_specLinkMemories);
       if (onPublishPlugin != null) out.add(_specPublishPlugin);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       // 【MCP】把已连接 MCP 服务的工具转成 ToolSpec 暴露给模型。
@@ -292,13 +306,56 @@ class ToolRegistry {
             return ToolResult(
                 id: call.id, name: call.name, content: '错误：command 为空');
           }
-          final out = await t.run(
-            cmd,
-            timeoutMs: (a['timeout_ms'] is int)
-                ? a['timeout_ms'] as int
-                : 30000,
-          );
+          final timeoutMs = (a['timeout_ms'] is int)
+              ? a['timeout_ms'] as int
+              : 30000;
+          // 【2026-12-08 多窗口】带 session_id 就打到那个窗口；不带走 main。
+          final sid = '${a['session_id'] ?? ''}'.trim();
+          final out = (sid.isNotEmpty && t is ProotTerminal)
+              ? await t.runInWindow(sid, cmd, timeoutMs: timeoutMs)
+              : await t.run(cmd, timeoutMs: timeoutMs);
           return ToolResult(id: call.id, name: call.name, content: out);
+        case 'terminal_create':
+          // 【2026-12-08】AI 新建独立终端窗口（不影响 main 会话）。
+          final t = terminal;
+          if (t == null || t is! ProotTerminal) {
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: '错误：当前平台不支持多终端窗口（仅 Android proot 可用）');
+          }
+          final wid = '${a['session_id'] ?? a['id'] ?? ''}'.trim();
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await t.createWindow(wid.isEmpty ? 'win' : wid),
+          );
+        case 'terminal_list':
+          // 【2026-12-08】列出所有终端窗口。
+          final t = terminal;
+          if (t == null || t is! ProotTerminal) {
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: '（当前平台不支持多窗口，只有 main 会话）');
+          }
+          return ToolResult(
+            id: call.id, name: call.name, content: await t.listWindows());
+        case 'terminal_close':
+          // 【2026-12-08】关闭一个终端窗口（main 不可关）。
+          final t = terminal;
+          if (t == null || t is! ProotTerminal) {
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: '错误：当前平台不支持多终端窗口');
+          }
+          final wid = '${a['session_id'] ?? a['id'] ?? ''}'.trim();
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await t.closeWindow(wid),
+          );
         case 'terminal_screen':
           // 常驻注册后必须回答「有这能力但暂时不可用」。
           return ToolResult(
@@ -362,6 +419,43 @@ class ToolRegistry {
             id: call.id,
             name: call.name,
             content: await _mcpEnable(a),
+          );
+        // ---- 记忆系统（二代 create_memory 等）----
+        case 'create_memory':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _createMemory(a),
+          );
+        case 'query_memory':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: _queryMemory(a),
+          );
+        case 'get_memory_by_title':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: _getMemory(a),
+          );
+        case 'update_memory':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _updateMemory(a),
+          );
+        case 'delete_memory':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _deleteMemory(a),
+          );
+        case 'link_memories':
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: await _linkMemories(a),
           );
         default:
           // 【MCP 工具分发】mcp__<server>__<tool>
@@ -495,6 +589,81 @@ class ToolRegistry {
       }
     }
     return buf.toString();
+  }
+
+  // ---------------- 记忆系统工具（二代 create_memory 等）----------------
+
+  Future<String> _createMemory(Map<String, dynamic> a) async {
+    final title = '${a['title'] ?? ''}'.trim();
+    final content = '${a['content'] ?? ''}'.trim();
+    if (title.isEmpty) return '错误：title 为空（记忆的唯一标题）';
+    if (content.isEmpty) return '错误：content 为空';
+    final tags = (a['tags'] as List?)?.map((e) => '$e').toList() ?? const [];
+    final m = await MemoryStore.instance.upsert(
+        title: title, content: content, tags: tags);
+    return '已保存记忆「${m.title}」（${m.id}）。以后可用 get_memory_by_title 取回。';
+  }
+
+  String _queryMemory(Map<String, dynamic> a) {
+    final q = '${a['query'] ?? a['q'] ?? ''}'.trim();
+    final list = MemoryStore.instance.search(q);
+    if (list.isEmpty) {
+      return q.isEmpty
+          ? '（还没有任何记忆）'
+          : '没有匹配「$q」的记忆';
+    }
+    final buf = StringBuffer('记忆（${list.length} 条）：\n');
+    for (final m in list) {
+      buf.writeln('· ${m.title} [${m.id}] — ${m.content}'
+          '${m.tags.isNotEmpty ? '（标签: ${m.tags.join(', ')}）' : ''}');
+      for (final l in m.links) {
+        buf.writeln('    ↳ ${l['title'] ?? l['target']} (${l['type'] ?? 'related'})');
+      }
+    }
+    return buf.toString();
+  }
+
+  String _getMemory(Map<String, dynamic> a) {
+    final title = '${a['title'] ?? ''}'.trim();
+    final m = MemoryStore.instance.byTitle(title) ?? MemoryStore.instance.byId(title);
+    if (m == null) return '错误：没有名为「$title」的记忆';
+    return '【${m.title}】\n${m.content}\n'
+        '标签: ${m.tags.join(', ')}\n创建: ${m.createdAt} · 更新: ${m.updatedAt}';
+  }
+
+  Future<String> _updateMemory(Map<String, dynamic> a) async {
+    final title = '${a['title'] ?? ''}'.trim();
+    final m = MemoryStore.instance.byTitle(title) ?? MemoryStore.instance.byId(title);
+    if (m == null) return '错误：没有名为「$title」的记忆';
+    final newTitle = '${a['new_title'] ?? a['title'] ?? m.title}'.trim();
+    final newContent = '${a['content'] ?? m.content}'.trim();
+    final tags = (a['tags'] as List?)?.map((e) => '$e').toList() ?? m.tags;
+    m.title = newTitle;
+    m.content = newContent;
+    m.tags = tags;
+    m.updatedAt = DateTime.now().toIso8601String();
+    // 通过 upsert 触发落盘（title 可能改了，先删旧的 id 再写）
+    MemoryStore.instance.delete(title);
+    await MemoryStore.instance.upsert(
+        title: newTitle, content: newContent, tags: tags);
+    return '已更新记忆「$newTitle」';
+  }
+
+  Future<String> _deleteMemory(Map<String, dynamic> a) async {
+    final title = '${a['title'] ?? ''}'.trim();
+    final ok = await MemoryStore.instance.delete(title);
+    return ok ? '已删除记忆「$title」' : '错误：没有名为「$title」的记忆';
+  }
+
+  Future<String> _linkMemories(Map<String, dynamic> a) async {
+    final source = '${a['source'] ?? a['source_title'] ?? ''}'.trim();
+    final target = '${a['target'] ?? a['target_title'] ?? ''}'.trim();
+    if (source.isEmpty || target.isEmpty) {
+      return '错误：需要 source 和 target 两个记忆标题';
+    }
+    final type = '${a['type'] ?? 'related'}'.trim();
+    final weight = (a['weight'] is num) ? (a['weight'] as num).toDouble() : 1.0;
+    return MemoryStore.instance.link(source, target, type: type, weight: weight);
   }
 
   // ---------------- 路径解析 ----------------
@@ -719,9 +888,41 @@ class ToolRegistry {
 
   static const _specTerminal = ToolSpec(
     'terminal',
-    'Run a shell command in the current interactive terminal directory',
+    'Run a shell command in the interactive terminal. By default runs in the '
+        'main session; pass session_id to run in a named window you created '
+        'with terminal_create (isolated cwd/env, does not affect main).',
     '{"type":"object","properties":{"command":{"type":"string"},'
-        '"timeout_ms":{"type":"integer"}},"required":["command"]}',
+        '"timeout_ms":{"type":"integer"},'
+        '"session_id":{"type":"string","description":"target window id; omit for main"}},'
+        '"required":["command"]}',
+  );
+
+  /// 【2026-12-08】AI 新建独立终端窗口。
+  static const _specTerminalCreate = ToolSpec(
+    'terminal_create',
+    'Create a NEW isolated terminal window (independent shell session with its '
+        'own cwd/env). Use it to install MCP servers, run long builds, or keep '
+        'work separated without disturbing the main AI session. Returns the '
+        'window id to pass as session_id in terminal().',
+    '{"type":"object","properties":{"session_id":{"type":"string",'
+        '"description":"window id, e.g. mcp_build or build1"}},'
+        '"required":["session_id"]}',
+  );
+
+  /// 【2026-12-08】列出所有终端窗口。
+  static const _specTerminalList = ToolSpec(
+    'terminal_list',
+    'List all terminal windows and their state. Shows the main AI session and '
+        'any windows you created with terminal_create.',
+    '{"type":"object","properties":{}}',
+  );
+
+  /// 【2026-12-08】关闭一个终端窗口（main 不可关）。
+  static const _specTerminalClose = ToolSpec(
+    'terminal_close',
+    'Close a terminal window you created. The main session cannot be closed.',
+    '{"type":"object","properties":{"session_id":{"type":"string"}},'
+        '"required":["session_id"]}',
   );
 
   static const _specTerminalScreen = ToolSpec(
@@ -756,6 +957,55 @@ class ToolRegistry {
         '"enum":["unpublish","update"]},"id":{"type":"integer"},'
         '"name":{"type":"string"},"description":{"type":"string"}},'
         '"required":["action","id"]}',
+  );
+
+  // ---- 记忆系统工具规格（二代 create_memory 等）----
+  static const _specCreateMemory = ToolSpec(
+    'create_memory',
+    'Save a long-term memory about the user. Use title as unique key (upsert). '
+        'Memories persist across sessions and are injected into future chats.',
+    '{"type":"object","properties":{"title":{"type":"string"},'
+        '"content":{"type":"string"},'
+        '"tags":{"type":"array","items":{"type":"string"}}},'
+        '"required":["title","content"]}',
+  );
+
+  static const _specQueryMemory = ToolSpec(
+    'query_memory',
+    'Search/list long-term memories by keyword (title, content, tags). '
+        'Empty query lists all memories.',
+    '{"type":"object","properties":{"query":{"type":"string"}}}',
+  );
+
+  static const _specGetMemory = ToolSpec(
+    'get_memory_by_title',
+    'Retrieve one memory by its exact title or id.',
+    '{"type":"object","properties":{"title":{"type":"string"}},'
+        '"required":["title"]}',
+  );
+
+  static const _specUpdateMemory = ToolSpec(
+    'update_memory',
+    'Update an existing memory (by title/id). Provide new_title/content/tags.',
+    '{"type":"object","properties":{"title":{"type":"string"},'
+        '"new_title":{"type":"string"},"content":{"type":"string"},'
+        '"tags":{"type":"array","items":{"type":"string"}}},'
+        '"required":["title"]}',
+  );
+
+  static const _specDeleteMemory = ToolSpec(
+    'delete_memory',
+    'Delete a memory by title or id.',
+    '{"type":"object","properties":{"title":{"type":"string"}},'
+        '"required":["title"]}',
+  );
+
+  static const _specLinkMemories = ToolSpec(
+    'link_memories',
+    'Create an association link between two existing memories.',
+    '{"type":"object","properties":{"source":{"type":"string"},'
+        '"target":{"type":"string"},"type":{"type":"string"},'
+        '"weight":{"type":"number"}},"required":["source","target"]}',
   );
 
   static const _specMcpList = ToolSpec(

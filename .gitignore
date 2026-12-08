@@ -49,3 +49,6 @@ secrets.json
 
 # 参考源码（Operit2 preview.49 等），只读对照用，不进 git
 reference/
+# Rust/Go 编译产物（二进制入仓走 native/prebuilt，源码仓不放大二进制）
+deploy/go-backend/agentapi-linux-amd64
+rust-markdown/target/

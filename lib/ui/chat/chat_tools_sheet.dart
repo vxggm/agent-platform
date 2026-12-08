@@ -32,6 +32,7 @@ class ChatToolsActions {
     this.onTakePhoto,
     this.onOpenTerminal,
     this.onOpenPlan,
+    this.onOpenMemory,
     this.onBindWorkspace,
     this.workspaceLabel,
     this.onClearChat,
@@ -46,6 +47,7 @@ class ChatToolsActions {
   final VoidCallback? onTakePhoto;
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenPlan;
+  final VoidCallback? onOpenMemory;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
   final VoidCallback? onSearchMessages;
@@ -246,6 +248,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
             badgeText: widget.terminalAvailable ? null : '未装',
             action: widget.terminalAvailable ? a.onOpenTerminal : null,
           ),
+          _menuRow(
+            index: 4,
+            icon: Icons.psychology_outlined,
+            title: '记忆',
+            subtitle: '查看与管理 AI 的长期记忆',
+            trailingChevron: a.onOpenMemory != null,
+            action: a.onOpenMemory,
+          ),
           // ---- 扩展段（真源 :552-585 有 Divider + 段标题）----
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
@@ -254,7 +264,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
           _sectionLabel('扩展'),
           const SizedBox(height: 2),
           _menuRow(
-            index: 4,
+            index: 5,
             icon: Icons.search,
             title: '搜索消息',
             subtitle: '按关键词查找历史消息并跳转',
@@ -262,7 +272,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
           ),
           if (a.showTimestamp != null)
             _menuRow(
-              index: 5,
+              index: 6,
               icon: Icons.schedule,
               title: '显示消息时间戳',
               subtitle: a.showTimestamp! ? '已开启' : '已关闭',
@@ -270,14 +280,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
                   a.onShowTimestampChanged?.call(!a.showTimestamp!),
             ),
           _menuRow(
-            index: 6,
+            index: 7,
             icon: Icons.folder_special_outlined,
             title: '绑定工作区',
             subtitle: a.workspaceLabel ?? '点此选择自定义工作目录',
             action: a.onBindWorkspace,
           ),
           _menuRow(
-            index: 7,
+            index: 8,
             icon: Icons.delete_outline,
             title: '清除聊天记录',
             subtitle: '删除本会话全部消息',

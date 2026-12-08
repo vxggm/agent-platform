@@ -18,6 +18,7 @@ import 'dart:io' show Directory;
 import 'package:flutter/foundation.dart';
 
 import '../../agent/agent_loop.dart';
+import '../../agent/memory_store.dart';
 import '../../agent/tool_protocol.dart';
 import '../../agent/tool_registry.dart';
 import '../../ai/ai_client.dart';
@@ -228,6 +229,14 @@ Current working directory: $path
 All relative file paths resolve against it. The terminal already starts here.
 Deliverables the user should see go in this directory.$notice''';
     return UIMessage(role: MessageRole.user, parts: [TextPart(text)]);
+  }
+
+  /// 【2026-12-08 记忆系统】把长期记忆作为补充消息注入对话（不进 systemPrompt，
+  ///   保 prompt cache）。AI 用 create_memory 写入，这里让它在后续对话用得上。
+  UIMessage? _memoryContextMessage() {
+    final block = MemoryStore.instance.contextBlock();
+    if (block.isEmpty) return null;
+    return UIMessage(role: MessageRole.user, parts: [TextPart(block)]);
   }
 
   /// 工具链全局目录段（第二全局共享目录）。
@@ -1080,8 +1089,10 @@ Rules:
       // 【2026-12-07 保缓存】工作区信息作为独立补充消息放最前，
       //   不进 systemPrompt（systemPrompt 恒定 → prompt cache 命中）。
       final ctxMsg = _workspaceContextMessage();
+      final memMsg = _memoryContextMessage();
       final history = <UIMessage>[
         if (ctxMsg != null) ctxMsg,
+        if (memMsg != null) memMsg,
         ..._messages
             .where((m) => m.id != assistantId)
             .map((m) => m.message),
@@ -1234,10 +1245,14 @@ Rules:
     //   只让「当前这一条」带图，历史里的图缩成一行文字说明。
     //   （模型需要重新看图时，会自己 read 工作区里的文件）
     final ctxWire = _workspaceContextMessage();
+    final memWire = _memoryContextMessage();
     final history = <Map<String, dynamic>>[
       // 【2026-12-07 保缓存】工作区补充消息放最前，不进 systemPrompt。
       if (ctxWire != null)
         {'role': 'user', 'content': ctxWire.textContent},
+      // 【2026-12-08】长期记忆补充消息（不进 systemPrompt，保缓存）。
+      if (memWire != null)
+        {'role': 'user', 'content': memWire.textContent},
       for (final m in _messages)
         if (m.id != assistantId && (!hasLastUser || m.id != lastUserMsg.id))
           _toWireMessage(m, includeImages: false),

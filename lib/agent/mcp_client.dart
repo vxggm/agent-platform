@@ -181,12 +181,19 @@ class McpConnection {
     if (config.command.trim().isEmpty) {
       throw StateError('stdio MCP 缺少 command');
     }
-    _process = await Process.start(
-      config.command,
-      config.arguments,
-      environment: config.environment,
-      workingDirectory: null,
-    );
+    // 【2026-12-08 APK 本地加载】优先用注入的工厂（Android 走 proot 容器，
+    //   宿主没有 python3/uvx/npx）；未注入时退回裸 Process.start（桌面）。
+    final factory = McpManager.instance.stdioFactory;
+    if (factory != null) {
+      _process = await factory(config.command, config.arguments, config.environment);
+    } else {
+      _process = await Process.start(
+        config.command,
+        config.arguments,
+        environment: config.environment,
+        workingDirectory: null,
+      );
+    }
     _stdoutSub = _process!.stdout
         .transform(SystemEncoding().decoder)
         .transform(const LineSplitter())
@@ -402,6 +409,15 @@ class McpManager {
   final Map<String, McpConnection> _connections = {};
   final List<McpServerConfig> _configs = [];
 
+  /// 【2026-12-08 APK 本地加载】stdio MCP 进程工厂。
+  ///   Android 注入走 proot 容器（宿主没有 python3/uvx/npx），桌面为 null 走裸 Process。
+  ///   签名：(command, arguments, environment) → 已启动的 Process。
+  Future<Process> Function(
+    String command,
+    List<String> arguments,
+    Map<String, String> environment,
+  )? stdioFactory;
+
   List<McpServerConfig> get configs => List.unmodifiable(_configs);
 
   /// 从 SharedPreferences 读配置并自动连接所有 enabled 的 server。
@@ -498,6 +514,18 @@ class McpManager {
     _connections[cfg.id] = conn;
     await conn.connect();
     return conn.tools;
+  }
+
+  /// 【2026-12-08】用当前 stdioFactory 重连所有 enabled 的 server。
+  ///   注入新工厂后调用（ Android：从裸 Process 换成 proot 容器）。
+  Future<void> reconnectAll() async {
+    for (final cfg in List<McpServerConfig>.from(_configs)) {
+      if (!cfg.enabled) continue;
+      _connections.remove(cfg.id)?.dispose();
+      final conn = McpConnection(cfg);
+      _connections[cfg.id] = conn;
+      await conn.connect();
+    }
   }
 
   void unregister(String id) {

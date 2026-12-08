@@ -372,11 +372,25 @@ class _PostDetailPageState extends State<PostDetailPage> {
                     const SizedBox(height: QSpace.sm),
                     Row(
                       children: [
-                        Icon(Icons.person_outline,
-                            size: 13, color: AColors.faint),
-                        const SizedBox(width: 3),
-                        Text(
-                          p.author.isEmpty ? '匿名' : p.author,
+                        if (p.authorAvatarUrl.isNotEmpty)
+                           ClipOval(
+                             child: Image.network(
+                               p.authorAvatarUrl,
+                               width: 18,
+                               height: 18,
+                               fit: BoxFit.cover,
+                               errorBuilder: (_, __, ___) => Icon(
+                                   Icons.person_outline,
+                                   size: 13,
+                                   color: AColors.faint),
+                             ),
+                           )
+                         else
+                           Icon(Icons.person_outline,
+                               size: 13, color: AColors.faint),
+                         const SizedBox(width: 3),
+                         Text(
+                           p.author.isEmpty ? '匿名' : p.author,
                           style:
                               TextStyle(fontSize: 11, color: AColors.faint),
                         ),
@@ -481,23 +495,41 @@ class _PostDetailPageState extends State<PostDetailPage> {
                               Container(
                                 width: 20,
                                 height: 20,
-                                decoration: BoxDecoration(
-                                  color: AColors.accentSoft,
-                                  shape: BoxShape.circle,
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  (r.author.isEmpty
-                                          ? '?'
-                                          : r.author.characters.first)
-                                      .toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w700,
-                                    color: AColors.accent,
+                                  decoration: BoxDecoration(
+                                    color: AColors.accentSoft,
+                                    shape: BoxShape.circle,
                                   ),
+                                  clipBehavior: Clip.antiAlias,
+                                  alignment: Alignment.center,
+                                  child: r.authorAvatarUrl.isNotEmpty
+                                      ? Image.network(
+                                          r.authorAvatarUrl,
+                                          width: 20,
+                                          height: 20,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Text(
+                                            (r.author.isEmpty
+                                                    ? '?'
+                                                    : r.author.characters.first)
+                                                .toUpperCase(),
+                                            style: TextStyle(
+                                                fontSize: 9,
+                                                fontWeight: FontWeight.w700,
+                                                color: AColors.accent),
+                                          ),
+                                        )
+                                      : Text(
+                                          (r.author.isEmpty
+                                                  ? '?'
+                                                  : r.author.characters.first)
+                                              .toUpperCase(),
+                                          style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                            color: AColors.accent,
+                                          ),
+                                        ),
                                 ),
-                              ),
                               const SizedBox(width: 6),
                               Text(
                                 r.author.isEmpty ? '匿名' : r.author,

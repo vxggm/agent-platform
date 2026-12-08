@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -20,6 +21,8 @@ import 'ai/ai_client.dart';
 import 'ai/cocoon_env_catalog.dart';
 import 'ai/cocoon_toolchain_catalog.dart';
 import 'agent/native_deployer.dart';
+import 'agent/mcp_client.dart';
+import 'agent/memory_store.dart';
 import 'agent/proot_terminal.dart';
 import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
@@ -57,6 +60,7 @@ import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
 import 'ui/pages/mcp_settings_page.dart';
+import 'ui/pages/memory_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
 import 'ui/pages/permission_setup_page.dart';
@@ -320,6 +324,34 @@ class _RootHostState extends State<_RootHost> {
   /// 钱包错误（未登录 / 接口失败）。
   String? _walletError;
 
+  /// 【2026-12-08】上传头像：选图（含动图 gif/webp）→ 上传 → 刷新账号态。
+  Future<void> _uploadAvatar() async {
+    try {
+      final picker = ImagePicker();
+      // 【动图关键】不传 imageQuality：GIF/WebP 动图必须原样上传，
+      // 传了质量会被 image_picker 抽帧成静态图。
+      final x = await picker.pickImage(source: ImageSource.gallery);
+      if (x == null) return;
+      await _api.uploadAvatar(x.path);
+      // 重新拉 me() 拿到新头像 URL，触发 UI 刷新。
+      await _api.me();
+      if (!mounted) return;
+      setState(() {
+        _userName = _api.user?.username;
+      });
+      _toast('头像已更新');
+    } catch (e) {
+      _toast('头像上传失败：$e');
+    }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
   /// 拉账号 + 钱包数据。登录态变化后都调它。
   ///
   /// 【为什么失败不弹窗】
@@ -343,6 +375,9 @@ class _RootHostState extends State<_RootHost> {
       return;
     }
     await Future.wait([_refreshHeartbeat(), _refreshWallet(), _refreshForumRole()]);
+    // 【2026-12-08】上报二代能力参数（头像/动图/记忆/多窗口/MCP），
+    // 让服务端与论坛知道这是二代客户端。失败静默（不影响登录态）。
+    _api.reportClientInfo().catchError((_) {});
   }
 
   /// 心跳：Bearer + body token 双通道（一代注释：部分主机丢弃 Authorization 头）。
@@ -547,6 +582,7 @@ class _RootHostState extends State<_RootHost> {
               ? p.content
               : '${p.content.substring(0, 80)}…'),
       author: p.author.isEmpty ? null : p.author,
+      authorAvatar: p.authorAvatarUrl,
       // category 只是展示用（板块名）；真正的筛选靠 boardId
       category: p.boardName,
       boardId: p.boardId,
@@ -640,6 +676,13 @@ class _RootHostState extends State<_RootHost> {
   ///   现在的时序是：读配置 → 读会话索引 → 取最近一条 → 建 controller
   ///   → await restore() 把消息读回来。这样杀进程重开，对话还在。
   Future<void> _boot() async {
+    // 【2026-12-08】记忆系统：用 app support 目录初始化本地记忆存储。
+    try {
+      final support = await getApplicationSupportDirectory();
+      await MemoryStore.instance.init(support.path);
+    } catch (e) {
+      appLog.w('agent', '记忆存储初始化失败：$e');
+    }
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
     final activeName = await ConfigStore.loadActiveProfileName();
@@ -749,6 +792,17 @@ class _RootHostState extends State<_RootHost> {
     }
   }
 
+  /// 【2026-12-08 MCP 本地加载】注入 proot stdio 工厂后，让已配置的 MCP 重连。
+  ///   之前 loadAndConnect 可能用裸 Process 起过（宿主没 python3 会失败），
+  ///   现在用新工厂重连一遍，让它们进容器跑。
+  Future<void> _reconnectMcpWithNewFactory() async {
+    try {
+      await McpManager.instance.reconnectAll();
+    } catch (e) {
+      appLog.w('agent', 'MCP 重连（proot 工厂）失败：$e');
+    }
+  }
+
   /// 【失败静默】部署失败（非 Android / assets 缺产物）= 纯流式模式，
   ///   controller.specs 为空自动走原路径 —— 不硬凑。
   Future<void> _attachAgent(ChatController c) async {
@@ -789,6 +843,20 @@ class _RootHostState extends State<_RootHost> {
           cacheDir = (await getTemporaryDirectory()).path;
         } catch (_) {}
 
+        final proot = ProotTerminal(
+          prootPath: d.prootPath,
+          rootfsPath: rootfs,       // ← 全局共享
+          ptySoPath: d.ptySoPath,
+          // 【会话工作区】终端一进来 cwd 就在这里，
+          //   与写进提示词的工作区路径保持一致。
+          projectDir: workspaceRoot,
+        );
+
+        // 【2026-12-08 MCP 本地加载】让 stdio MCP 在 proot 容器里起
+        //   （宿主没有 python3/uvx/npx）。已配置的 MCP 用新工厂重连。
+        McpManager.instance.stdioFactory = proot.mcpStdioFactory();
+        _reconnectMcpWithNewFactory();
+
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
           rootfsHint: rootfs,
@@ -800,14 +868,7 @@ class _RootHostState extends State<_RootHost> {
           toolchainDir: toolchainDir,
           onPublishPlugin: _aiPublishPlugin,
           onManageMarketApp: _aiManageMarketApp,
-          terminal: ProotTerminal(
-            prootPath: d.prootPath,
-            rootfsPath: rootfs,       // ← 全局共享
-            ptySoPath: d.ptySoPath,
-            // 【会话工作区】终端一进来 cwd 就在这里，
-            //   与写进提示词的工作区路径保持一致。
-            projectDir: workspaceRoot,
-          ),
+          terminal: proot,
         )..registerScreenControl(ScreenControlTool.create()));
         appLog.i('agent',
             'Agent 已接入（Android proot, rootfs=$rootfs, toolchain=$toolchainDir, ws=$workspaceRoot）');
@@ -1169,6 +1230,7 @@ class _RootHostState extends State<_RootHost> {
       //   用户名来自服务端返回的 username；未登录时侧栏显示「登录 / 注册」。
       loggedIn: _loggedIn,
       userName: _userName ?? '未登录',
+      avatarUrl: _api.user?.avatarUrl ?? '',
       // 会话列表映射成侧栏条目（只取 id/标题/时间）。
       sessions: _sessions
           .map((m) => SessionItem(
@@ -1239,6 +1301,7 @@ class _RootHostState extends State<_RootHost> {
               reasoningLabel: _reasoning.label,
               onPickReasoning: _pickReasoning,
               onOpenFiles: () => _pushRoute(AppRoute.files),
+              onOpenMemory: () => _pushRoute(AppRoute.memory),
               onNewChat: _newSession,
             );
 
@@ -1356,6 +1419,11 @@ class _RootHostState extends State<_RootHost> {
               onBack: () => _shellKey.currentState?.pop(),
             );
 
+          case AppRoute.memory:
+            return MemoryPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
           case AppRoute.wallet:
             return WalletPage(
               api: _walletApi,
@@ -1379,6 +1447,8 @@ class _RootHostState extends State<_RootHost> {
             return ProfilePage(
               loggedIn: _loggedIn,
               userName: _userName,
+              avatarUrl: _api.user?.avatarUrl,
+              onUploadAvatar: _uploadAvatar,
               activeCount: _activeCount,
               heartbeatError: _heartbeatError,
               balance: _balance,

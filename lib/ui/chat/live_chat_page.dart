@@ -75,6 +75,7 @@ class LiveChatPage extends StatefulWidget {
     this.onPickModelWithAnchor,
     this.onPickReasoning,
     this.onOpenFiles,
+    this.onOpenMemory,
     this.reasoningLabel = '中等',
     this.background,
   });
@@ -92,6 +93,7 @@ class LiveChatPage extends StatefulWidget {
   final void Function(Rect anchor)? onPickModelWithAnchor;
   final VoidCallback? onPickReasoning;
   final VoidCallback? onOpenFiles;
+  final VoidCallback? onOpenMemory;
   final String reasoningLabel;
   final Widget? background;
 
@@ -460,6 +462,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
         onOpenFilesPage: () {
           _closeTools();
           widget.onOpenFiles?.call();
+        },
+        // 【2026-12-08】记忆管理（二代同款入口）
+        onOpenMemory: () {
+          _closeTools();
+          widget.onOpenMemory?.call();
         },
         // 【2026-12-07】绑定自定义工作区（二代同款，不再死磕内置工作区）
         onBindWorkspace: () async {

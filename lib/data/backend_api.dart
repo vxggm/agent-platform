@@ -57,22 +57,45 @@ class AccountUser {
     required this.username,
     this.email = '',
     this.createdAt = '',
+    this.avatar = '',
+    this.clientApp = '',
+    this.clientInfo,
   });
 
   final String username;
   final String email;
   final String createdAt;
 
+  /// 头像 URL（二代新增，支持 gif/webp 动图，Flutter Image.network 原生逐帧）。
+  final String avatar;
+  final String clientApp;
+  final Map<String, dynamic>? clientInfo;
+
+  /// 头像绝对 URL（后端给的是 /api/uploads/... 相对路径）。
+  String get avatarUrl {
+    if (avatar.isEmpty) return '';
+    if (avatar.startsWith('http')) return avatar;
+    return '$kBackendBase$avatar';
+  }
+
   static AccountUser fromJson(Map<String, dynamic> m) => AccountUser(
         username: (m['username'] as String?) ?? '',
         email: (m['email'] as String?) ?? '',
         createdAt: (m['created_at'] as String?) ?? '',
+        avatar: (m['avatar'] as String?) ?? '',
+        clientApp: (m['client_app'] as String?) ?? '',
+        clientInfo: m['client_info'] is Map
+            ? Map<String, dynamic>.from(m['client_info'] as Map)
+            : null,
       );
 
   Map<String, dynamic> toJson() => {
         'username': username,
         'email': email,
         'created_at': createdAt,
+        'avatar': avatar,
+        'client_app': clientApp,
+        if (clientInfo != null) 'client_info': clientInfo,
       };
 }
 
@@ -294,6 +317,41 @@ class BackendApi {
     }
   }
 
+  /// 【二代新增】上传头像（支持 gif/webp 动图，服务端原样保存）。
+  /// 返回头像相对 URL（如 /api/uploads/avatars/3.gif）。
+  Future<String> uploadAvatar(String filePath) async {
+    final f = File(filePath);
+    if (!await f.exists()) throw ApiException(400, '头像文件不存在');
+    if (await f.length() > 5 * 1048576) {
+      throw ApiException(400, '头像不能超过 5MB');
+    }
+    final req = http.MultipartRequest('POST', _uri('/api/avatar_upload.php'))
+      ..headers.addAll(_headers(auth: true));
+    req.files.add(await http.MultipartFile.fromPath('avatar', f.path));
+    final streamed = await _http.send(req).timeout(const Duration(minutes: 2));
+    final data = _parse(await http.Response.fromStream(streamed));
+    return (data['avatar'] as String?) ?? '';
+  }
+
+  /// 【二代新增】上报二代能力参数（一代没有这些接口）。
+  /// 服务端记在 users.client_info，论坛/后台可显示二代徽标。
+  Future<void> reportClientInfo({
+    String client = 'workspace2',
+    String version = '6.1.0+101',
+    String platform = 'android',
+    List<String> capabilities = const [
+      'avatar', 'animated_avatar', 'memory', 'multi_terminal', 'mcp', 'markdown_rust',
+    ],
+  }) async {
+    await _post('/api/client_info.php', {
+      'client': client,
+      'version': version,
+      'platform': platform,
+      'capabilities': capabilities,
+      'token': _token,
+    }, auth: true);
+  }
+
   /// 心跳：**Bearer 头 + body token 双通道**（一代 heartbeat:203）。
   /// 返回 24h 活跃数；token 失效会自动登出。
   Future<int> heartbeat() async {
@@ -350,12 +408,22 @@ class ForumPost {
     this.essence = false,
     this.attachName = '',
     this.attachSizeText = '',
+    this.authorAvatar = '',
     this.replies = const [],
   });
 
   final int id;
   final String title;
   final String author;
+
+  /// 作者头像 URL（论坛列表/详情都带，支持动图）。
+  final String authorAvatar;
+
+  String get authorAvatarUrl {
+    if (authorAvatar.isEmpty) return '';
+    if (authorAvatar.startsWith('http')) return authorAvatar;
+    return '$kBackendBase$authorAvatar';
+  }
   final String content;
   final int boardId;
   final String boardName;
@@ -401,6 +469,7 @@ class ForumPost {
       essence: _asInt(m['is_essence']) == 1,
       attachName: (m['attach_name'] as String?) ?? '',
       attachSizeText: (m['attach_size_text'] as String?) ?? '',
+      authorAvatar: (m['author_avatar'] as String?) ?? '',
       replies: replies,
     );
   }
@@ -414,6 +483,7 @@ class ForumReply {
     this.createdAt = '',
     this.attachName = '',
     this.attachSizeText = '',
+    this.authorAvatar = '',
   });
 
   final int id;
@@ -425,6 +495,15 @@ class ForumReply {
   final String attachName;
   final String attachSizeText;
 
+  /// 回帖作者头像（支持动图）。
+  final String authorAvatar;
+
+  String get authorAvatarUrl {
+    if (authorAvatar.isEmpty) return '';
+    if (authorAvatar.startsWith('http')) return authorAvatar;
+    return '$kBackendBase$authorAvatar';
+  }
+
   static ForumReply fromJson(Map<String, dynamic> m) => ForumReply(
         id: _asInt(m['id']),
         author: (m['author'] as String?) ?? (m['username'] as String?) ?? '',
@@ -432,6 +511,7 @@ class ForumReply {
         createdAt: (m['created_at'] as String?) ?? '',
         attachName: (m['attach_name'] as String?) ?? '',
         attachSizeText: (m['attach_size_text'] as String?) ?? '',
+        authorAvatar: (m['author_avatar'] as String?) ?? '',
       );
 }
 

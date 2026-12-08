@@ -49,6 +49,7 @@ class SessionSidebar extends StatelessWidget {
     this.onOpenSettings,
     this.userName,
     this.loggedIn = false,
+    this.avatarUrl = '',
     this.isPersistent = false,
   });
 
@@ -81,6 +82,9 @@ class SessionSidebar extends StatelessWidget {
   final VoidCallback? onOpenSettings;
   final String? userName;
   final bool loggedIn;
+
+  /// 用户头像 URL（支持 gif/webp 动图，Flutter Image.network 原生逐帧）。
+  final String avatarUrl;
 
   /// true = 桌面常驻（280dp 固定，无关闭按钮，无遮罩）。
   final bool isPersistent;
@@ -122,17 +126,29 @@ class SessionSidebar extends StatelessWidget {
               decoration: const BoxDecoration(
                 shape: BoxShape.circle,
               ),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: AColors.accentSoft,
-                  shape: BoxShape.circle,
+              child: ClipOval(
+                  child: (loggedIn && avatarUrl.isNotEmpty)
+                      ? Image.network(
+                          avatarUrl,
+                          width: 50,
+                          height: 50,
+                          fit: BoxFit.cover,
+                          // gif/webp 动图由 Flutter 原生逐帧播放，无需特殊处理
+                          errorBuilder: (_, __, ___) => Container(
+                            color: AColors.accentSoft,
+                            child: Icon(Icons.person_outline,
+                                color: AColors.accent, size: 26),
+                          ),
+                        )
+                      : Container(
+                          color: AColors.accentSoft,
+                          child: Icon(
+                            Icons.person_outline,
+                            color: AColors.accent,
+                            size: 26,
+                          ),
+                        ),
                 ),
-                child: Icon(
-                  Icons.person_outline,
-                  color: AColors.accent,
-                  size: 26,
-                ),
-              ),
             ),
           ),
           const SizedBox(width: 16),

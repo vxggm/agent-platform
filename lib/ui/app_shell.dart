@@ -47,6 +47,7 @@ enum AppRoute {
   postDetail('帖子详情'),
   profileManage('方案管理'),
   mcpSettings('MCP 服务'),
+  memory('记忆'),
   wallet('钱包与卡密'),
   downloadEnv('下载环境'),
   migration('数据迁移'),
@@ -177,6 +178,7 @@ class AppShell extends StatefulWidget {
     required this.builder,
     this.userName = '创作者',
     this.loggedIn = false,
+    this.avatarUrl = '',
     this.sessions = const [],
     this.currentSessionId = '',
     this.onOpenSession,
@@ -191,6 +193,9 @@ class AppShell extends StatefulWidget {
 
   final String userName;
   final bool loggedIn;
+
+  /// 当前用户头像 URL（支持 gif/webp 动图）。
+  final String avatarUrl;
   final List<SessionItem> sessions;
   final String currentSessionId;
   final ValueChanged<SessionItem>? onOpenSession;
@@ -384,6 +389,7 @@ class AppShellState extends State<AppShell> {
       onRename: widget.onRenameSession,
       loggedIn: widget.loggedIn,
       userName: widget.userName,
+      avatarUrl: widget.avatarUrl,
       onOpen: (s) {
         widget.onOpenSession?.call(s);
         // 同理：当前已经在 chat 页时 push 无效，直接 resetTo 保证一定能看到对话

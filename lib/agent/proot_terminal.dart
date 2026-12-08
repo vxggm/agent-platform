@@ -506,11 +506,13 @@ class ProotTerminal implements TerminalExecutor {
     final shared = this.shared;
     if (shared != null) {
       final shell = PersistentShell.instance;
-      if (!shell.isAlive) {
-        await shell.ensureStarted(shared);
+      // 【2026-12-08】AI 永远锁 main 会话——不受 UI 前台切换影响。
+      final main = shell.main;
+      if (!main.isAlive) {
+        await main.ensureStarted(shared);
       }
-      if (shell.isAlive) {
-        return shell.run(command, timeoutMs: timeoutMs);
+      if (main.isAlive) {
+        return main.run(command, timeoutMs: timeoutMs);
       }
     }
     // pty 不可用（so 缺失等）→ 回退隐藏进程，保证 AI 还能干活
@@ -530,6 +532,102 @@ class ProotTerminal implements TerminalExecutor {
 
   /// 供终端 UI 调用：拿到底层 SharedTerminal（restart 时要用）。
   SharedTerminal? get sharedTerminal => shared;
+
+  // ============================================================
+  // 【2026-12-08 MCP 本地加载】在 proot 容器里起 stdio MCP 进程。
+  //   Android 宿主没有 python3/uvx/npx，MCP 命令必须进 Cocoon 容器跑。
+  //   用 Process.start(init-sandbox.sh ..., env) 的命令模式（非 pty），
+  //   stdin/stdout 是干净 JSON-RPC 流（pty 会回显污染协议）。
+  // ============================================================
+
+  /// 生成一个 stdio 进程工厂，供 McpManager.stdioFactory 注入。
+  ///   返回的 Process 的 stdin/stdout/stderr 直接给 McpConnection 用。
+  Future<Process> Function(String, List<String>, Map<String, String>)
+      mcpStdioFactory() {
+    return (String command, List<String> arguments,
+        Map<String, String> environment) async {
+      await _ensureBindDirs();
+      await _ensureSandboxScript();
+
+      // 拼成容器内的一条 shell 命令：export 环境 + exec 命令。
+      // 参数是 AI 给的，可能含空格/引号——用单引号包裹并转义内部单引号。
+      String q(String s) => "'${s.replaceAll("'", "'\\''")}'";
+      final buf = StringBuffer();
+      for (final e in environment.entries) {
+        buf.write('export ${e.key}=${q(e.value)}; ');
+      }
+      buf.write('exec $command');
+      for (final a in arguments) {
+        buf.write(' ${q(a)}');
+      }
+      final innerCmd = buf.toString();
+
+      // 走 init-sandbox.sh 命令模式（eval "$@"），进 proot 容器。
+      final launch = _launchViaSandboxScript(innerCmd);
+      return Process.start(
+        launch.executable,
+        launch.args,
+        includeParentEnvironment: false,
+        environment: {'PATH': '/system/bin:/system/xbin:/sbin:/vendor/bin'},
+      );
+    };
+  }
+
+  // ============================================================
+  // 【2026-12-08 多会话窗口】AI 可建新窗口、按 id 执行命令，不影响 main。
+  //   照二代 WorkspaceTerminalSessions：create/list/input/close。
+  //   每个窗口独立 pty + 缓冲 + 哨兵，main 会话永远不被抢。
+  // ============================================================
+
+  /// 新建一个独立终端窗口（id 由 AI 指定）。不碰 main 会话。
+  Future<String> createWindow(String id) async {
+    final shared = this.shared;
+    if (shared == null) return '错误：终端 pty 不可用（检查 rootfs / libshxpty.so）';
+    await _ensureBindDirs();
+    await _ensureSandboxScript();
+    final clean = id.trim().isEmpty ? 'win' : id.trim();
+    await PersistentShell.instance.createSession(
+      shared,
+      id: clean,
+      name: clean,
+      activate: false, // 绝不切走 AI 的 main 前台
+    );
+    return '终端窗口「$clean」已创建（独立会话，不影响 main）。'
+        '用 terminal(command, session_id="$clean") 在里面执行命令。';
+  }
+
+  /// 在指定窗口执行命令。session_id 省略或 'main' → 走 main 会话。
+  Future<String> runInWindow(String id, String command,
+      {int timeoutMs = 30000}) async {
+    if (id.trim().isEmpty || id.trim() == 'main') {
+      return run(command, timeoutMs: timeoutMs);
+    }
+    return PersistentShell.instance.runIn(id.trim(), command, timeoutMs: timeoutMs);
+  }
+
+  /// 列出所有终端窗口。
+  Future<String> listWindows() async {
+    final list = PersistentShell.instance.listSessions();
+    if (list.isEmpty) return '（没有终端窗口）';
+    final buf = StringBuffer('终端窗口：\n');
+    for (final s in list) {
+      buf.writeln('· ${s['id']} — ${s['state']}，缓冲 ${s['bufferChars']} 字符'
+          '${s['id'] == 'main' ? '（AI 主会话）' : ''}');
+    }
+    return buf.toString();
+  }
+
+  /// 关闭一个窗口（main 不可关）。
+  Future<String> closeWindow(String id) async {
+    if (id.trim().isEmpty || id.trim() == 'main') {
+      return '错误：main 是 AI 主会话，不能关闭';
+    }
+    if (!PersistentShell.instance.sessionIds.contains(id.trim())) {
+      return '错误：窗口 ${id.trim()} 不存在';
+    }
+    PersistentShell.instance.closeSession(id.trim());
+    return '终端窗口「${id.trim()}」已关闭';
+  }
 
   /// 进程路径：Process.start 起 init-sandbox.sh，收集 stdout/stderr，超时 SIGKILL。
   ///

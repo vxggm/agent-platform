@@ -1,66 +1,76 @@
-// 持久化终端会话 —— pty 生命周期独立于 UI，AI 与用户共用同一条 shell。
+// 持久化终端会话管理器 —— 二代 Operit 多会话形态（create/list/switch/input/close）。
 //
-// 【要解决什么（主人 2026-12-05 指令）】
-//   旧实现：终端页 dispose 就 close() 杀 pty；AI 每次 run() 都 _runOneShot
-//   起新进程 → cd 丢、export 丢、装了的环境变量丢，AI 和用户永远在两个世界。
-//   新实现：全局单例持有一条常驻 pty，谁都不杀它：
-//     · 用户开终端页 → 接管这条流（回放历史输出 + 实时跟随）
-//     · 用户关终端页 → 只取消订阅，pty 继续活着、命令继续跑
-//     · AI 执行命令 → 写进同一条 pty，能看见用户 cd 过的目录
+// 【2026-12-08 二改：从单例单会话 → 多会话管理器（主人指令）】
+//   旧实现：PersistentShell 是单例，只持有一条 _session。
+//     · 终端 UI 和 AI 挤同一条 pty —— MCP 一装载就把 main 会话的 shell 抢走/污染
+//     · 无法"靠终端添加新会话而不影响 AI"——所有操作都打到同一条
+//   新实现（照二代 WorkspaceTerminalSessions：每个 session 带 sessionId）：
+//     · 一条会话 = 一个 ShellSession（独立 pty / 输出缓冲 / 哨兵状态机）
+//     · 默认 'main' 会话归 AI + 用户交互终端共用（保留原共享语义）
+//     · createSession(id) 新建独立 shell —— MCP stdio 装载、用户手动开的会话
+//       都走独立 id，绝不碰 main 的 cd / export / 正在跑的命令
+//     · switchSession(id) 只切 UI 前台，不杀任何会话
+//
+// 【对外兼容】单例 API 原样保留（outputStream/stateStream/snapshot/write/
+//   interrupt/resize/restart/run/ensureStarted/isAlive/state），TerminalPage
+//   零改动继续用；新增 createSession/closeSession/switchSession/listSessions/
+//   runIn 给 MCP 和多会话 UI 用。
 //
 // 【和 SharedTerminal 的关系】
-//   SharedTerminal 负责 FFI 读写；本类负责「一条命 + 输出环形缓冲 + 广播」。
-//   ProotTerminal.run() 优先走本类，pty 不可用才回退 Process。
-//
-// 【输出缓冲为什么必须留】
-//   用户关掉页面时命令还在跑，重开要看到中间输出 → 保留最近 N KB 环形缓冲，
-//   新订阅者先收一份快照再接实时流。
+//   SharedTerminal 负责 FFI 读写（一条 pty = 一个 master fd）；
+//   本类负责"每条会话一条命 + 输出环形缓冲 + 广播 + 哨兵协议"。
+//   ProotTerminal.run() 默认走 main 会话，pty 不可用才回退 Process。
 import 'dart:async';
 import 'dart:typed_data';
 
 import 'desktop_persistent_shell.dart';
 import 'shared_pty_ffi.dart';
 
-/// 一条常驻 shell 会话。
-class PersistentShell {
-  PersistentShell._();
+/// 常驻 shell 状态（保持枚举不变，terminal_page / desktop 都引用）。
+enum ShellState { idle, starting, running, error }
 
-  static final PersistentShell instance = PersistentShell._();
+/// 一条独立的常驻 shell 会话。
+///
+/// 每条会话独占一条 pty + 自己的：输出缓冲、广播流、哨兵状态机。
+/// 互不干扰 —— 这就是"添加新会话不影响 AI"的根本。
+class ShellSession {
+  ShellSession(this.id, this.name, this.manager)
+      : _outCtrl = StreamController<String>.broadcast(),
+        _stateCtrl = StreamController<ShellState>.broadcast();
 
-  PtySession? _session;
-  Timer? _pump;
-  bool _starting = false;
+  final String id;
+  final String name;
+  final PersistentShell manager;
 
-  /// 输出广播（新订阅者不自动收历史，历史走 [snapshot]）。
-  final _outCtrl = StreamController<String>.broadcast();
+  PtySession? pty;
+  Timer? pump;
+  bool starting = false;
 
-  /// 状态广播。
-  final _stateCtrl = StreamController<ShellState>.broadcast();
+  final StreamController<String> _outCtrl;
+  final StreamController<ShellState> _stateCtrl;
   ShellState _state = ShellState.idle;
-
-  /// 环形缓冲：保留最近输出，重开页面时回放。
-  static const int _maxBufferChars = 64 * 1024;
-  final StringBuffer _buffer = StringBuffer();
-  int _bufferLen = 0;
 
   Stream<String> get outputStream => _outCtrl.stream;
   Stream<ShellState> get stateStream => _stateCtrl.stream;
   ShellState get state => _state;
-  bool get isAlive => _session != null && _state == ShellState.running;
+  bool get isAlive => pty != null && _state == ShellState.running;
 
-  /// 历史输出快照（重开终端页时先喂这个，界面不空白）。
+  /// 环形缓冲：保留最近输出，重开/切回会话时回放。
+  static const int _maxBufferChars = 64 * 1024;
+  final StringBuffer _buffer = StringBuffer();
+  int _bufferLen = 0;
+
   String get snapshot => _buffer.toString();
 
-  void _setState(ShellState s) {
+  void setState(ShellState s) {
     _state = s;
     if (!_stateCtrl.isClosed) _stateCtrl.add(s);
   }
 
-  void _append(String text) {
+  void append(String text) {
     if (text.isEmpty) return;
     _buffer.write(text);
     _bufferLen += text.length;
-    // 超限时丢掉前半（简单粗暴，终端场景够用）
     if (_bufferLen > _maxBufferChars) {
       final all = _buffer.toString();
       final keep = all.substring(all.length - _maxBufferChars ~/ 2);
@@ -70,73 +80,60 @@ class PersistentShell {
       _bufferLen = keep.length;
     }
     if (!_outCtrl.isClosed) _outCtrl.add(text);
+    manager._broadcast(text, this);
   }
 
-  /// 启动（幂等）。[launcher] 由 ProotTerminal 注入。
-  ///
-  /// 已活着直接返回 true；正在启动返回 false（调用方稍后再试）。
+  /// 启动这条会话（幂等）。[shared] 由 ProotTerminal 注入。
   Future<bool> ensureStarted(
     SharedTerminal shared, {
     int cols = 80,
     int rows = 24,
   }) async {
     if (isAlive) return true;
-    if (_starting) return false;
-    _starting = true;
-    _setState(ShellState.starting);
+    if (starting) return false;
+    starting = true;
+    setState(ShellState.starting);
     try {
       final s = shared.spawnInteractive(cols: cols, rows: rows);
       if (s == null) {
-        _setState(ShellState.error);
+        setState(ShellState.error);
         return false;
       }
-      _session = s;
-      _setState(ShellState.running);
+      pty = s;
+      setState(ShellState.running);
       _startPump();
       return true;
     } catch (e) {
-      _append('\r\n\u001b[31m启动失败：$e\u001b[0m\r\n');
-      _setState(ShellState.error);
+      append('\r\n\u001b[31m启动失败：$e\u001b[0m\r\n');
+      setState(ShellState.error);
       return false;
     } finally {
-      _starting = false;
+      starting = false;
     }
   }
 
-  /// 轮询泵：把 pty 输出持续喂进缓冲 + 广播。
+  /// 轮询泵：pty 输出 → 缓冲 + 广播 + 哨兵协议处理。
   void _startPump() {
-    _pump?.cancel();
-    _pump = Timer.periodic(const Duration(milliseconds: 40), (_) {
-      final s = _session;
+    pump?.cancel();
+    pump = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      final s = pty;
       if (s == null) return;
-      // 一次事件里尽量把可读的都读掉
       for (var i = 0; i < 16; i++) {
         final text = s.readText();
         if (text == null) break;
-        // 先看是不是 AI 命令的输出（哨兵协议）——命令输出实时喂 UI，
-        // 让用户在终端里实时看到 AI 在跑什么（共享）。
-        //
-        // 【2026-12-06 主人定案：UI 过滤已关】
-        //   试过「执行期间只攒给 AI、哨兵后一次性显示」，但哨兵若
-        //   因故没到（^C 打断、shell 异常），执行中的输出会被吞掉
-        //   → 工具结果缺失。宁可 UI 有回显重复，也不冒丢结果的风险。
-        //   （双显的真正根源在工具卡片去重，已单独修复。）
-        final isCmd = _pendingSentinel != null;
-        if (isCmd) {
-          final sentinel = _pendingSentinel!;
+        final sentinel = _pendingSentinel;
+        if (sentinel != null) {
           final idx = text.indexOf(sentinel);
           if (idx < 0) {
-            // 命令输出：攒给 AI + 实时喂 UI
             _pendingCmdOut.write(text);
-            _append(text);
+            append(text);
             continue;
           }
-          // 哨兵到达：前半是命令输出，后半是提示符
           final head = text.substring(0, idx);
           final tail = text.substring(idx + sentinel.length);
           if (head.isNotEmpty) {
             _pendingCmdOut.write(head);
-            _append(head);
+            append(head);
           }
           final result = _pendingCmdOut.toString();
           _pendingCmdOut.clear();
@@ -146,31 +143,19 @@ class PersistentShell {
           if (done != null && !done.isCompleted) {
             done.complete(result.trim().isEmpty ? '（无输出）' : result);
           }
-          // 哨兵后的提示符照常喂 UI（tail 里可能含换行，保留）
-          if (tail.isNotEmpty) _append(tail);
+          if (tail.isNotEmpty) append(tail);
           continue;
         }
-        _append(text);
+        append(text);
       }
     });
   }
 
-  /// 写数据（用户按键 / AI 命令）。
-  void write(String data) {
-    final s = _session;
-    if (s == null) return;
-    s.write(data);
-  }
+  void write(String data) => pty?.write(data);
 
-  void resize(int cols, int rows) {
-    _session?.resize(rows, cols);
-  }
+  void resize(int cols, int rows) => pty?.resize(rows, cols);
 
-  /// 中断当前前台程序（^C）。
-  ///
-  /// 【共享终端】用户在终端 UI 按 ^C → 打断 AI 正在跑的命令。
-  /// 发 ^C 后，若哨兵在 800ms 内没到（命令被 ^C 打断可能导致哨兵行丢失），
-  /// 主动完成 pending completer，让 AI 的 run() 拿到「已中断」而不是干等超时。
+  /// 中断当前前台程序（^C）。哨兵 800ms 没到就主动完成 pending。
   void interrupt() {
     write('\u0003');
     final done = _pendingDone;
@@ -188,38 +173,45 @@ class PersistentShell {
     }
   }
 
-  /// 用户主动重置：杀掉当前 shell 再起一条新的。
-  Future<void> restart(SharedTerminal shared, {int cols = 80, int rows = 24}) async {
-    _pump?.cancel();
-    _session?.kill();
-    _session = null;
+  /// 杀掉重建这条会话。
+  Future<void> restart(SharedTerminal shared,
+      {int cols = 80, int rows = 24}) async {
+    pump?.cancel();
+    pty?.kill();
+    pty = null;
     _buffer.clear();
     _bufferLen = 0;
-    _setState(ShellState.idle);
+    setState(ShellState.idle);
     await ensureStarted(shared, cols: cols, rows: rows);
   }
 
-  /// 执行一条命令并收集输出（给 AI 工具用）。
-  ///
-  /// 【2026-12-06 按 Operit 一代 Terminal.executeCommandFlow 重写】
-  ///   一代做法是给每个命令一个 commandId，pty 输出带 isCompleted 事件，
-  ///   收到完成事件才结束 —— 不是靠"安静 800ms"猜。
-  ///   我们的 pty 没有 commandId 协议，用等价的**哨兵标记**：
-  ///     命令写完后紧跟 `echo __SHX_DONE_<n>__`，
-  ///     pump 读到哨兵时把「命令输出」和「哨兵后内容」分开，
-  ///     用一个 Completer 精确通知 run() 命令已结束。
-  ///   这既保留共享（用户在终端 UI 看得到、^C 能中断），
-  ///   又能精确收集输出（不靠超时猜测）。
+  void close() {
+    pump?.cancel();
+    pty?.kill();
+    pty = null;
+    final done = _pendingDone;
+    if (done != null && !done.isCompleted) {
+      done.complete('（会话已关闭）');
+    }
+    _pendingDone = null;
+    _pendingSentinel = null;
+    setState(ShellState.idle);
+    _outCtrl.close();
+    _stateCtrl.close();
+  }
+
+  // ---- 哨兵协议（每条会话独立，互不串台）----
   int _seq = 0;
   String? _pendingSentinel;
   Completer<String>? _pendingDone;
   final StringBuffer _pendingCmdOut = StringBuffer();
 
+  /// 执行一条命令并精确收集输出（给 AI 工具 / MCP 装载用）。
   Future<String> run(String command, {int timeoutMs = 30000}) async {
-    final s = _session;
-    if (s == null) return '错误：持久化终端尚未启动';
+    final s = pty;
+    if (s == null) return '错误：会话 $id 尚未启动';
     if (_pendingDone != null && !_pendingDone!.isCompleted) {
-      return '错误：上一条命令仍在执行（可用 ^C 中断）';
+      return '错误：会话 $id 上一条命令仍在执行（可用 ^C 中断）';
     }
 
     final n = ++_seq;
@@ -229,18 +221,7 @@ class PersistentShell {
     _pendingDone = done;
     _pendingCmdOut.clear();
 
-    // 命令 + 哨兵写进同一条 pty（用户在 UI 能看到命令在跑）。
-    //
-    // 【2026-12-06 修「AI 只收到 printf "\n」——回显截断】
-    //   pty 的 echo 会把写入行原样回显。旧写法
-    //     printf "\n__SHX_DONE_1__\n"
-    //   的回显文本里**就含哨兵串**，pump 读到回显块就误判命令结束，
-    //   把回显截断处（printf "\n）当成结果返回，真输出被丢。
-    //   修法：shell 字符串拼接让「回显形态 ≠ 输出形态」——
-    //     echo "__SHX""_DONE_1__"
-    //   回显含引号（连续哨兵串不出现），输出是拼接后的完整哨兵（唯一命中）。
-    // 命令去掉尾部换行后只补一个 —— AI 常发带尾 \n 的命令，
-    // 直接拼接会变成 "pwd\n\n"（多一个空命令行，UI 上看起来命令回显两次）。
+    // shell 字符串拼接让回显形态 ≠ 输出形态（避免哨兵在回显里被误判）。
     final cmd = command.trimRight();
     s.write('$cmd\n');
     s.write('echo "__SHX""_DONE_${n}__"\n');
@@ -249,7 +230,6 @@ class PersistentShell {
       return await done.future.timeout(
         Duration(milliseconds: timeoutMs),
         onTimeout: () {
-          // 超时：清掉等待状态，把已收到部分返回（一代超时也这样）
           _pendingSentinel = null;
           _pendingDone = null;
           final partial = _pendingCmdOut.toString();
@@ -267,14 +247,146 @@ class PersistentShell {
   }
 }
 
-/// 常驻 shell 状态。
-enum ShellState { idle, starting, running, error }
+/// 终端会话管理器（单例）。
+///
+/// 默认会话 id = 'main'：AI terminal 工具 + 用户交互终端共用（保留原共享语义）。
+/// 其它会话通过 createSession 新建，用于 MCP 装载、用户多开 —— 不碰 main。
+class PersistentShell {
+  PersistentShell._();
+  static final PersistentShell instance = PersistentShell._();
 
-/// 【桌面持久化单例（2026-12-05）】
+  static const String mainId = 'main';
+
+  final Map<String, ShellSession> _sessions = <String, ShellSession>{};
+  SharedTerminal? _shared;
+
+  String _activeId = mainId;
+
+  /// 顶层广播：只转发当前前台会话的输出（UI 订阅这个）。
+  final StreamController<String> _outCtrl = StreamController<String>.broadcast();
+  final StreamController<ShellState> _stateCtrl =
+      StreamController<ShellState>.broadcast();
+
+  Stream<String> get outputStream => _outCtrl.stream;
+  Stream<ShellState> get stateStream => _stateCtrl.stream;
+
+  void _broadcast(String text, ShellSession from) {
+    if (from.id != _activeId) return;
+    if (!_outCtrl.isClosed) _outCtrl.add(text);
+  }
+
+  ShellSession _session(String id) =>
+      _sessions.putIfAbsent(id, () => ShellSession(id, id, this));
+
+  /// 当前前台会话（默认 main）。
+  ShellSession get current => _session(_activeId);
+
+  /// main 会话（AI 专用语义，永远可用）。
+  ShellSession get main => _session(mainId);
+
+  bool get isAlive => current.isAlive;
+  ShellState get state => current.state;
+  String get snapshot => current.snapshot;
+
+  /// 所有会话摘要（给多会话 UI / 诊断用）。
+  List<Map<String, dynamic>> listSessions() => _sessions.values
+      .map((s) => {
+            'id': s.id,
+            'name': s.name,
+            'state': s.state.name,
+            'alive': s.isAlive,
+            'bufferChars': s._bufferLen,
+          })
+      .toList();
+
+  List<String> get sessionIds => List.unmodifiable(_sessions.keys);
+
+  /// 新建一条独立会话（不杀 main）。已存在则直接返回。
+  Future<ShellSession> createSession(
+    SharedTerminal shared, {
+    required String id,
+    String? name,
+    int cols = 80,
+    int rows = 24,
+    bool activate = false,
+  }) async {
+    _shared = shared;
+    final s = _session(id);
+    await s.ensureStarted(shared, cols: cols, rows: rows);
+    if (activate) switchSession(id);
+    return s;
+  }
+
+  /// 切前台会话（不杀任何会话）。切回时把该会话快照喂给 UI。
+  void switchSession(String id) {
+    if (!_sessions.containsKey(id)) return;
+    _activeId = id;
+    final s = _session(id);
+    if (!_outCtrl.isClosed) {
+      // 先清屏再回放新会话快照，UI 不用改就能正确显示。
+      _outCtrl.add('\u001b[2J\u001b[H');
+      final snap = s.snapshot;
+      if (snap.isNotEmpty) _outCtrl.add(snap);
+    }
+    if (!_stateCtrl.isClosed) _stateCtrl.add(s.state);
+  }
+
+  /// 关闭一条会话（main 不允许关闭——AI 要一直能用）。
+  void closeSession(String id) {
+    if (id == mainId) return;
+    final s = _sessions.remove(id);
+    s?.close();
+    if (_activeId == id) switchSession(mainId);
+  }
+
+  /// 在指定会话执行命令（MCP 装载 / 用户多开会话用）。
+  Future<String> runIn(String sessionId, String command,
+      {int timeoutMs = 30000}) async {
+    final s = _sessions[sessionId];
+    if (s == null) return '错误：会话 $sessionId 不存在';
+    return s.run(command, timeoutMs: timeoutMs);
+  }
+
+  /// 启动当前会话（幂等）。兼容旧调用点。
+  Future<bool> ensureStarted(
+    SharedTerminal shared, {
+    int cols = 80,
+    int rows = 24,
+  }) async {
+    _shared = shared;
+    return current.ensureStarted(shared, cols: cols, rows: rows);
+  }
+
+  void write(String data) => current.write(data);
+  void interrupt() => current.interrupt();
+  void resize(int cols, int rows) => current.resize(cols, rows);
+
+  /// 执行一条命令（默认 main —— AI terminal 工具走这条）。
+  Future<String> run(String command, {int timeoutMs = 30000}) async {
+    return main.run(command, timeoutMs: timeoutMs);
+  }
+
+  /// 重启当前会话（兼容旧调用点）。
+  Future<void> restart(SharedTerminal shared,
+      {int cols = 80, int rows = 24}) async {
+    _shared = shared;
+    await current.restart(shared, cols: cols, rows: rows);
+  }
+
+  void disposeAll() {
+    for (final s in _sessions.values) {
+      s.close();
+    }
+    _sessions.clear();
+    _outCtrl.close();
+    _stateCtrl.close();
+  }
+}
+
+/// 【桌面持久化单例】
 ///
 /// 桌面没有 PTY so，用 DesktopPersistentShell（长驻 bash 进程 + 哨兵标记）。
-/// 与 Android 的 PersistentShell 分开持有，但对外接口一致：
-///   ensureStarted / write / interrupt / snapshot / outputStream / run
+/// 与 Android 的 PersistentShell 分开持有，但对外接口一致。
 class PersistentDesktop {
   PersistentDesktop._();
   static final PersistentDesktop instance = PersistentDesktop._();
@@ -296,14 +408,12 @@ class PersistentDesktop {
     if (!_stateCtrl.isClosed) _stateCtrl.add(s);
   }
 
-  /// 启动（幂等）。[cwd] = 会话工作区。
   Future<bool> ensureStarted({String? cwd}) async {
     if (isAlive) return true;
     _setState(ShellState.starting);
     final s = _shell ??= DesktopPersistentShell(workingDirectory: cwd);
     final ok = await s.ensureStarted();
     if (ok) {
-      // 转发输出到统一广播（终端页订阅这一个）
       _sub ??= s.outputStream.listen((chunk) {
         if (!_outCtrl.isClosed) _outCtrl.add(chunk);
       });

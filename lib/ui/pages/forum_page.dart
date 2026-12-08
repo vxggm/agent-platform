@@ -22,6 +22,7 @@ class ForumTopic {
     required this.title,
     this.excerpt,
     this.author,
+    this.authorAvatar = '',
     this.category = '',
     this.boardId = 0,
     this.replies = 0,
@@ -35,6 +36,9 @@ class ForumTopic {
   final String title;
   final String? excerpt;
   final String? author;
+
+  /// 作者头像 URL（支持动图）。
+  final String authorAvatar;
 
   /// 板块名（后端 board_name）。
   final String category;
@@ -352,15 +356,30 @@ class _ForumPageState extends State<ForumPage> {
                     color: AColors.accentSoft,
                     shape: BoxShape.circle,
                   ),
+                  clipBehavior: Clip.antiAlias,
                   alignment: Alignment.center,
-                  child: Text(
-                    (t.author ?? '?').characters.first.toUpperCase(),
-                    style: TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: AColors.accent,
-                    ),
-                  ),
+                  child: t.authorAvatar.isNotEmpty
+                      ? Image.network(
+                          t.authorAvatar,
+                          width: 18,
+                          height: 18,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Text(
+                            (t.author ?? '?').characters.first.toUpperCase(),
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                color: AColors.accent),
+                          ),
+                        )
+                      : Text(
+                          (t.author ?? '?').characters.first.toUpperCase(),
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            color: AColors.accent,
+                          ),
+                        ),
                 ),
                 const SizedBox(width: 5),
                 Flexible(

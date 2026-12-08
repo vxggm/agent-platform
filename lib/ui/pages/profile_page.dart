@@ -52,6 +52,8 @@ class ProfilePage extends StatelessWidget {
     this.onOpenMarket,
     this.onOpenForum,
     this.onRefresh,
+    this.avatarUrl,
+    this.onUploadAvatar,
   });
 
   final VoidCallback? onBack;
@@ -70,6 +72,12 @@ class ProfilePage extends StatelessWidget {
   final VoidCallback? onOpenMarket;
   final VoidCallback? onOpenForum;
   final VoidCallback? onRefresh;
+
+  /// 头像 URL（支持 gif/webp 动图）。
+  final String? avatarUrl;
+
+  /// 点击头像上传（main 处理选图+上传+刷新，支持动图）。
+  final VoidCallback? onUploadAvatar;
 
   @override
   Widget build(BuildContext context) {
@@ -149,19 +157,56 @@ class ProfilePage extends StatelessWidget {
         : '未登录';
     return Column(
       children: [
-        Container(
-          width: 84,
-          height: 84,
-          decoration: BoxDecoration(
-            color: AColors.accentSoft,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            Icons.person_outline,
-            size: 40,
-            color: AColors.accent,
+        GestureDetector(
+          onTap: loggedIn ? onUploadAvatar : null,
+          child: Stack(
+            alignment: Alignment.bottomRight,
+            children: [
+              Container(
+                width: 84,
+                height: 84,
+                decoration: BoxDecoration(
+                  color: AColors.accentSoft,
+                  shape: BoxShape.circle,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: (loggedIn &&
+                        avatarUrl != null &&
+                        avatarUrl!.isNotEmpty)
+                    ? Image.network(
+                        avatarUrl!,
+                        width: 84,
+                        height: 84,
+                        fit: BoxFit.cover,
+                        // gif/webp 动图由 Flutter 原生逐帧播放
+                        errorBuilder: (_, __, ___) => Icon(
+                          Icons.person_outline,
+                          size: 40,
+                          color: AColors.accent,
+                        ),
+                      )
+                    : Icon(
+                        Icons.person_outline,
+                        size: 40,
+                        color: AColors.accent,
+                      ),
+              ),
+              if (loggedIn && onUploadAvatar != null)
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: AColors.accent,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(Icons.camera_alt,
+                      size: 14, color: Colors.white),
+                ),
+            ],
           ),
         ),
+        if (loggedIn && onUploadAvatar != null)
+          Text('点击头像更换（支持动图）',
+              style: TextStyle(fontSize: 10, color: AColors.faint)),
         const SizedBox(height: 14),
         Text(
           name,
