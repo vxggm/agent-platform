@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjection
 import android.media.ImageReader
 import android.graphics.ImageFormat
+import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
@@ -405,36 +406,40 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             val w = metrics.widthPixels
             val h = metrics.heightPixels
             val density = metrics.densityDpi
-            reader = ImageReader.newInstance(w, h, ImageFormat.RGB_565, 2)
+            // RGBA_8888：可直接 copyPixelsFromBuffer，无需字节拼 Bitmap
+            reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             val latch = java.util.concurrent.CountDownLatch(1)
-            val holder = arrayOfNulls<ByteArray>(1)
+            val holder = arrayOfNulls<android.graphics.Bitmap>(1)
             reader.setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                try {
-                    val plane = img.planes[0]
-                    val buf = plane.buffer
-                    val bytes = ByteArray(buf.remaining())
-                    buf.get(bytes)
-                    holder[0] = bytes
-                } finally {
-                    img.close()
+                val img = r.acquireLatestImage()
+                if (img != null) {
+                    try {
+                        val plane = img.planes[0]
+                        val rowPadding = plane.rowStride - plane.pixelStride * w
+                        val bmpW = w + rowPadding / plane.pixelStride
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            bmpW, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        bmp.copyPixelsFromBuffer(plane.buffer)
+                        // 裁掉右侧 padding
+                        holder[0] = if (bmpW == w) bmp
+                            else android.graphics.Bitmap.createBitmap(bmp, 0, 0, w, h)
+                    } finally {
+                        img.close()
+                    }
+                    latch.countDown()
                 }
-                latch.countDown()
             }, Handler(Looper.getMainLooper()))
 
             vd = mp.createVirtualDisplay(
                 "workspace2-screenshot", w, h, density,
-                android.view.Display.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface, null, null
             )
             // 等最多 3 秒拿一帧
             if (!latch.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
                 return "错误：截屏超时（未拿到画面帧）"
             }
-            val pixels = holder[0] ?: return "错误：截屏无数据"
-            // RGB_565 → 保存为 PNG（用 Bitmap 做格式转换）
-            val bmp = android.graphics.Bitmap.createBitmap(
-                pixels, w, h, android.graphics.Bitmap.Config.RGB_565)
+            val bmp = holder[0] ?: return "错误：截屏无数据"
             val dir = java.io.File(cacheDir, "screenshots")
             if (!dir.exists()) dir.mkdirs()
             val f = java.io.File(dir, "shot_${System.currentTimeMillis()}.png")
