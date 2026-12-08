@@ -39,6 +39,8 @@ import '../../agent/desktop_shell_executor.dart';
 import '../../agent/proot_terminal.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
+
 import 'bubble.dart';
 import 'chat_controller.dart';
 import 'chat_tools_sheet.dart';
@@ -1376,15 +1378,13 @@ class _MessageRow extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
                   clipBehavior: Clip.none,
-                  // 【渲染层换成 Operit2 节点树渲染（解析仍是我们的）】
-                  //   好处：树形节点支持嵌套（列表套列表、引用套代码块）、
-                  //   节点级缓存让流式不再整棵重建。
-                  child: MdView(
-                    data: text,
-                    streaming: msg.streaming,
-                    // 【2026-12-06】AI 正文可长按选择复制：流式中关选择
-                    // （文本每 200ms 变手柄会乱跳），完成后打开。
-                    selectable: !msg.streaming,
+// 【2026-12-08】换成 gpt_markdown（Dart 版 BetterText）：
+                  //   CommonMark/GFM 标准解析，代码块/表格/公式/容错全交给它，
+                  //   不再用我们自写的 md_parser（截图里代码块不识别就是它的问题）。
+                  child: GptMarkdown(
+                    text,
+                    isStreaming: msg.streaming,
+                    useDollarSignsForLatex: true,
                   ),
                 ),
               ),
@@ -1979,12 +1979,13 @@ class _ReasoningBodyState extends State<_ReasoningBody> {
         // 3.2.0：ReasoningContent 用 bodySmall × fontSizeRatio
         //   bodySmall = 12sp / lineHeight 16sp = 1.33
         style: TextStyle(fontSize: 12, height: 1.33, color: AColors.muted),
-        // 【3.2.0 ChatMessageReasoning.kt:175】思考内容走 MarkdownBlock，
-        //   streaming = loading，所以流式中不补全的语法也不闪。
-        child: MdView(
-          data: widget.text.trim(),
-          selectable: false,
-          streaming: widget.isPreview,
+        // 【3.2.0 ChatMessageReasoning.kt:175】思考内容走 Markdown，
+        //   用 gpt_markdown 的流式容错（未闭合语法不闪原文），
+        //   streaming = 是否仍在预览态。
+        child: GptMarkdown(
+          widget.text.trim(),
+          isStreaming: widget.isPreview,
+          useDollarSignsForLatex: true,
         ),
       );
 

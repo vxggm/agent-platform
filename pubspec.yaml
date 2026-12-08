@@ -34,6 +34,11 @@ dependencies:
   #   一代 Kotlin 版正是因为 ImageVector 不支持渐变才专门上 androidsvg。
   flutter_svg: ^2.0.17
 
+  # ---- AI Markdown 渲染（替代手写 md_parser，对标一代 BetterText）----
+  # gpt_markdown：生产级 AI 输出渲染器，CommonMark 0.31.2 通过 530/652，
+  # 支持流式 / LaTeX / 表格 / 代码高亮 / 容错畸形输入 —— 就是 Dart 版 BetterText。
+  gpt_markdown: ^1.4.1
+
   # ---- 数学公式（LaTeX / KaTeX）----
   # 为什么必须引：AI 回答数学/物理问题时大量输出 $...$ 与 $$...$$，
   # 不渲染就变成一堆反斜杠乱码。
