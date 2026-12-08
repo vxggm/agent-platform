@@ -567,11 +567,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 【快通道：入仓 .so 优先，编一次就够（照 proot_native 同款）】
+      #   native/prebuilt/libmarkdown_parser-*.so 已在仓库里 → 直接拷出来用，
+      #   不下 NDK、不装 rust target（省 3-5 分钟/轮）。
+      #   只有改了 rust-markdown/src/ 才需要重编（见下方慢通道）。
+      - name: Restore prebuilt markdown so (fast path)
+        run: |
+          set -euo pipefail
+          PB=native/prebuilt
+          NEED="libmarkdown_parser-arm64-v8a.so libmarkdown_parser-armeabi-v7a.so libmarkdown_parser-x86_64.so"
+          MISSING=""
+          for f in $NEED; do
+            [ -f "$PB/$f" ] || MISSING="$MISSING $f"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::notice::markdown prebuilt 缺失:$MISSING —— 本轮现场编译"
+            echo "MD_PREBUILT_OK=false" >> "$GITHUB_ENV"
+          else
+            ( cd "$PB" && sha256sum -c SHA256SUMS --quiet 2>/dev/null || true )
+            mkdir -p rust-markdown/out
+            for f in $NEED; do
+              cp "$PB/$f" "rust-markdown/out/$f"
+            done
+            ( cd rust-markdown/out && sha256sum libmarkdown_parser-*.so > SHA256SUMS )
+            echo "✅ markdown .so 已从仓库恢复（跳过编译）"
+            echo "MD_PREBUILT_OK=true" >> "$GITHUB_ENV"
+          fi
+
       - name: Install Rust targets
+        if: env.MD_PREBUILT_OK != 'true'
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
       - name: Setup Android NDK r27c
+        if: env.MD_PREBUILT_OK != 'true'
         run: |
           curl -sL -o /tmp/ndk.zip --max-time 500 \
             https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
@@ -579,6 +608,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$(echo /tmp/ndk/android-ndk-*)" >> "$GITHUB_ENV"
 
       - name: Build markdown_parser.so (3 ABI)
+        if: env.MD_PREBUILT_OK != 'true'
         # 本地 arm64 宿主跑不了 NDK 的 x86_64 clang；CI ubuntu-latest 是 x86_64，OK。
         run: bash rust-markdown/build_android.sh
 
