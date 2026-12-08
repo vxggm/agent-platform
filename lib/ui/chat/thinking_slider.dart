@@ -1,14 +1,22 @@
 // 思考强度滑块 —— 1:1 照搬 Operit2 preview.49 的 AgentThinkingSliderRow。
 //
-// 【真源】.../input/agent/AgentModelSelectorPopup.dart:582-906
+// 【真源】.../input/agent/AgentModelSelectorPopup.dart:582-996
 //   二代是**单行紧凑**布局：psychology 图标 + "思考强度:" + 当前档位名(宽64右对齐)
 //   + 一条胶囊轨道。不是"顶行+轨道+底部档位文字"三行，档位名直接在行内。
+//
 // 【关键参数（真源原样）】
 //   morph 380ms / position 160ms；fill=Interval(0.2,0.85) /
 //   tick=Interval(0.45,0.9) / thumbFade=Interval(0.52,0.8) /
 //   thumbScale=Interval(0.5,1)；travel=trackWidth-25；
-//   thumbLeft=3+fraction*travel；fillWidth=(19+fraction*(travel+3))*fillReveal。
+//   开关块：widthFactor 0.5，padding(2,3)，alignment -1+switchSlide*2，
+//           color primary@0.55，圆角5；
+//   刻度：left=11+(j/last)*travel-2，top=7，4x4 圆点；
+//   thumb：left=3+f*travel，top=1，16x16 onSurfaceVariant，拖动 scale 1.14。
 //   拖动跟手连续写值，松手吸附到最近档位。
+//
+// 【2026-12-08 修正】上次只抄了一半：缺了「半宽开关块」+ 刻度是竖条不是圆点
+//   + thumb 颜色用了 accent 而真源是 onSurfaceVariant —— 这就是主人说
+//   「滑块依旧没和二代对齐」的原因。这次逐行照真源 904-978 补齐。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
@@ -34,9 +42,14 @@ class ThinkingQualitySlider extends StatefulWidget {
 
 class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
     with TickerProviderStateMixin {
+  // 真源常量（AgentThinkingSliderRow，一个不改）
   static const Duration _morphDuration = Duration(milliseconds: 380);
   static const Duration _positionDuration = Duration(milliseconds: 160);
   static const Curve _morphCurve = Curves.easeOutCubic;
+  static const Curve _switchSlideCurve =
+      Interval(0, 0.5, curve: Curves.easeInOutCubic);
+  static const Curve _switchFadeCurve =
+      Interval(0.42, 0.82, curve: Curves.easeInOutCubic);
   static const Curve _fillRevealCurve =
       Interval(0.2, 0.85, curve: Curves.easeOutCubic);
   static const Curve _tickRevealCurve =
@@ -53,7 +66,6 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
   bool _dragging = false;
 
   bool get _on => !(widget.offStop && _stop == 0);
-
   int get _last => widget.labels.length - 1 < 1 ? 1 : widget.labels.length - 1;
 
   @override
@@ -118,6 +130,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
 
   void _applyPosition(double dx, double trackWidth) {
     final last = _last;
+    // 真源 :735：1.5px 边框 + inset + 半个 thumb => 12.5px
     final fraction = ((dx - 12.5) / (trackWidth - 25))
         .clamp(0.0, 1.0)
         .toDouble();
@@ -138,10 +151,12 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
 
   @override
   Widget build(BuildContext context) {
-    final last = _last;
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final on = _on;
+    final last = _last;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: SizedBox(
         height: 40,
         child: Row(
@@ -149,18 +164,18 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
             Icon(
               Icons.psychology,
               size: 16,
-              color: on ? AColors.accent : AColors.muted.withValues(alpha: 0.7),
+              color: on
+                  ? colorScheme.primary
+                  : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
             ),
             const SizedBox(width: 4),
-            Text('思考强度:',
-                style: TextStyle(fontSize: 12, color: AColors.inkSoft)),
+            Text('思考强度:', style: textTheme.bodySmall),
             const SizedBox(width: 6),
             AnimatedDefaultTextStyle(
               duration: _morphDuration,
-              style: TextStyle(
-                fontSize: 12,
+              style: textTheme.bodySmall!.copyWith(
+                color: on ? colorScheme.primary : colorScheme.onSurfaceVariant,
                 fontWeight: on ? FontWeight.bold : FontWeight.normal,
-                color: on ? AColors.accent : AColors.muted,
               ),
               child: SizedBox(
                 width: 64,
@@ -180,13 +195,16 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                   final travel = trackWidth - 25;
                   return GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTapUp: (d) => _applyPosition(d.localPosition.dx, trackWidth),
+                    onTapUp: (d) =>
+                        _applyPosition(d.localPosition.dx, trackWidth),
                     onHorizontalDragStart: (d) {
                       setState(() => _dragging = true);
                       _applyPosition(d.localPosition.dx, trackWidth);
                     },
                     onHorizontalDragUpdate: (d) {
-                      if (_dragging) _applyPosition(d.localPosition.dx, trackWidth);
+                      if (_dragging) {
+                        _applyPosition(d.localPosition.dx, trackWidth);
+                      }
                     },
                     onHorizontalDragEnd: (_) => _finishDrag(),
                     onHorizontalDragCancel: _finishDrag,
@@ -196,10 +214,18 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                         builder: (context, _) {
                           final progress = _morph.value;
                           final fraction = _position.value;
-                          final fillReveal = _fillRevealCurve.transform(progress);
-                          final tickOpacity = _tickRevealCurve.transform(progress);
-                          final thumbOpacity = _thumbFadeCurve.transform(progress);
-                          final thumbScale = _thumbScaleCurve.transform(progress);
+                          final switchSlide =
+                              _switchSlideCurve.transform(progress);
+                          final switchOpacity =
+                              1 - _switchFadeCurve.transform(progress);
+                          final fillReveal =
+                              _fillRevealCurve.transform(progress);
+                          final tickOpacity =
+                              _tickRevealCurve.transform(progress);
+                          final thumbOpacity =
+                              _thumbFadeCurve.transform(progress);
+                          final thumbScale =
+                              _thumbScaleCurve.transform(progress);
                           final thumbLeft = 3 + fraction * travel;
                           final fillWidth =
                               (19 + fraction * (travel + 3)) * fillReveal;
@@ -212,7 +238,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                               border: Border.all(
                                 width: 1.5,
                                 color: Color.lerp(
-                                  AColors.line,
+                                  colorScheme.outline,
                                   Colors.transparent,
                                   fillReveal,
                                 )!,
@@ -223,6 +249,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                               child: Stack(
                                 clipBehavior: Clip.none,
                                 children: [
+                                  // ① 填充渐变（真源 :876-899）
                                   Positioned(
                                     left: 0,
                                     top: 0,
@@ -230,64 +257,90 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                                     child: Container(
                                       width: fillWidth,
                                       decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(999),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
                                         gradient: LinearGradient(
-                                          colors: [
-                                            AColors.accent.withValues(alpha: 0.30),
-                                            AColors.accent.withValues(alpha: 0.92),
+                                          begin: Alignment.centerLeft,
+                                          end: Alignment.centerRight,
+                                          colors: <Color>[
+                                            colorScheme.primary
+                                                .withValues(alpha: 0.30),
+                                            colorScheme.primary
+                                                .withValues(alpha: 0.92),
                                           ],
                                         ),
                                       ),
                                     ),
                                   ),
-                                  for (var i = 0; i <= last; i++)
-                                    Positioned(
-                                      left: 3 + travel * (i / last) - 1,
-                                      top: 8,
-                                      child: Opacity(
-                                        opacity: tickOpacity,
-                                        child: Container(
-                                          width: 2,
-                                          height: 5,
-                                          decoration: BoxDecoration(
-                                            color: i <= _stop
-                                                ? AColors.accent
-                                                : AColors.line,
-                                            borderRadius: BorderRadius.circular(1),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  if (on)
-                                    Positioned(
-                                      left: thumbLeft - 8,
-                                      top: 2.5,
-                                      child: Opacity(
-                                        opacity: thumbOpacity,
-                                        child: Transform.scale(
-                                          scale: thumbScale,
-                                          child: Container(
-                                            width: 16,
-                                            height: 16,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              color: AColors.accent,
-                                              border: Border.all(
-                                                color: AColors.surface,
-                                                width: 2,
+                                  // ② 半宽开关块（真源 :904-931）—— 上次就是缺这个
+                                  Positioned.fill(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 2, vertical: 3),
+                                      child: Align(
+                                        alignment: Alignment(
+                                            -1 + switchSlide * 2, 0),
+                                        child: Opacity(
+                                          opacity: switchOpacity,
+                                          child: FractionallySizedBox(
+                                            widthFactor: 0.5,
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                color: colorScheme.primary
+                                                    .withValues(alpha: 0.55),
+                                                borderRadius:
+                                                    BorderRadius.circular(5),
                                               ),
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: AColors.accent
-                                                      .withValues(alpha: 0.35),
-                                                  blurRadius: 6,
-                                                ),
-                                              ],
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
+                                  ),
+                                  // ③ 圆点刻度（真源 :932-950）：4x4 圆点，不是竖条
+                                  for (var j = 0; j <= last; j++)
+                                    Positioned(
+                                      left: 11 + (j / last) * travel - 2,
+                                      top: 7,
+                                      child: Opacity(
+                                        opacity: tickOpacity,
+                                        child: Container(
+                                          width: 4,
+                                          height: 4,
+                                          decoration: BoxDecoration(
+                                            color: j / last <= fraction
+                                                ? colorScheme.onSurfaceVariant
+                                                : colorScheme.outlineVariant,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  // ④ thumb（真源 :953-978）：16x16 onSurfaceVariant
+                                  Positioned(
+                                    left: thumbLeft,
+                                    top: 1,
+                                    child: AnimatedScale(
+                                      scale: _dragging ? 1.14 : 1.0,
+                                      duration:
+                                          const Duration(milliseconds: 120),
+                                      curve: Curves.easeOutCubic,
+                                      child: Transform.scale(
+                                        scale: thumbScale,
+                                        child: Opacity(
+                                          opacity: thumbOpacity,
+                                          child: Container(
+                                            width: 16,
+                                            height: 16,
+                                            decoration: BoxDecoration(
+                                              color: colorScheme.onSurfaceVariant,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),

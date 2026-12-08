@@ -1186,14 +1186,35 @@ class _WsStat {
 final Map<String, _WsStat> _wsStats = {};
 
 /// 从 SessionStore 索引取会话标题；取不到返回 null。
+///
+/// 【为什么要三层兜底】
+///   ① 索引里 id 精确匹配（正常情况）
+///   ② _safeId 后匹配（会话 id 含特殊字符时目录名被换过）
+///   ③ 直接读 `<sessions>/<safeId>/meta.json`（索引可能落后于分片落盘）
 Future<String?> _sessionTitleOf(String sessionId) async {
   try {
     final metas = await SessionStore.list();
     for (final m in metas) {
       if (m.id == sessionId) {
         final t = m.title.trim();
-        return t.isEmpty ? null : t;
+        return t.isEmpty || t == '新对话' ? null : t;
       }
+    }
+    // ② 安全化 id 匹配
+    final safe = sessionId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    for (final m in metas) {
+      if (m.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_') == safe) {
+        final t = m.title.trim();
+        return t.isEmpty || t == '新对话' ? null : t;
+      }
+    }
+    // ③ 直接读会话目录的 meta.json
+    final base = await getApplicationSupportDirectory();
+    final metaFile = File('${base.path}/sessions/$safe/meta.json');
+    if (await metaFile.exists()) {
+      final j = jsonDecode(await metaFile.readAsString());
+      final t = '${j['title'] ?? ''}'.trim();
+      if (t.isNotEmpty && t != '新对话') return t;
     }
   } catch (_) {}
   return null;

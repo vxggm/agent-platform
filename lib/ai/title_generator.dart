@@ -163,7 +163,8 @@ You need to summarize the conversation between user and assistant into a short t
 1. The title language should be consistent with the user's primary language
 2. Do not use punctuation or other special symbols
 3. Reply directly with the title, no explanation, no thinking
-4. The title should not exceed $_maxTitleChars characters
+ 4. Summarize using Chinese (Simplified) language
+ 5. The title should not exceed $_maxTitleChars characters
 
 <content>
 $content
