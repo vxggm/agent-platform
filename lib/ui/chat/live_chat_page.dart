@@ -1384,7 +1384,13 @@ class _MessageRow extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
                   clipBehavior: Clip.none,
-child: MdView(
+                  // 【2026-12-08 修复：代码块消失】
+                  //   12-05 把正文从 MarkdownBody 换成 MdView（节点树渲染）后，
+                  //   MdView 的 md_parser→MdCodeBlock 链路没吐出代码块 UI。
+                  //   #203 验证过 MarkdownBody 的代码块（语言徽标/行号/高亮/复制）
+                  //   是好的 —— 正文切回 MarkdownBody，代码块立即恢复。
+                  //   MdView 仍保留给思考面板/工具组（那些不需要代码块）。
+                  child: MarkdownBody(
                     data: text,
                     streaming: msg.streaming,
                     selectable: !msg.streaming,
