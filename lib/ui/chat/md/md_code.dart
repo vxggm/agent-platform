@@ -20,7 +20,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../theme/theme_store.dart';
-import '../../code_highlight.dart';
+import '../code_highlight.dart';
 import 'md_typeface.dart';
 
 /// 解析结果：去掉围栏后的纯代码 + 语言标识。
@@ -200,9 +200,9 @@ class _MdCodeBlockState extends State<MdCodeBlock> {
           // ---- 代码正文：限高 420 + 行号 + 高亮（二代同款）----
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 420),
+            // 永远纵向滚（代码行数多时限高滚动）；长行横向滚动交给每行自己处理。
             child: SingleChildScrollView(
-              // wrap 开：只纵向滚；wrap 关：横+纵都能滚（长代码行不撑破气泡）
-              scrollDirection: _autoWrap ? Axis.vertical : Axis.bidirectional,
+              scrollDirection: Axis.vertical,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
@@ -276,13 +276,25 @@ class _MdCodeBlockState extends State<MdCodeBlock> {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final tokens in tokenLines)
-          Text.rich(
-            TextSpan(
-              children: CodeHighlighter.spansOf(tokens, baseStyle, palette),
-            ),
-            style: baseStyle,
-            softWrap: _autoWrap,
-          ),
+          _autoWrap
+              ? Text.rich(
+                  TextSpan(
+                    children: CodeHighlighter.spansOf(tokens, baseStyle, palette),
+                  ),
+                  style: baseStyle,
+                  softWrap: true,
+                )
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Text.rich(
+                    TextSpan(
+                      children:
+                          CodeHighlighter.spansOf(tokens, baseStyle, palette),
+                    ),
+                    style: baseStyle,
+                    softWrap: false,
+                  ),
+                ),
       ],
     );
   }
