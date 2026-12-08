@@ -36,6 +36,8 @@ import 'tool_types.dart';
 import 'system_ops.dart' show SystemOps;
 import 'chat_manager_bridge.dart';
 import 'file_search.dart' show grepCode, renderGrepHits;
+import 'browser_control.dart' show BrowserAutomation, BrowserDriver;
+import 'browser_driver.dart' show createBrowserDriver;
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
@@ -79,7 +81,9 @@ class ToolRegistry {
     this.onManageMarketApp,
     this.chatManager,
     SystemOps? systemOps,
-  }) : _systemOps = systemOps ?? SystemOps.instance;
+    BrowserDriver? browserDriver,
+  })  : _systemOps = systemOps ?? SystemOps.instance,
+        _browser = BrowserAutomation(browserDriver ?? createBrowserDriver());
 
   /// 【2026-12-09】聊天管理桥（main.dart 注入）。
   ///   null = 不暴露聊天管理工具（Web / 未注入时）。
@@ -87,6 +91,9 @@ class ToolRegistry {
 
   /// 【2026-12-09】系统操作通道（可测：注入 mock）。
   final SystemOps _systemOps;
+
+  /// 【2026-12-09】浏览器自动化（JS 注入照二代 RuntimeBrowserAutomationController）。
+  final BrowserAutomation _browser;
 
   /// 【2026-12-07】AI 发布插件到市场：回调注入（不硬编码 token，
   ///   由持有 MarketApi 的 main 提供）。args = {plugin_id, name, description}。
@@ -209,6 +216,8 @@ class ToolRegistry {
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
+      // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
+      out.addAll(_browserSpecs);
       // 【MCP】把已连接 MCP 服务的工具转成 ToolSpec 暴露给模型。
       for (final t in McpManager.instance.tools) {
         out.add(ToolSpec.named(
@@ -471,6 +480,36 @@ class ToolRegistry {
         case 'agent_status':
           return ToolResult(id: call.id, name: call.name,
               content: await _chatStatus());
+        // ---- 浏览器自动化（22 个 browser_* → 统一 control.execute）----
+        case 'browser_navigate':
+        case 'browser_navigate_back':
+        case 'browser_close':
+        case 'browser_close_all':
+        case 'browser_tabs':
+        case 'browser_snapshot':
+        case 'browser_click':
+        case 'browser_type':
+        case 'browser_hover':
+        case 'browser_drag':
+        case 'browser_fill_form':
+        case 'browser_press_key':
+        case 'browser_select_option':
+        case 'browser_evaluate':
+        case 'browser_run_code':
+        case 'browser_wait_for':
+        case 'browser_file_upload':
+        case 'browser_resize':
+        case 'browser_dialog':
+        case 'browser_take_screenshot':
+        case 'browser_console_messages':
+        case 'browser_network_requests':
+          try {
+            final r = await _browser.execute(call.name, a);
+            return ToolResult(id: call.id, name: call.name, content: r);
+          } catch (e) {
+            return ToolResult(id: call.id, name: call.name,
+                content: '浏览器操作失败：$e');
+          }
         case 'screen_control':
           final sc = screenControl;
           if (sc == null) {
@@ -1418,6 +1457,54 @@ class ToolRegistry {
     ToolSpec('chat_send_message', 'Send a message to a chat and trigger an AI reply.',
         '{"type":"object","properties":{"chat_id":{"type":"string"},"message":{"type":"string"}},"required":["message"]}'),
     ToolSpec('agent_status', 'Get current agent status and current chat session.',
+        '{"type":"object","properties":{}}'),
+  ];
+
+  // ---- 浏览器自动化（名字/参数逐字对齐二代 RuntimeBrowserOwnerHost._execute）----
+  static const List<ToolSpec> _browserSpecs = [
+    ToolSpec('browser_navigate', 'Navigate to a URL in the automation browser.',
+        '{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}'),
+    ToolSpec('browser_navigate_back', 'Go back in browser history.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('browser_close', 'Close the active browser tab.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('browser_close_all', 'Close all browser tabs.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('browser_tabs', 'List/create/select/close browser tabs. action=list|create|select|close.',
+        '{"type":"object","properties":{"action":{"type":"string"},"url":{"type":"string"},"index":{"type":"integer"}},"required":["action"]}'),
+    ToolSpec('browser_snapshot', 'Get interactive elements (ref/tag/label/text/x/y) of the current page.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('browser_click', 'Click an element by ref (el:N) or CSS selector.',
+        '{"type":"object","properties":{"ref":{"type":"string"},"selector":{"type":"string"}}}'),
+    ToolSpec('browser_type', 'Type text into an element by ref or selector.',
+        '{"type":"object","properties":{"ref":{"type":"string"},"selector":{"type":"string"},"text":{"type":"string"},"submit":{"type":"boolean"}},"required":["text"]}'),
+    ToolSpec('browser_hover', 'Hover an element by ref or selector.',
+        '{"type":"object","properties":{"ref":{"type":"string"},"selector":{"type":"string"}}}'),
+    ToolSpec('browser_drag', 'Drag from one element to another.',
+        '{"type":"object","properties":{"startRef":{"type":"string"},"endRef":{"type":"string"}},"required":["startRef","endRef"]}'),
+    ToolSpec('browser_fill_form', 'Fill form fields. fields = JSON array of {ref|selector, value}.',
+        '{"type":"object","properties":{"fields":{"type":"string"}},"required":["fields"]}'),
+    ToolSpec('browser_press_key', 'Press a key on the focused element.',
+        '{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}'),
+    ToolSpec('browser_select_option', 'Select option(s) on a <select> element.',
+        '{"type":"object","properties":{"ref":{"type":"string"},"selector":{"type":"string"},"values":{"type":"array","items":{"type":"string"}}}}'),
+    ToolSpec('browser_evaluate', 'Evaluate a JS function on the page (optionally with an element ref).',
+        '{"type":"object","properties":{"function":{"type":"string"},"ref":{"type":"string"}},"required":["function"]}'),
+    ToolSpec('browser_run_code', 'Run async JS code (function body, may use await/return).',
+        '{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}'),
+    ToolSpec('browser_wait_for', 'Wait for time (seconds), text, or textGone.',
+        '{"type":"object","properties":{"time":{"type":"string"},"text":{"type":"string"},"textGone":{"type":"string"}}}'),
+    ToolSpec('browser_file_upload', 'Apply files to an active file chooser.',
+        '{"type":"object","properties":{"files":{"type":"string"}},"required":["files"]}'),
+    ToolSpec('browser_resize', 'Resize the browser viewport.',
+        '{"type":"object","properties":{"width":{"type":"string"},"height":{"type":"string"}},"required":["width","height"]}'),
+    ToolSpec('browser_dialog', 'Handle a JS dialog (accept/dismiss, optional promptText).',
+        '{"type":"object","properties":{"action":{"type":"string"},"promptText":{"type":"string"}},"required":["action"]}'),
+    ToolSpec('browser_take_screenshot', 'Capture a PNG screenshot of the viewport.',
+        '{"type":"object","properties":{}}'),
+    ToolSpec('browser_console_messages', 'Get captured console messages (optional level filter).',
+        '{"type":"object","properties":{"level":{"type":"string"}}}'),
+    ToolSpec('browser_network_requests', 'Get captured network requests.',
         '{"type":"object","properties":{}}'),
   ];
 }

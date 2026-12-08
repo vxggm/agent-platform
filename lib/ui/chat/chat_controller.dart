@@ -573,10 +573,19 @@ Rules:
   /// 公开只读入口（终端页要拿 ProotTerminal 接管常驻 shell）。
   ToolRegistry? get agentRegistry => _agentRegistry;
 
+  /// 【2026-12-09】当前任务规划（加号面板用；AI 用 plan 工具创建）。
+  List<(String, String)> get plan {
+    final reg = _agentRegistry;
+    if (reg == null) return const [];
+    return reg.plan.map((e) => (e['id'] ?? '', e['text'] ?? '')).toList();
+  }
+
   /// 注入工具注册表（main.dart 在部署 native 后调用）。
   /// null = 本会话没有 Agent 能力，纯流式。
   void attachAgentRegistry(ToolRegistry registry) {
     _agentRegistry = registry;
+    // AI 调 plan 工具时刷新 UI（加号面板计划条数随之更新）。
+    registry.onPlanChanged ??= notifyListeners;
   }
 
   /// 当前流式消息的累加器（用于中断时保留已收到的内容）。

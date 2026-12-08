@@ -32,6 +32,7 @@ class SettingsPage extends StatelessWidget {
     this.onOpenAbout,
     this.onOpenLog,
     this.onOpenDownloadEnv,
+    this.onOpenBuiltinService,
     this.version = '6.0.0',
   });
 
@@ -47,6 +48,7 @@ class SettingsPage extends StatelessWidget {
   final VoidCallback? onOpenAbout;
   final VoidCallback? onOpenLog;
   final VoidCallback? onOpenDownloadEnv;
+  final VoidCallback? onOpenBuiltinService;
   final String version;
 
   @override
@@ -193,6 +195,23 @@ class SettingsPage extends StatelessWidget {
                     onTap: onOpenImageGen,
                   ),
                 ],
+              ),
+            ),
+          ),
+
+          // ---------------- 内置服务 ----------------
+          const QSectionTitle('内置服务'),
+          QStaggeredIn(
+            index: 9,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: QSettingRow(
+                title: 'WorkBuddy 服务',
+                subtitle: '签到 · 余额 · 最近使用 · 倍率（本地运行）',
+                icon: Icons.auto_awesome_outlined,
+                iconColor: AColors.accent,
+                showArrow: true,
+                onTap: onOpenBuiltinService,
               ),
             ),
           ),

@@ -444,10 +444,12 @@ class _LiveChatPageState extends State<LiveChatPage> {
     //   这里用 showChatToolsSheet 返回值 + 统一 _closeTools 处理。
     _toolsDismiss?.value = true; // 关掉可能残留的旧面板
     _toolsDismiss = ValueNotifier<bool>(false);
+    if (!_toolsOpen && mounted) setState(() => _toolsOpen = true);
     await showChatToolsSheet(
       context,
       anchor: _toolsAnchor,
       dismissOut: _toolsDismiss,
+      plan: c.plan,
       actions: ChatToolsActions(
         onPickImages: _pickImage,
         onPickFiles: _pickFile,
@@ -456,6 +458,11 @@ class _LiveChatPageState extends State<LiveChatPage> {
         onOpenFilesPage: () {
           _closeTools();
           widget.onOpenFiles?.call();
+        },
+        // 【2026-12-09】任务规划：显示 AI 已创建的计划（不再灰色）。
+        onOpenPlan: () {
+          _closeTools();
+          _showPlanSheet(c);
         },
         // 【2026-12-08】记忆管理（二代同款入口）
         onOpenMemory: () {
@@ -501,11 +508,16 @@ class _LiveChatPageState extends State<LiveChatPage> {
         },
       ),
     );
+    // 面板关闭（无论点遮罩还是选了某项）→ 加号转回 0°。
+    if (_toolsOpen && mounted) setState(() => _toolsOpen = false);
   }
 
   /// 关闭工具面板（锚定浮层走 dismiss 信号，底部 sheet 走 pop）。
   ValueNotifier<bool>? _toolsDismiss;
   Rect? _toolsAnchor;
+
+  /// 【2026-12-09】加号面板开关态（驱动加号图标倾斜 45°）。
+  bool _toolsOpen = false;
 
   void _closeTools() {
     final d = _toolsDismiss;
@@ -514,6 +526,72 @@ class _LiveChatPageState extends State<LiveChatPage> {
     } else if (mounted) {
       Navigator.of(context).maybePop();
     }
+    if (_toolsOpen) setState(() => _toolsOpen = false);
+  }
+
+  /// 【2026-12-09】任务规划面板：显示 AI 用 plan 工具创建的任务。
+  /// 计划存在 ToolRegistry 里（会话级），这里只读展示。
+  void _showPlanSheet(ChatController c) {
+    final plan = c.plan;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(QRadius.sheet),
+        ),
+        title: Row(
+          children: [
+            Icon(Icons.checklist_outlined, size: 18, color: AColors.accent),
+            const SizedBox(width: 8),
+            const Text('任务规划',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          ],
+        ),
+        content: plan.isEmpty
+            ? SizedBox(
+                width: 280,
+                child: Text(
+                  '当前没有任务规划。AI 执行多步任务时会自动创建计划。',
+                  style: TextStyle(fontSize: 13, color: AColors.muted),
+                ),
+              )
+            : SizedBox(
+                width: 320,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final item in plan)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.circle_outlined,
+                                  size: 14, color: AColors.accent),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(item.$2,
+                                    style: TextStyle(
+                                        fontSize: 13, color: AColors.ink)),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 从系统文件选择器挑文件（file_selector 全平台）。
@@ -871,6 +949,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
                   _toolsAnchor = rect;
                   _openToolsSheet(c);
                 },
+                attachActive: _toolsOpen,
                 onPickModel: widget.onPickModel ?? () {},
                 // 【2026-12-07 照真源】模型胶囊锚定浮层
                 onPickModelWithAnchor: widget.onPickModelWithAnchor,

@@ -64,6 +64,7 @@ class AgentComposer extends StatefulWidget {
     this.floatingMode = false,
     this.clearFocusSignal = 0,
     this.hintText = '输入消息与 AI 聊天…',
+    this.attachActive = false,
   });
 
   final TextEditingController controller;
@@ -95,6 +96,9 @@ class AgentComposer extends StatefulWidget {
   final int clearFocusSignal;
 
   final String hintText;
+
+  /// 【2026-12-09】加号面板展开态：图标倾斜 45°（关闭时转回）。
+  final bool attachActive;
 
   @override
   State<AgentComposer> createState() => _AgentComposerState();
@@ -312,6 +316,8 @@ class _AgentComposerState extends State<AgentComposer> {
           icon: Icons.add,
           tooltip: '添加附件',
           onTap: _handleAttach,
+          active: widget.attachActive,
+          activeTurns: 0.125, // 45°
         ),
         if (!widget.floatingMode && widget.onOpenLocator != null) ...[
           const SizedBox(width: 6),

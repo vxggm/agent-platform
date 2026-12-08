@@ -49,6 +49,7 @@ import 'data/backend_api.dart';
 import 'ui/pages/ai_config_page.dart';
 import 'ui/pages/auth_page.dart';
 import 'ui/pages/download_env_page.dart';
+import 'ui/pages/builtin_service_page.dart';
 import 'ui/pages/screen_control_page.dart';
 import 'ui/pages/workspace_manage_page.dart';
 import 'ui/pages/create_post_page.dart';
@@ -1556,6 +1557,8 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
               onOpenAbout: () => _pushRoute(AppRoute.about),
               // 【下载环境接真实路由】2026-12-03：Cocoon AI OS rootfs 入口
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
+              // 【2026-12-09】内置服务：WorkBuddy 签到/用量/倍率
+              onOpenBuiltinService: () => _pushRoute(AppRoute.builtinService),
               // 【数据迁移】2026-12-07：会话导入/导出（一代 MigrationExporter 兼容）
               onOpenMigration: () => _pushRoute(AppRoute.migration),
               // 【2026-12-06 修「终端设置点不开」+ 主人指正】
@@ -1570,6 +1573,12 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
                   ),
                 );
               },
+            );
+
+          // ---------------- 内置服务 ----------------
+          case AppRoute.builtinService:
+            return BuiltinServicePage(
+              onBack: () => _shellKey.currentState?.pop(),
             );
 
           // ---------------- 下载环境 ----------------

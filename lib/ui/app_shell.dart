@@ -50,6 +50,7 @@ enum AppRoute {
   memory('记忆'),
   wallet('钱包与卡密'),
   downloadEnv('下载环境'),
+  builtinService('内置服务'),
   migration('数据迁移'),
   about('关于');
 

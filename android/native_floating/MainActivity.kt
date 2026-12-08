@@ -7,6 +7,10 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjection
+import android.webkit.WebView
+import android.webkit.WebSettings
+import android.webkit.WebChromeClient
+import android.webkit.ValueCallback
 import android.media.ImageReader
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
@@ -32,6 +36,37 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     private var projectionResult: io.flutter.plugin.common.MethodChannel.Result? = null
     private var mediaProjection: MediaProjection? = null
     private val screenshotReqCode = 4301
+
+    // ===== 2026-12-09 浏览器自动化（安卓系统 WebView 内核，离屏）=====
+    private var browserWebView: WebView? = null
+    private val browserMainThread = Handler(Looper.getMainLooper())
+
+    private fun ensureBrowser(): WebView = browserWebView ?: synchronized(this) {
+        browserWebView ?: runOnUiThreadSync {
+            val wv = WebView(this)
+            wv.settings.javaScriptEnabled = true
+            wv.settings.domStorageEnabled = true
+            wv.settings.loadWithOverviewMode = true
+            wv.settings.useWideViewPort = true
+            wv.settings.userAgentString = wv.settings.userAgentString +
+                " Workspace2Browser/1.0"
+            wv.webChromeClient = WebChromeClient()
+            browserWebView = wv
+            wv
+        }
+    }
+
+    /// 在主线程同步执行并返回（MethodChannel 已经是后台线程，需切主线程操作 WebView）。
+    private fun <T> runOnUiThreadSync(block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val out = java.util.concurrent.atomic.AtomicReference<T>()
+        val done = java.util.concurrent.CountDownLatch(1)
+        browserMainThread.post {
+            try { out.set(block()) } finally { done.countDown() }
+        }
+        done.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        return out.get()
+    }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -202,6 +237,68 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         startActivity(Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         result.success("已打开修改系统设置授权页")
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // ===== 2026-12-09 浏览器自动化（安卓系统 WebView 内核）=====
+        // 控制层 JS 脚本照二代 RuntimeBrowserAutomationController，
+        // 这里只负责把 JS 注入 WebView + 返回结果。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/browser")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "runJavaScript" -> {
+                        val script = call.argument<String>("script") ?: ""
+                        val returning = call.argument<Boolean>("returningResult") ?: false
+                        browserMainThread.post {
+                            try {
+                                val wv = ensureBrowser()
+                                if (returning) {
+                                    wv.evaluateJavascript(script) { v -> result.success(v) }
+                                } else {
+                                    wv.evaluateJavascript(script, null)
+                                    result.success("OK")
+                                }
+                            } catch (e: Exception) {
+                                result.error("browser_js", e.message, null)
+                            }
+                        }
+                    }
+                    "navigate" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        browserMainThread.post {
+                            try {
+                                ensureBrowser().loadUrl(url)
+                                result.success(url)
+                            } catch (e: Exception) {
+                                result.error("browser_nav", e.message, null)
+                            }
+                        }
+                    }
+                    "navigateBack" -> browserMainThread.post {
+                        ensureBrowser().goBack(); result.success("OK")
+                    }
+                    "close" -> browserMainThread.post {
+                        browserWebView?.stopLoading(); result.success("OK")
+                    }
+                    "closeAll" -> browserMainThread.post {
+                        browserWebView?.stopLoading(); result.success("OK")
+                    }
+                    "tabs" -> {
+                        // 安卓 WebView 单标签：list 返回一项，其它动作给提示。
+                        val action = call.argument<String>("action") ?: "list"
+                        val wv = browserWebView
+                        val tab = "[{\"sessionId\":\"main\",\"url\":\"${wv?.url ?: ""}\"}]"
+                        result.success(
+                            when (action) {
+                                "list" -> tab
+                                "create" -> tab
+                                "select" -> tab
+                                "close" -> "OK"
+                                else -> tab
+                            }
+                        )
                     }
                     else -> result.notImplemented()
                 }
