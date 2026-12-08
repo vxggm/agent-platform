@@ -20,6 +20,7 @@
 //   行内解析 handle：**粗体**、*斜体*、~~删除线~~、`行内代码`、[文字](链接)。
 import 'package:flutter/material.dart';
 
+import '../../theme/theme_store.dart';
 import 'markdown.dart';
 import 'math_block.dart';
 
@@ -59,7 +60,13 @@ class MarkdownBody extends StatelessWidget {
       {bool streaming = false}) {
     // 流式文本每帧都在变，缓存永远 miss 还白占空间 → 直接绕过
     if (streaming) return _parseStatic(src, selectable);
-    final key = selectable ? '1\u0000$src' : '0\u0000$src';
+    // 【2026-12-09 深色模式适配】缓存 key 必须带主题指纹：
+    //   widget 里固化了构建时的字色（AColors.ink / accent / muted），
+    //   只按「selectable + 文本」缓存的话，浅色渲染的黑字在切到深色后
+    //   会命中旧缓存，深色底上显示黑字 → 糊成一片。加主题指纹后，
+    //   切主题即 miss → 用新色重渲染。
+    final themeKey = '${AColors.p.isDark ? 1 : 0}_${AColors.p.accent.value}';
+    final key = '${selectable ? 1 : 0}\u0000$themeKey\u0000$src';
     final hit = _cache[key];
     if (hit != null) return hit;
 
