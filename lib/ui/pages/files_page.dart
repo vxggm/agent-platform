@@ -17,6 +17,7 @@
 //   · 顶部可切换工作区（多会话工作区下拉）。
 //   · 新建文件夹 / 新建文件 / 重命名 / 删除 / 搜索。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
