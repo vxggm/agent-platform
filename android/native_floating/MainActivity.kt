@@ -129,7 +129,8 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("workspace2", text))
                         result.success("已复制到剪贴板")
-"sendNotification" -> {
+                    }
+                    "sendNotification" -> {
                         // Dart 传 body=message（system_ops.sendNotification）
                         val title = call.argument<String>("title") ?: ""
                         val body = call.argument<String>("body") ?: ""
