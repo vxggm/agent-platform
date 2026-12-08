@@ -9,6 +9,7 @@ on:
     paths:
       - 'lib/**'
       - 'native/**'
+      - 'rust-markdown/**'
       - 'pubspec.yaml'
       - 'tools/**'
       - '.github/workflows/flutter-build.yml'
@@ -554,13 +555,53 @@ jobs:
           if-no-files-found: error
 
   # ============================================================
+  # Rust Markdown 解析器（二代 Operit2 真实解析链，3 ABI .so）
+  # ============================================================
+  #   源码来自 Operit2-2.0.0-preview.49 的 operit-util（setup.py 自动复制+剥测试）。
+  #   cargo check + 2 个单测本地已过；这里交叉编译成 Android so。
+  #   产物入 artifact → build-android 的 fetch_native.sh 装进 jniLibs。
+  rust_markdown:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Setup Android NDK r27c
+        run: |
+          curl -sL -o /tmp/ndk.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk.zip -d /tmp/ndk
+          echo "ANDROID_NDK_HOME=$(echo /tmp/ndk/android-ndk-*)" >> "$GITHUB_ENV"
+
+      - name: Build markdown_parser.so (3 ABI)
+        # 本地 arm64 宿主跑不了 NDK 的 x86_64 clang；CI ubuntu-latest 是 x86_64，OK。
+        run: bash rust-markdown/build_android.sh
+
+      - name: Upload markdown so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-so
+          path: |
+            rust-markdown/out/libmarkdown_parser-arm64-v8a.so
+            rust-markdown/out/libmarkdown_parser-armeabi-v7a.so
+            rust-markdown/out/libmarkdown_parser-x86_64.so
+            rust-markdown/out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+
+  # ============================================================
   # Android APK
   # ============================================================
   #   build-android needs 它 → Android 包在这里排队，
   #   所以此 job 每慢一分钟，整个 run 就晚一分钟。
   # ============================================================
   build-android:
-    needs: [analyze, proot_native]
+    needs: [analyze, proot_native, rust_markdown]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -574,6 +615,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: proot-native
+          path: /tmp/pn
+
+      # 【2026-12-08】Rust Markdown so 也下到 /tmp/pn，fetch_native.sh 一起装 jniLibs
+      - uses: actions/download-artifact@v4
+        with:
+          name: markdown-so
           path: /tmp/pn
 
       - uses: actions/setup-java@v4

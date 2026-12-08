@@ -65,6 +65,21 @@ copy_loader "loader-arm64/loader32" "$JL/arm64-v8a/libprootloader32.so"
 copy_loader "loader-arm32/loader"   "$JL/armeabi-v7a/libprootloader.so"
 copy_loader "loader-x64/loader"     "$JL/x86_64/libprootloader.so"
 
+# 【2026-12-08 Rust Markdown 解析器】
+#   rust_markdown job 编出的 libmarkdown_parser-<abi>.so 改名进 jniLibs。
+#   artifact 缺失时跳过（Dart 侧自动 fallback 到 md_parser.dart，不阻塞构建）。
+copy_md() { # srcFile dst
+  if [ -f "$PN_DIR/$1" ]; then
+    cp "$PN_DIR/$1" "$2"
+    echo "ok: $2 ($(stat -c%s "$2") B)"
+  else
+    echo "WARN: $PN_DIR/$1 不存在（Markdown Rust 解析器缺失，Dart 走 fallback）"
+  fi
+}
+copy_md libmarkdown_parser-arm64-v8a.so   "$JL/arm64-v8a/libmarkdown_parser.so"
+copy_md libmarkdown_parser-armeabi-v7a.so "$JL/armeabi-v7a/libmarkdown_parser.so"
+copy_md libmarkdown_parser-x86_64.so      "$JL/x86_64/libmarkdown_parser.so"
+
 # 【硬断言】三架构 libproot.so 必须齐（入仓版兜底，artifact 缺失会保留仓库版本）
 for d in arm64-v8a armeabi-v7a x86_64; do
   if [ ! -f "$JL/$d/libproot.so" ]; then

@@ -1,0 +1,23 @@
+[package]
+name = "markdown_parser"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "markdown_parser"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "abort"
+
+# 解析逻辑 100% 来自 Operit2 preview.49 的 operit-util（由 setup.py 复制+剥测试）。
+# 依赖最小化：serde/serde_json 用于事件结构，tokio 仅需 sync 模块，
+# operit-host-api 用本地 stub（AtomicU64/TimeUtils/AppLogger）。
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+operit-host-api = { path = "stub_host_api" }

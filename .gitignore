@@ -52,3 +52,4 @@ reference/
 # Rust/Go 编译产物（二进制入仓走 native/prebuilt，源码仓不放大二进制）
 deploy/go-backend/agentapi-linux-amd64
 rust-markdown/target/
+rust-markdown/out/

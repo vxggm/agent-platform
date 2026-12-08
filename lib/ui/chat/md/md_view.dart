@@ -38,6 +38,7 @@ import 'md_metrics.dart';
 import 'md_node.dart';
 import 'md_node_view.dart';
 import 'md_parser.dart';
+import 'md_rust_ffi.dart';
 
 /// Markdown 渲染容器（对话页正文用这个）。
 class MdView extends StatefulWidget {
@@ -149,7 +150,10 @@ class _MdViewState extends State<MdView> {
     _lastParsedSource = source;
     _lastParsedStreaming = streaming;
 
-    final nodes = parseMarkdownNodes(source, isStreaming: streaming);
+    // 【2026-12-08】Android 有 libmarkdown_parser.so 走 Rust（二代真实解析链），
+    // 其余平台/so 缺失 fallback 到 Dart 解析器。Rust 内部再异常也返回 null → fallback。
+    final nodes = parseMarkdownNodesRust(source, isStreaming: streaming) ??
+        parseMarkdownNodes(source, isStreaming: streaming);
     if (!mounted) return;
     setState(() => _nodes = nodes);
   }
