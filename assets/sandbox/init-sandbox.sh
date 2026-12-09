@@ -17,7 +17,8 @@ PREFIX="$1"
 ROOTFS_DIR="$2"
 NATIVE_LIB_DIR="$3"
 PROJECT_DIR="${4:-/nonexistent}"
-shift 4 || shift $(( $# )) 2>/dev/null || true
+TOOLCHAIN_DIR="${5:-}"
+shift 5 || shift $(( $# )) 2>/dev/null || true
 
 # Libraries (incl. talloc under its soname) all live in the native dir; no copy
 # into the possibly non-exec PREFIX is needed.
@@ -117,6 +118,13 @@ ARGS="$ARGS -b $PREFIX"
 # 这里原样 bind 真路径，终端与工具看到的就是同一个绝对路径。
 if [ -d "$PROJECT_DIR" ]; then
   ARGS="$ARGS -b $PROJECT_DIR"
+fi
+# 【2026-12-09】工具链全局目录 bind 到容器内 /toolchain。
+#   之前只在 Dart 层做了 /toolchain → 真路径的虚拟映射（AI 工具读写文件用），
+#   但终端内的 shell 根本看不到 /toolchain —— AI 在终端里 find/ls 满盘找。
+#   现在脚本层真正 bind，终端与工具看到同一路径。
+if [ -n "$TOOLCHAIN_DIR" ] && [ -d "$TOOLCHAIN_DIR" ]; then
+  ARGS="$ARGS -b $TOOLCHAIN_DIR:/toolchain"
 fi
 ARGS="$ARGS -b $PREFIX/public:/public"
 ARGS="$ARGS -b $PREFIX/public:/home"
@@ -271,6 +279,16 @@ fi
 JRE_LIB=""
 if [ -d "$ROOTFS_DIR/usr/local/jre17/lib" ]; then
   JRE_LIB="/usr/local/jre17/lib"
+else
+  # 【2026-12-09】Temurin JRE 真实结构：jre17/jdk-17.0.21.1+2-jre/lib
+  #   旧逻辑只看 jre17/lib → libjli.so 找不到 → java -version 炸。
+  #   这里找任意 jdk-*/lib（或递归一层），拼出容器内的 LD_LIBRARY_PATH。
+  for d in "$ROOTFS_DIR"/usr/local/jre17/*/lib "$ROOTFS_DIR"/usr/local/jre17/*/jre/lib; do
+    if [ -d "$d" ]; then
+      JRE_LIB="${d#$ROOTFS_DIR}"
+      break
+    fi
+  done
 fi
 
 # busybox 的登录/交互 shell 只在设置了 ENV 时才 source /etc/profile

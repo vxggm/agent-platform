@@ -259,23 +259,24 @@ Deliverables the user should see go in this directory.$notice''';
 A global build toolchain is installed at `$root` (real path: `$d`).
 It is shared by all conversations, NOT your workspace. Read `$root/不要乱读写目录.md` for rules.
 
-Available tools (read-only, never modify/delete):
+Available tools (read-only, never modify/delete) — ALL FILES ARE FLAT IN `$root`:
 - `$root/aapt2` — Android resource compiler (2.19 / AOSP 35, Cocoon AI build).
-- `$root/compiler/ecj.jar`, `d8.jar`, `apksigner.jar`, `dexlib2.jar`, `guava.jar`, `util.jar` — Java compile / dex / sign.
-- `$root/platform/android.jar` — Android API 35 platform jar (use with aapt2 link `-I`).
+- `$root/ecj.jar`, `$root/d8.jar`, `$root/apksigner.jar`, `$root/dexlib2.jar`, `$root/guava.jar`, `$root/util.jar` — Java compile / dex / sign. (NO `compiler/` subdirectory — they are directly in `$root`.)
+- `$root/android.jar` — Android API 35 platform jar (use with aapt2 link `-I $root/android.jar`). (NO `platform/` subdirectory.)
 - `$root/debug.keystore` — standard debug signing key.
+- `$root/不要乱读写目录.md` — read this for rules.
 
 ${isAndroid ? '''
-Java 17 runtime (`java`) is installed into the proot rootfs at `/usr/local/jre17`
-with a symlink at `/usr/local/bin/java`. Java source is compiled with ecj.jar
-(a JRE has no javac by design). If `java -version` fails, tell the user to
-install "Java 17 runtime (JRE)" via Settings → Download Environment.
+Java 17 runtime (`java`) is in the proot rootfs. `java -version` works out of the box
+(the launcher sets LD_LIBRARY_PATH for the bundled JRE automatically). Java source is
+compiled with ecj.jar (a JRE has no javac by design). If java still fails, tell the user
+to install "Java 17 runtime (JRE)" via Settings → Download Environment.
 ''' : 'Java source is compiled with ecj.jar. Use the system `java` if needed.'}
 
 Rules:
 1. These are compile tools — use them, but never write into `$root`.
 2. Put your project sources and APK outputs in the Session Workspace above.
-3. To build an APK: aapt2 compile/link (with `-I $root/platform/android.jar`) → ecj → d8 → zip → apksigner.
+3. To build an APK: aapt2 compile/link (with `-I $root/android.jar`) → ecj → d8 → zip → apksigner.
 ''';
   }
 

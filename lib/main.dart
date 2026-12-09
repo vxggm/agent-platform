@@ -852,6 +852,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           // 【会话工作区】终端一进来 cwd 就在这里，
           //   与写进提示词的工作区路径保持一致。
           projectDir: workspaceRoot,
+          // 【2026-12-09】工具链目录：终端脚本 bind 到 /toolchain，
+          //   并自动给 java 设 LD_LIBRARY_PATH（修 libjli.so 找不到）。
+          toolchainDir: toolchainDir,
         );
 
         // 【2026-12-08 MCP 本地加载】让 stdio MCP 在 proot 容器里起

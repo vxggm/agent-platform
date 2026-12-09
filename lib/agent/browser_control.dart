@@ -76,7 +76,7 @@ String resolverScript(String selectorOrRef) {
   if (refParts[0] === 'el') {
     let doc = document;
     for (let index = 1; index < refParts.length - 1; index++) {
-      const frameMatch = /^f(\\d+)$/.exec(refParts[index]);
+      const frameMatch = /^f(\\d+)\$/.exec(refParts[index]);
       if (!frameMatch) return null;
       const frame = Array.from(doc.querySelectorAll('iframe'))[Number(frameMatch[1])];
       if (!frame || !frame.contentDocument) return null;

@@ -118,7 +118,8 @@ class ToolRegistry {
   final TerminalExecutor? terminal;
 
   /// plan 变化回调（UI 刷任务面板用，对应一代 onPlanChanged）。
-  final VoidCallback? onPlanChanged;
+  /// 非 final：chat_controller.attachAgentRegistry 里可补挂 notifyListeners。
+  VoidCallback? onPlanChanged;
 
   /// 【诊断用】期望的 rootfs 路径。
   ///   terminal 不可用时，RootfsDoctor 拿它去现场扫描并生成报告，

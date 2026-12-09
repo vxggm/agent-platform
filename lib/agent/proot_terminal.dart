@@ -60,7 +60,13 @@ class ProotTerminal implements TerminalExecutor {
     required this.rootfsPath,
     this.ptySoPath,
     this.projectDir,
+    this.toolchainDir,
   });
+
+  /// 【2026-12-09】工具链全局目录（App support/toolchain）。
+  /// 传给 init-sandbox.sh 第 5 个参数，脚本 bind 到容器内 /toolchain，
+  /// 并自动设置 java 的 LD_LIBRARY_PATH。
+  final String? toolchainDir;
 
   /// 【会话工作区（主人 2026-12-05 定案）】
   ///
@@ -232,6 +238,9 @@ class ProotTerminal implements TerminalExecutor {
       resolvedRootfs,    // ROOTFS_DIR
       nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
       _projectDirOrDefault, // PROJECT_DIR（会话工作区，bind 进容器）
+      // 【2026-12-09】第 5 个参数：toolchain 真路径（脚本 bind 到 /toolchain）
+      // 空串也要传（脚本用 "${5:-}" 兜底），保证 cmd 参数位置固定。
+      toolchainDir ?? '',
     ];
     if (command.isNotEmpty) {
       args.add(command); // 有 cmd = 命令模式；交互模式完全不加
@@ -278,7 +287,7 @@ class ProotTerminal implements TerminalExecutor {
   ///
   ///   【规矩（照一代）】每次改 assets/sandbox/init-sandbox.sh，
   ///   必须同步 +1 下面的 INIT_SCRIPT_VERSION。版本不一致时覆盖重释放。
-  static const int INIT_SCRIPT_VERSION = 3; // 12-05: exec "$@" → eval "$@"
+  static const int INIT_SCRIPT_VERSION = 4; // 12-09: /toolchain bind + JRE lib 递归查找
 
   /// 【把 init-sandbox.sh 从 assets 释放到磁盘（幂等 + 版本感知）】
   ///
