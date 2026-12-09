@@ -17,18 +17,21 @@ class WbResult {
 class WbRealmConfig {
   const WbRealmConfig({
     required this.billingUpstream, required this.origin,
-    required this.domain, required this.locale,
+    required this.domain, required this.locale, required this.chatUpstream,
   });
   final String billingUpstream;
   final String origin;
   final String domain;
   final String locale;
+  final String chatUpstream;
   static const cn = WbRealmConfig(
     billingUpstream: 'https://www.codebuddy.cn',
-    origin: 'https://www.codebuddy.cn', domain: 'copilot.tencent.com', locale: 'zh-CN');
+    origin: 'https://www.codebuddy.cn', domain: 'copilot.tencent.com', locale: 'zh-CN',
+    chatUpstream: 'https://copilot.tencent.com');
   static const intl = WbRealmConfig(
     billingUpstream: 'https://www.workbuddy.ai',
-    origin: 'https://www.workbuddy.ai', domain: 'www.workbuddy.ai', locale: 'en-US');
+    origin: 'https://www.workbuddy.ai', domain: 'www.workbuddy.ai', locale: 'en-US',
+    chatUpstream: 'https://www.workbuddy.ai');
 }
 
 class WbUsageEntry {
@@ -87,7 +90,8 @@ class WorkbuddyService {
   Future<bool> isConfigured() async => (await getToken()).isNotEmpty;
   Future<String?> lastCheckin() async =>
       (await _prefs).getString(_kLastCheckin);
-  Future<WbRealmConfig> _realm() async =>
+  Future<WbRealmConfig> _realm() async => realmConfig();
+  Future<WbRealmConfig> realmConfig() async =>
       await isIntl() ? WbRealmConfig.intl : WbRealmConfig.cn;
 
   Map<String, dynamic> _claims(String token) {
@@ -186,6 +190,123 @@ class WorkbuddyService {
       return WbResult(ok: false, message: '余额查询失败：$e');
     }
   }
+
+  // ---- 官方登录接口（照 wb_accounts.py:5561 _start_login / :5589 poll_login）----
+  //
+  //   POST {chat_upstream}/v2/plugin/auth/state?platform=DESKTOP → state + authUrl
+  //   浏览器打开 authUrl 扫码/登录
+  //   GET  {chat_upstream}/v2/plugin/auth/token?state=xxx → token（code=11217 pending）
+  //   GET  {chat_upstream}/v2/plugin/login/account?state=xxx → 昵称
+
+  /// 发起登录：返回 authUrl（用 url_launcher 打开）+ state（poll 用）。
+  Future<WbResult> loginStart({String platform = 'DESKTOP'}) async {
+    final cfg = await _realm();
+    final url = '${cfg.chatUpstream}/v2/plugin/auth/state?platform=${Uri.encodeComponent(platform)}';
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/plain, */*',
+      'X-Requested-With': 'XMLHttpRequest',
+      'User-Agent': 'WorkBuddy/5.8.4',
+      'Origin': cfg.origin,
+      'Referer': '${cfg.origin}/',
+    };
+    try {
+      final r = await http.post(Uri.parse(url), headers: headers, body: '{}')
+          .timeout(const Duration(seconds: 20));
+      final body = _tryJson(r.body);
+      final data = body['data'];
+      final state = data is Map ? '${data['state'] ?? ''}' : '';
+      final authUrl = data is Map ? '${data['authUrl'] ?? ''}' : '';
+      if (state.isEmpty || authUrl.isEmpty) {
+        return WbResult(ok: false,
+            message: '登录发起失败：HTTP ${r.statusCode} ${body['msg'] ?? r.body}');
+      }
+      // 记住 state（poll 要按 realm 记得，存在 prefs）
+      await (await _prefs).setString('${_kLoginState}_${cfg.chatUpstream.hashCode}', state);
+      return WbResult(ok: true, message: '请在浏览器完成登录', data: {
+        'state': state, 'authUrl': authUrl,
+      });
+    } catch (e) {
+      return WbResult(ok: false, message: '登录发起失败：$e');
+    }
+  }
+
+  static const _kLoginState = 'wb_service_login_state_';
+
+  /// 轮询登录：用户在浏览器完成后拿 token 并自动存。
+  Future<WbResult> loginPoll({String? state}) async {
+    final cfg = await _realm();
+    final st = state ?? (await _prefs).getString('${_kLoginState}_${cfg.chatUpstream.hashCode}') ?? '';
+    if (st.isEmpty) {
+      return const WbResult(ok: false, message: '没有进行中的登录，请先发起登录');
+    }
+    final url = '${cfg.chatUpstream}/v2/plugin/auth/token?state=${Uri.encodeComponent(st)}';
+    final headers = <String, String>{
+      'Accept': 'application/json, text/plain, */*',
+      'X-Requested-With': 'XMLHttpRequest',
+      'User-Agent': 'WorkBuddy/5.8.4',
+      'Origin': cfg.origin,
+      'Referer': '${cfg.origin}/',
+    };
+    try {
+      final r = await http.get(Uri.parse(url), headers: headers)
+          .timeout(const Duration(seconds: 20));
+      final body = _tryJson(r.body);
+      final code = (body['code'] as num?)?.toInt() ?? -1;
+      if (code == 11217) {
+        return const WbResult(ok: false, message: 'pending'); // 等待浏览器登录
+      }
+      if (code != 0) {
+        return WbResult(ok: false, message: '登录失败：code=$code ${body['msg'] ?? ''}');
+      }
+      final data = body['data'];
+      final token = data is Map ? '${data['accessToken'] ?? ''}' : '';
+      if (token.isEmpty) {
+        return const WbResult(ok: false, message: 'pending');
+      }
+      await setToken(token); // 自动入库
+      return const WbResult(ok: true, message: '登录成功，token 已保存');
+    } catch (e) {
+      return WbResult(ok: false, message: '轮询失败：$e');
+    }
+  }
+
+  /// 模型列表（照 8765 网关 /v1/models 的形态）。
+  Future<WbResult> models() async {
+    final token = await getToken();
+    if (token.isEmpty) {
+      return const WbResult(ok: false, message: '未配置 WorkBuddy token');
+    }
+    // 二代真实链路：GET {chat_upstream}/v2/plugin/models
+    final cfg = await _realm();
+    final url = '${cfg.chatUpstream}/v2/plugin/models';
+    try {
+      final r = await http.get(Uri.parse(url), headers: await _headers(token))
+          .timeout(const Duration(seconds: 20));
+      final body = _tryJson(r.body);
+      if (r.statusCode != 200) {
+        // 兜底：抓不到就返回本地已知模型清单
+        return WbResult(ok: true, message: '（上游不可用，返回内置清单）',
+            data: _fallbackModels());
+      }
+      return WbResult(ok: true, message: '查询成功', data: body);
+    } catch (_) {
+      return WbResult(ok: true, message: '（离线，返回内置清单）',
+          data: _fallbackModels());
+    }
+  }
+
+  Map<String, dynamic> _fallbackModels() => {
+    'object': 'list',
+    'data': [
+      {'id': 'hy4std', 'object': 'model', 'owned_by': 'workbuddy'},
+      {'id': 'hy4flash', 'object': 'model', 'owned_by': 'workbuddy'},
+      {'id': 'minimax-m4', 'object': 'model', 'owned_by': 'workbuddy'},
+      {'id': 'deepseek-v4.1-flash', 'object': 'model', 'owned_by': 'workbuddy'},
+      {'id': 'gpt-6-astra', 'object': 'model', 'owned_by': 'workbuddy'},
+      {'id': 'hy3', 'object': 'model', 'owned_by': 'workbuddy'},
+    ],
+  };
 
   Future<void> recordUsage(WbUsageEntry entry) async {
     final list = await loadRecentUsage();

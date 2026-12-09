@@ -10,6 +10,7 @@ import android.media.projection.MediaProjection
 import android.webkit.WebView
 import android.webkit.WebSettings
 import android.webkit.WebChromeClient
+import android.webkit.WebViewClient
 import android.webkit.ValueCallback
 import android.media.ImageReader
 import android.graphics.ImageFormat
@@ -51,6 +52,17 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             wv.settings.userAgentString = wv.settings.userAgentString +
                 " Workspace2Browser/1.0"
             wv.webChromeClient = WebChromeClient()
+            // 【2026-12-09】拦截所有外部跳转，绝不让系统浏览器被拉起。
+            //   离屏 WebView 若没设 WebViewClient，intent:// market:// tel:
+            //   等 scheme 会交给系统 Activity 处理 → 用户看到浏览器被打开。
+            wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                    // 只放行 http/https/data 在离屏内核里加载，其余一律吞掉。
+                    return !(url.startsWith("http://") ||
+                             url.startsWith("https://") ||
+                             url.startsWith("data:"))
+                }
+            }
             browserWebView = wv
             wv
         }
