@@ -126,8 +126,9 @@ class _BuiltinServicePageState extends State<BuiltinServicePage> {
     });
     final r = await WorkbuddyService.instance.models();
     final data = r.data;
-    final list = data is Map && data['data'] is List
-        ? (data['data'] as List).whereType<Map>()
+    final rawList = (data != null && data['data'] is List) ? data['data'] as List : null;
+    final list = rawList != null
+        ? rawList.whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e)).toList()
         : <Map<String, dynamic>>[];
     if (mounted) setState(() {
