@@ -39,6 +39,7 @@ import '../../agent/desktop_shell_executor.dart';
 import '../../agent/proot_terminal.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
+import 'composer_popup.dart' show showAnchoredPopup, PopupSurface;
 
 import 'bubble.dart';
 import 'chat_controller.dart';
@@ -533,63 +534,18 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 计划存在 ToolRegistry 里（会话级），这里只读展示。
   void _showPlanSheet(ChatController c) {
     final plan = c.plan;
-    showDialog<void>(
+    // 【2026-12-10】照加号那样从锚点长出来的浮层，不再用丑 AlertDialog。
+    // 复用加号锚点 _toolsAnchor：菜单关掉后从这个位置弹出规划内容。
+    showAnchoredPopup<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(QRadius.sheet),
-        ),
-        title: Row(
-          children: [
-            Icon(Icons.checklist_outlined, size: 18, color: AColors.accent),
-            const SizedBox(width: 8),
-            const Text('任务规划',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-          ],
-        ),
-        content: plan.isEmpty
-            ? SizedBox(
-                width: 280,
-                child: Text(
-                  '当前没有任务规划。AI 执行多步任务时会自动创建计划。',
-                  style: TextStyle(fontSize: 13, color: AColors.muted),
-                ),
-              )
-            : SizedBox(
-                width: 320,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final item in plan)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(Icons.circle_outlined,
-                                  size: 14, color: AColors.accent),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(item.$2,
-                                    style: TextStyle(
-                                        fontSize: 13, color: AColors.ink)),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
+      anchorRect: _toolsAnchor,
+      alignment: Alignment.bottomLeft,
+      maxWidth: 320,
+      maxHeight: 440,
+      builder: (ctx, anim, dismiss) => _PlanPopupBody(
+        plan: plan,
+        transition: anim,
+        dismiss: dismiss,
       ),
     );
   }
@@ -2098,6 +2054,113 @@ class _ReasoningBodyState extends State<_ReasoningBody> {
           controller: _inner,
           physics: const ClampingScrollPhysics(),
           child: _body(),
+        ),
+      ),
+    );
+  }
+}
+
+/// 【2026-12-10】任务规划锚定浮层内容：像加号那样长出来的浮层里展示模型规划。
+/// 走 showAnchoredPopup，动画由外部 anim 驱动；关闭靠 dismiss.value=true。
+class _PlanPopupBody extends StatelessWidget {
+  const _PlanPopupBody({
+    required this.plan,
+    required this.transition,
+    required this.dismiss,
+  });
+
+  final List<(String, String)> plan;
+  final Animation<double> transition;
+  final ValueNotifier<bool> dismiss;
+
+  void _close() => dismiss.value = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final reveal = Curves.easeOutCubic
+        .transform(((transition.value - 0.05) / 0.5).clamp(0.0, 1.0));
+    return Opacity(
+      opacity: (reveal * 1.4).clamp(0.0, 1.0),
+      child: Transform.translate(
+        offset: Offset(0, (1 - reveal) * 10),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(
+              QSpace.lg, QSpace.md, QSpace.lg, QSpace.md),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(children: [
+                Icon(Icons.checklist_outlined, size: 17, color: AColors.accent),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text('任务规划',
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w700)),
+                ),
+                InkWell(
+                  onTap: _close,
+                  borderRadius: BorderRadius.circular(999),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(Icons.close, size: 16, color: AColors.muted),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: QSpace.md),
+              if (plan.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: QSpace.lg),
+                  child: Text(
+                    '当前没有任务规划。AI 执行多步任务时会自动创建计划。',
+                    style: TextStyle(fontSize: 13, color: AColors.muted),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < plan.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 18,
+                                  height: 18,
+                                  margin: const EdgeInsets.only(top: 1),
+                                  decoration: BoxDecoration(
+                                    color: AColors.accent.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Center(
+                                    child: Text('${i + 1}',
+                                        style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: AColors.accent)),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(plan[i].$2,
+                                      style: TextStyle(
+                                          fontSize: 13, color: AColors.ink)),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

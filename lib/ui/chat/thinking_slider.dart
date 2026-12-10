@@ -233,7 +233,9 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                             height: 21,
                             width: double.infinity,
                             decoration: BoxDecoration(
-                              color: AColors.surfaceAlt,
+                              // 【2026-12-10】照二代：整条轨道跟 colorScheme 一套，
+                              // 不再混 AColors（主人嫌配色丑的根因）。
+                              color: colorScheme.surfaceContainerHighest,
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(
                                 width: 1.5,

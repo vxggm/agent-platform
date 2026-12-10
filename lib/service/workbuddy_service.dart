@@ -75,6 +75,7 @@ class WorkbuddyService {
   static const _kRealm = 'wb_service_realm';
   static const _kUsage = 'wb_service_usage_recent';
   static const _kLastCheckin = 'wb_service_last_checkin';
+  static const _kGatewayKey = 'wb_service_gateway_api_key';
 
   SharedPreferences? _sp;
   Future<SharedPreferences> get _prefs async =>
@@ -87,6 +88,10 @@ class WorkbuddyService {
       (await _prefs).getString(_kRealm) == 'intl';
   Future<void> setIntl(bool v) async =>
       (await _prefs).setString(_kRealm, v ? 'intl' : 'cn');
+  Future<String> getGatewayApiKey() async =>
+      (await _prefs).getString(_kGatewayKey) ?? '';
+  Future<void> setGatewayApiKey(String k) async =>
+      (await _prefs).setString(_kGatewayKey, k.trim());
   Future<bool> isConfigured() async => (await getToken()).isNotEmpty;
   Future<String?> lastCheckin() async =>
       (await _prefs).getString(_kLastCheckin);

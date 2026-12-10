@@ -34,6 +34,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenLog,
     this.onOpenDownloadEnv,
     this.onOpenBuiltinService,
+    this.onOpenBackground,
     this.version = '6.0.0',
   });
 
@@ -50,6 +51,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenLog;
   final VoidCallback? onOpenDownloadEnv;
   final VoidCallback? onOpenBuiltinService;
+  final VoidCallback? onOpenBackground;
   final String version;
 
   @override
@@ -72,6 +74,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenLog => widget.onOpenLog;
   VoidCallback? get onOpenDownloadEnv => widget.onOpenDownloadEnv;
   VoidCallback? get onOpenBuiltinService => widget.onOpenBuiltinService;
+  VoidCallback? get onOpenBackground => widget.onOpenBackground;
 
   bool _showOfficial = false;
 
@@ -183,6 +186,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       activeColor: AColors.accent,
                       onChanged: (v) => store.setFollowSystem(v),
                     ),
+                  ),
+                  _divider(),
+                  QSettingRow(
+                    title: '对话背景',
+                    subtitle: '图片 / 动态 / 视频背景',
+                    icon: Icons.wallpaper_outlined,
+                    iconColor: AColors.pink,
+                    showArrow: true,
+                    onTap: onOpenBackground,
                   ),
                 ],
               ),

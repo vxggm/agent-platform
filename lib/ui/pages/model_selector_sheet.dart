@@ -21,7 +21,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation, Tolerance;
 import 'package:flutter/services.dart' show HapticFeedback;
 
+import 'dart:math' as math;
+
 import '../../data/config_store.dart';
+import '../../data/context_budget.dart';
 import '../../theme/theme_store.dart';
 import '../auto_model_logo.dart';
 import '../chat/composer_popup.dart' show showAnchoredPopup;
@@ -40,6 +43,10 @@ Future<({String profileName, String modelId})?> showModelSelectorSheet(
   required ValueChanged<ReasoningLevel> onReasoningChanged,
   VoidCallback? onManage,
   Rect? anchor,
+
+  /// 上下文圆环数据（二代 _ChatSessionSummarySection）。
+  int contextTokens = 0,
+  int contextMax = 0,
 }) {
   final result = ValueNotifier<({String profileName, String modelId})?>(null);
   final dismiss = ValueNotifier<bool>(false);
@@ -62,6 +69,8 @@ Future<({String profileName, String modelId})?> showModelSelectorSheet(
       transition: anim,
       dismiss: dismissNotifier,
       result: result,
+      contextTokens: contextTokens,
+      contextMax: contextMax,
     ),
   );
 }
@@ -76,6 +85,8 @@ class _ModelSelectorSheet extends StatefulWidget {
     this.transition,
     this.dismiss,
     this.result,
+    required this.contextTokens,
+    required this.contextMax,
   });
 
   final List<ProviderProfile> profiles;
@@ -83,6 +94,10 @@ class _ModelSelectorSheet extends StatefulWidget {
   final ReasoningLevel currentReasoning;
   final ValueChanged<ReasoningLevel> onReasoningChanged;
   final VoidCallback? onManage;
+
+  /// 当前会话上下文占用（最近一次请求的 promptTokens）与模型上下文上限。
+  final int contextTokens;
+  final int contextMax;
 
   /// 锚定浮层的形变动画（真源 transitionAnimation，驱动逐项错峰揭示）。
   final Animation<double>? transition;
@@ -125,8 +140,35 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
   /// 思考档位（本地镜像，点选即时回调 main 持久化）。
   late ReasoningLevel _reasoning = widget.currentReasoning;
 
+  /// 上下文阈值配置（照二代 resolveContextBudget）。
+  int _maxTokens = ContextPrefs.defaultMaxTokens;
+  double? _ratio = ContextPrefs.defaultRatio;
+  bool _revertible = true;
+  bool _showContextEditor = false;
+  final _maxCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadContextPrefs();
+  }
+
+  Future<void> _loadContextPrefs() async {
+    final max = await ContextPrefs.loadMaxTokens();
+    final ratio = await ContextPrefs.loadRatio();
+    final rev = await ContextPrefs.loadRevertible();
+    if (!mounted) return;
+    setState(() {
+      _maxTokens = max;
+      _ratio = ratio;
+      _revertible = rev;
+      _maxCtrl.text = '$max';
+    });
+  }
+
   @override
   void dispose() {
+    _maxCtrl.dispose();
     _selfEntry.dispose();
     super.dispose();
   }
@@ -157,10 +199,17 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // ---- 思考程度滑块（截图2：最顶部，无大标题）----
+            // ---- 【2026-12-10】顶部新区域：会话概览 + 上下文圆环 + 压缩阈值 ----
+            // 照二代 _ChatSessionSummarySection：圆环显示上下文占用，展开可调度上限/阈值。
             _StaggeredReveal(
               animation: _entryAnim,
               index: 0,
+              child: _buildContextSection(),
+            ),
+            // ---- 思考程度滑块（截图2：紧接其上）----
+            _StaggeredReveal(
+              animation: _entryAnim,
+              index: 1,
               child: _ThinkingLevelRow(
                 current: _reasoning,
                 onChanged: (level) {
@@ -264,6 +313,193 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
       ),
     );
   }
+}
+
+// ============================================================
+// 顶部会话概览 + 上下文圆环 + 压缩阈值（照二代 _ChatSessionSummarySection）
+// ============================================================
+
+/// 上下文圆环 row：圆形进度条 + 占用百分比 + 上限 label，点一下展开阈值编辑。
+Widget _buildContextSection() {
+  final cs = Theme.of(context).colorScheme;
+  // 上限优先用「当前模型的 contextWindow」，没有就用全局配置值。
+  final modelMax = () {
+    final cur = widget.profiles.where((p) => p.name == widget.activeName);
+    if (cur.isEmpty) return 0;
+    final m = cur.first.effectiveModels
+        .where((x) => x.id == cur.first.config.model);
+    if (m.isNotEmpty && m.first.contextWindow != null) {
+      return m.first.contextWindow!;
+    }
+    return 0;
+  }();
+  final rawMax = modelMax > 0 ? modelMax : _maxTokens;
+  final budget = resolveBudget(rawMax, _ratio);
+  final used = widget.contextTokens;
+  final fraction = budget.hasLimit && used > 0
+      ? (used / budget.effectiveLimit).clamp(0.0, 1.0)
+      : 0.0;
+  final pct = budget.hasLimit && used > 0
+      ? (used / budget.effectiveLimit * 100).toStringAsFixed(0)
+      : '0';
+  final tone = fraction >= 0.9
+      ? cs.error
+      : fraction >= 0.7
+          ? cs.tertiary
+          : cs.primary;
+
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _showContextEditor = !_showContextEditor),
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: CustomPaint(
+                    painter: _ContextRingPainter(
+                      fraction: fraction,
+                      color: tone,
+                      track: cs.surfaceContainerHighest,
+                    ),
+                    child: Center(
+                      child: Text(
+                        budget.hasLimit ? '$pct%' : '—',
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          color: tone,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('上下文占用',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AColors.ink)),
+                      const SizedBox(height: 2),
+                      Text(
+                        budget.hasLimit
+                            ? '${formatCompactTokenCount(used)} / ${formatCompactTokenCount(budget.effectiveLimit)}'
+                                  '${budget.hasCompressionSupplement ? '（阈值 ${formatCompactTokenCount(budget.effectiveLimit)}）' : ''}'
+                            : '未配置上下文上限',
+                        style: TextStyle(fontSize: 10.5, color: AColors.muted)),
+                    ],
+                  ),
+                ),
+                Icon(
+                  _showContextEditor
+                      ? Icons.expand_less
+                      : Icons.tune,
+                  size: 16,
+                  color: AColors.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_showContextEditor) ...[
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _maxCtrl,
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(fontSize: 12, color: AColors.ink),
+                  decoration: InputDecoration(
+                    labelText: '模型上下文上限（token）',
+                    hintText: '$rawMax',
+                    isDense: true,
+                  ),
+                  onSubmitted: (_) => _saveMax(),
+                ),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  onPressed: _saveMax,
+                  icon: const Icon(Icons.check, size: 14),
+                  label: const Text('保存上限'),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('压缩阈值（占用比例触发总结）',
+                          style: TextStyle(fontSize: 11, color: AColors.inkSoft)),
+                    ),
+                    Switch(
+                      value: _ratio != null,
+                      onChanged: (on) async {
+                        final next = on ? ContextPrefs.defaultRatio : null;
+                        setState(() => _ratio = next);
+                        await ContextPrefs.saveRatio(next);
+                      },
+                    ),
+                  ],
+                ),
+                if (_ratio != null)
+                  Slider(
+                    value: _ratio!.clamp(0.1, 0.95),
+                    min: 0.1,
+                    max: 0.95,
+                    divisions: 17,
+                    label: '${(_ratio! * 100).round()}%',
+                    onChanged: (v) => setState(() => _ratio = v),
+                    onChangeEnd: (v) => ContextPrefs.saveRatio(v),
+                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('可退回的压缩（保留最近原文）',
+                          style: TextStyle(fontSize: 11, color: AColors.inkSoft)),
+                    ),
+                    Switch(
+                      value: _revertible,
+                      onChanged: (v) async {
+                        setState(() => _revertible = v);
+                        await ContextPrefs.saveRevertible(v);
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+Future<void> _saveMax() async {
+  final v = int.tryParse(_maxCtrl.text.trim()) ?? ContextPrefs.defaultMaxTokens;
+  await ContextPrefs.saveMaxTokens(v);
+  if (!mounted) return;
+  setState(() => _maxTokens = v);
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(content: Text('上下文上限已保存')),
+  );
 }
 
 // ============================================================
@@ -1018,4 +1254,45 @@ class _ModelNameRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 上下文占用圆环（二代 telemetry radial arc 的极简版）。
+/// 底轨道 + 从顶部顺时针的进度弧，颜色按占用档位（primary/tertiary/error）。
+class _ContextRingPainter extends CustomPainter {
+  const _ContextRingPainter({
+    required this.fraction,
+    required this.color,
+    required this.track,
+  });
+
+  final double fraction;
+  final Color color;
+  final Color track;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = (size.width < size.height ? size.width : size.height) / 2 - 2.5;
+    if (radius <= 0) return;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+    final sweep = 2 * math.pi;
+    final base = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = track;
+    canvas.drawArc(rect, 0, sweep, false, base);
+    if (fraction > 0) {
+      final arc = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..color = color;
+      canvas.drawArc(rect, -math.pi / 2, sweep * fraction.clamp(0.0, 1.0),
+          false, arc);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ContextRingPainter old) =>
+      old.fraction != fraction || old.color != color || old.track != track;
 }

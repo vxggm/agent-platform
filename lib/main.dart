@@ -27,6 +27,7 @@ import 'agent/proot_terminal.dart';
 import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
 import 'ui/pages/terminal_settings_page.dart';
+import 'ui/pages/background_settings_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -35,6 +36,8 @@ import 'data/app_log.dart';
 import 'data/workspace_store.dart';
 import 'data/config_store.dart';
 import 'data/session_store.dart';
+import 'data/chat_background_store.dart';
+import 'ui/chat/chat_background.dart';
 import 'theme/palette.dart';
 import 'theme/theme_store.dart';
 import 'ui/app_shell.dart';
@@ -678,6 +681,8 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   ///   现在的时序是：读配置 → 读会话索引 → 取最近一条 → 建 controller
   ///   → await restore() 把消息读回来。这样杀进程重开，对话还在。
   Future<void> _boot() async {
+    // 【2026-12-10】对话背景配置：启动恢复（图片/动态/视频/压暗）。
+    await ChatBackgroundStore.instance.load();
     // 【2026-12-08】记忆系统：用 app support 目录初始化本地记忆存储。
     try {
       final support = await getApplicationSupportDirectory();
@@ -1194,15 +1199,17 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
       return;
     }
 
-    final picked = await showModelSelectorSheet(
-      context,
-      profiles: profiles,
-      activeName: activeName,
-      currentReasoning: _reasoning,
-      onReasoningChanged: _applyReasoning,
-      onManage: () => _pushRoute(AppRoute.aiConfig),
-      anchor: anchor,
-    );
+final picked = await showModelSelectorSheet(
+       context,
+       profiles: profiles,
+       activeName: activeName,
+       currentReasoning: _reasoning,
+       onReasoningChanged: _applyReasoning,
+       onManage: () => _pushRoute(AppRoute.aiConfig),
+       anchor: anchor,
+       contextTokens: _chat?.lastUsage?.promptTokens ?? 0,
+       contextMax: _currentContextMax(profiles, activeName),
+     );
     if (picked == null || !mounted) return;
 
     // 49 版语义：切到目标方案 + 该方案下的目标模型。
@@ -1217,6 +1224,23 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     if (!mounted) return;
     setState(() => _activeProfileName = updated.name);
     _applyConfig(updated.config);
+  }
+
+  /// 当前方案的上下文上限：优先取当前模型的 contextWindow，退而用全局配置。
+  /// 用于模型选择弹层顶部的上下文圆环。
+  int _currentContextMax(List<ProviderProfile> profiles, String? activeName) {
+    if (activeName != null) {
+      for (final p in profiles) {
+        if (p.name != activeName) continue;
+        for (final m in p.effectiveModels) {
+          if (m.id == p.config.model && m.contextWindow != null) {
+            return m.contextWindow!;
+          }
+        }
+      }
+    }
+    // 异步读全局配置，读不到就用默认值（弹层内部会再读一次真实值）。
+    return 128000;
   }
 
   /// 应用思考档位（弹层内点选即时调用；也供旧入口复用）。
@@ -1496,6 +1520,10 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
               onOpenFiles: () => _pushRoute(AppRoute.files),
               onOpenMemory: () => _pushRoute(AppRoute.memory),
               onNewChat: _newSession,
+              // 【2026-12-10】对话动态/图片/视频背景。
+              background: ChatBackgroundView(
+                config: ChatBackgroundStore.instance.config,
+              ),
             );
 
           // ---------------- 首页（可选入口，不再是默认页） ----------------
@@ -1565,6 +1593,16 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
               // 【2026-12-09】内置服务：WorkBuddy 签到/用量/倍率
               onOpenBuiltinService: () => _pushRoute(AppRoute.builtinService),
+              // 【2026-12-10】对话背景：图片/动态/视频背景设置
+              onOpenBackground: () {
+                Navigator.of(_shellKey.currentContext!).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BackgroundSettingsPage(
+                      onBack: () => Navigator.of(_shellKey.currentContext!).pop(),
+                    ),
+                  ),
+                );
+              },
               // 【数据迁移】2026-12-07：会话导入/导出（一代 MigrationExporter 兼容）
               onOpenMigration: () => _pushRoute(AppRoute.migration),
               // 【2026-12-06 修「终端设置点不开」+ 主人指正】
