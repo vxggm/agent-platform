@@ -1242,6 +1242,8 @@ class _ThinkingLevelRow extends StatelessWidget {
       ),
       child: ThinkingQualitySlider(
         labels: [for (final l in levels) l.label],
+        // 【2026-12-10】刻度上方显示准确的小写 API 档位名（照二代 thinkingLevelName）。
+        tickLabels: [for (final l in levels) l.effort],
         value: current.index,
         offStop: true, // 第一档「关闭」时进度条收起
         onChanged: (i) => onChanged(levels[i.clamp(0, levels.length - 1)]),
