@@ -450,26 +450,27 @@ class _TerminalPageState extends State<TerminalPage> {
       elevation: 0,
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
+      toolbarHeight: 52,
       leading: widget.onBack == null
           ? null
-          : IconButton(
-              onPressed: widget.onBack,
-              icon: const Icon(Icons.arrow_back, size: 20),
-              color: TermColors.fg,
+          : _TermIconButton(
+              icon: Icons.arrow_back,
+              tooltip: '返回',
+              onTap: widget.onBack!,
             ),
-      titleSpacing: widget.onBack == null ? 16 : 0,
+      titleSpacing: widget.onBack == null ? 16 : 4,
       title: Row(
         children: [
           _stateDot(),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Flexible(
             child: Text(
               widget.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
                 color: TermColors.fg,
               ),
             ),
@@ -477,138 +478,174 @@ class _TerminalPageState extends State<TerminalPage> {
         ],
       ),
       actions: [
-        if (_persistent)
-          IconButton(
-            onPressed: _restartShell,
-            icon: const Icon(Icons.refresh, size: 18),
-            color: TermColors.muted,
-            tooltip: '重启终端（常驻 shell 重开）',
+        // 【2026-12-10 Q 风格重做】按钮统一圆角胶囊 + 规范间距，
+        // 字号控制合并成一个 pill（− 13 +），不再让数字裸奔。
+        if (_persistent) ...[
+          _TermIconButton(
+            icon: Icons.refresh,
+            tooltip: '重启终端',
+            onTap: _restartShell,
           ),
-        if (_persistent)
-          IconButton(
-            onPressed: _sendCommandDialog,
-            icon: const Icon(Icons.send, size: 18),
-            color: TermColors.muted,
+          _TermIconButton(
+            icon: Icons.send_outlined,
             tooltip: '发送命令',
+            onTap: _sendCommandDialog,
           ),
-        // 【2026-12-09 多窗口】会话切换/新建/关闭（仅 Android proot）。
+        ],
         if (_persistent && widget.proot != null)
-          PopupMenuButton<String>(
-            icon: Icon(Icons.tab_unselected, size: 18, color: TermColors.muted),
-            color: TermColors.chromeAlt,
+          _TermIconButton(
+            icon: Icons.tab_unselected,
             tooltip: '终端会话（当前：$_sessionId）',
-            onSelected: (v) {
-              if (v == '__new__') {
-                _createSession();
-              } else if (v.startsWith('__close__')) {
-                _closeSession(v.substring('__close__'.length));
-              } else {
-                _switchSession(v);
-              }
-            },
-            itemBuilder: (_) {
-              final ids = _sessionIds();
-              return <PopupMenuEntry<String>>[
-                const PopupMenuItem(
-                  value: '__new__',
-                  child: Row(children: [
-                    Icon(Icons.add, size: 16, color: TermColors.ok),
-                    SizedBox(width: 8),
-                    Text('新建窗口…', style: TextStyle(color: TermColors.fg)),
-                  ]),
-                ),
-                const PopupMenuDivider(),
-                ...ids.map((id) => PopupMenuItem<String>(
-                      value: id,
-                      child: Row(children: [
-                        Icon(
-                          id == _sessionId
-                              ? Icons.radio_button_checked
-                              : Icons.radio_button_unchecked,
-                          size: 15,
-                          color: id == _sessionId ? TermColors.ok : TermColors.muted,
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(id,
-                              style: TextStyle(
-                                  color: id == _sessionId
-                                      ? TermColors.ok
-                                      : TermColors.fg)),
-                        ),
-                        if (id != 'main')
-                          GestureDetector(
-                            onTap: () => Navigator.of(context).pop('__close__$id'),
-                            child: const Icon(Icons.close,
-                                size: 16, color: TermColors.danger),
-                          ),
-                      ]),
-                    )),
-              ];
-            },
+            onTap: () => _showSessionMenu(),
           ),
-        // 【字号可调】xterm 版恢复字号控制。
-        IconButton(
-          onPressed: () {
+        // 字号 pill
+        _fontSizePill(),
+        _TermIconButton(
+          icon: Icons.more_horiz,
+          tooltip: '更多',
+          onTap: _showMoreMenu,
+        ),
+        const SizedBox(width: 6),
+      ],
+    );
+  }
+
+  /// 字号控制胶囊：− 数字 +，一整块圆角底，替换原来裸奔的三个控件。
+  Widget _fontSizePill() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      decoration: BoxDecoration(
+        color: TermColors.key,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _pillStep(Icons.remove, () {
             final next = _fontSize - 1;
             if (next >= TerminalPrefs.minFontSize) {
               setState(() => _fontSize = next);
               TerminalPrefs.saveFontSize(next);
             }
-          },
-          icon: const Icon(Icons.text_decrease, size: 18),
-          color: TermColors.muted,
-          tooltip: '缩小字号',
-        ),
-        Text(
-          '$_fontSize',
-          style: const TextStyle(fontSize: 11, color: TermColors.muted),
-        ),
-        IconButton(
-          onPressed: () {
+          }),
+          SizedBox(
+            width: 22,
+            child: Text('$_fontSize',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    fontSize: 11, color: TermColors.fg, fontWeight: FontWeight.w600)),
+          ),
+          _pillStep(Icons.add, () {
             final next = _fontSize + 1;
             if (next <= TerminalPrefs.maxFontSize) {
               setState(() => _fontSize = next);
               TerminalPrefs.saveFontSize(next);
             }
-          },
-          icon: const Icon(Icons.text_increase, size: 18),
-          color: TermColors.muted,
-          tooltip: '放大字号',
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _pillStep(IconData icon, VoidCallback onTap) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Icon(icon, size: 14, color: TermColors.muted),
         ),
-        PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert, size: 18),
-          color: TermColors.chromeAlt,
-          onSelected: (v) {
-            switch (v) {
-              case 'copy':
-                _copyAll();
-                break;
-              case 'clear':
-                _terminal.buffer.clear();
-                break;
-              case 'interrupt':
-                _onCtrlC();
-                break;
-            }
-          },
-          itemBuilder: (_) => const [
-            PopupMenuItem(
-              value: 'copy',
-              child: Text('复制全部', style: TextStyle(color: TermColors.fg)),
-            ),
-            PopupMenuItem(
-              value: 'clear',
-              child: Text('清空屏幕', style: TextStyle(color: TermColors.fg)),
-            ),
-            PopupMenuItem(
-              value: 'interrupt',
-              child: Text('中断 (^C)', style: TextStyle(color: TermColors.danger)),
-            ),
-          ],
+      );
+
+  /// 会话菜单（从锚点 icon 位置弹出）。
+  void _showSessionMenu() {
+    final ids = _sessionIds();
+    showMenu<String>(
+      context: context,
+      color: TermColors.chromeAlt,
+      position: RelativeRect.fromLTRB(
+        MediaQuery.of(context).size.width - 200, 56, 8, 0),
+      items: <PopupMenuEntry<String>>[
+        const PopupMenuItem(
+          value: '__new__',
+          child: Row(children: [
+            Icon(Icons.add, size: 16, color: TermColors.ok),
+            SizedBox(width: 8),
+            Text('新建窗口…', style: TextStyle(color: TermColors.fg)),
+          ]),
+        ),
+        const PopupMenuDivider(),
+        ...ids.map((id) => PopupMenuItem<String>(
+              value: id,
+              child: Row(children: [
+                Icon(
+                  id == _sessionId
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 15,
+                  color: id == _sessionId ? TermColors.ok : TermColors.muted,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(id,
+                      style: TextStyle(
+                          color: id == _sessionId
+                              ? TermColors.ok
+                              : TermColors.fg)),
+                ),
+                if (id != 'main')
+                  GestureDetector(
+                    onTap: () => Navigator.of(context).pop('__close__$id'),
+                    child: const Icon(Icons.close,
+                        size: 16, color: TermColors.danger),
+                  ),
+              ]),
+            )),
+      ],
+    ).then((v) {
+      if (v == null) return;
+      if (v == '__new__') {
+        _createSession();
+      } else if (v.startsWith('__close__')) {
+        _closeSession(v.substring('__close__'.length));
+      } else {
+        _switchSession(v);
+      }
+    });
+  }
+
+  /// 更多菜单。
+  void _showMoreMenu() {
+    showMenu<String>(
+      context: context,
+      color: TermColors.chromeAlt,
+      position: RelativeRect.fromLTRB(
+        MediaQuery.of(context).size.width - 160, 56, 8, 0),
+      items: const <PopupMenuEntry<String>>[
+        PopupMenuItem(
+          value: 'copy',
+          child: Text('复制全部', style: TextStyle(color: TermColors.fg)),
+        ),
+        PopupMenuItem(
+          value: 'clear',
+          child: Text('清空屏幕', style: TextStyle(color: TermColors.fg)),
+        ),
+        PopupMenuItem(
+          value: 'interrupt',
+          child: Text('中断 (^C)', style: TextStyle(color: TermColors.danger)),
         ),
       ],
-    );
+    ).then((v) {
+      if (v == null) return;
+      switch (v) {
+        case 'copy':
+          _copyAll();
+        case 'clear':
+          _terminal.buffer.clear();
+        case 'interrupt':
+          _onCtrlC();
+      }
+    });
   }
 
   /// 状态点：运行中绿、启动中黄、出错红。
@@ -628,9 +665,61 @@ class _TerminalPageState extends State<TerminalPage> {
         c = TermColors.hint;
     }
     return Container(
-      width: 6,
-      height: 6,
-      decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(
+        color: c,
+        shape: BoxShape.circle,
+        boxShadow: [BoxShadow(color: c.withValues(alpha: 0.5), blurRadius: 6)],
+      ),
+    );
+  }
+}
+
+/// 终端顶栏圆角胶囊按钮（Q 风格）——替换原生 IconButton 的扁平圆点触摸区。
+/// 深色终端色板 + 圆角底，按下有缩放反馈，跟全局 Q 弹风格一致。
+class _TermIconButton extends StatefulWidget {
+  const _TermIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_TermIconButton> createState() => _TermIconButtonState();
+}
+
+class _TermIconButtonState extends State<_TermIconButton> {
+  bool _pressed = false;
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: _pressed ? 0.9 : 1.0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
+          child: Container(
+            width: 34,
+            height: 34,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              color: _pressed ? TermColors.keyActive.withValues(alpha: 0.35) : TermColors.key,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(widget.icon, size: 17, color: TermColors.fg),
+          ),
+        ),
+      ),
     );
   }
 }

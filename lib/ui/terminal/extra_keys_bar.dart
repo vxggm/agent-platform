@@ -145,19 +145,27 @@ class _ExtraKeysBarState extends State<ExtraKeysBar> {
   Widget build(BuildContext context) {
     return Container(
       color: TermColors.chrome,
+      padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 顶部分隔线
-          Container(height: 1, color: TermColors.chromeAlt),
+          // 顶部分隔线（改成柔和的渐变感细线）
+          Container(
+            height: 1,
+            color: TermColors.key.withValues(alpha: 0.7),
+          ),
+          const SizedBox(height: 4),
           for (final row in kExtraKeyMatrix)
-            SizedBox(
-              height: TermMetrics.extraKeyHeight,
-              child: Row(
-                children: [
-                  for (final key in row)
-                    Expanded(child: _keyButton(key)),
-                ],
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: SizedBox(
+                height: TermMetrics.extraKeyHeight - 5,
+                child: Row(
+                  children: [
+                    for (final key in row)
+                      Expanded(child: _keyButton(key)),
+                  ],
+                ),
               ),
             ),
         ],
@@ -173,29 +181,43 @@ class _ExtraKeysBarState extends State<ExtraKeysBar> {
     final label = kExtraKeyDisplay[key] ?? key;
     final color = active ? TermColors.keyActive : TermColors.keyText;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        // 触感反馈：原版是 HapticFeedbackConstants.KEYBOARD_TAP
-        Feedback.forTap(context);
-        if (isCtrl) {
-          _toggleCtrl();
-        } else if (isAlt) {
-          _toggleAlt();
-        } else {
-          _press(key);
-        }
-      },
-      onLongPress: kRepetitiveKeys.contains(key) ? () => _press(key) : null,
-      child: Center(
-        child: Text(
-          label,
-          // 原版 isAllCaps = true；中英混排时对符号无影响，对 ctrl/alt 已是大写
-          style: TextStyle(
-            fontSize: 11,
-            height: 1,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: color,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          // 触感反馈：原版是 HapticFeedbackConstants.KEYBOARD_TAP
+          Feedback.forTap(context);
+          if (isCtrl) {
+            _toggleCtrl();
+          } else if (isAlt) {
+            _toggleAlt();
+          } else {
+            _press(key);
+          }
+        },
+        onLongPress: kRepetitiveKeys.contains(key) ? () => _press(key) : null,
+        child: Container(
+          decoration: BoxDecoration(
+            color: active
+                ? TermColors.keyActive.withValues(alpha: 0.8)
+                : TermColors.key.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(8),
+            border: active
+                ? Border.all(color: TermColors.keyActive, width: 1)
+                : null,
+          ),
+          child: Center(
+            child: Text(
+              label,
+              // 原版 isAllCaps = true；中英混排时对符号无影响，对 ctrl/alt 已是大写
+              style: TextStyle(
+                fontSize: 11,
+                height: 1,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? Colors.white : color,
+              ),
+            ),
           ),
         ),
       ),
