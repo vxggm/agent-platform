@@ -74,7 +74,7 @@ class _BackgroundSettingsPageState extends State<BackgroundSettingsPage> {
                       color: _cfg.type == t.$1 ? AColors.accent : AColors.ink,
                       fontWeight: _cfg.type == t.$1 ? FontWeight.w600 : FontWeight.normal)),
                   trailing: _cfg.type == t.$1
-                      ? const Icon(Icons.check, size: 18, color: AColors.accent)
+                      ? Icon(Icons.check, size: 18, color: AColors.accent)
                       : null,
                   onTap: () {
                     if (t.$1 == ChatBackgroundType.image || t.$1 == ChatBackgroundType.video) {

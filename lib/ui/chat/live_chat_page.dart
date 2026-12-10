@@ -2101,8 +2101,8 @@ class _PlanPopupBody extends StatelessWidget {
                 InkWell(
                   onTap: _close,
                   borderRadius: BorderRadius.circular(999),
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
                     child: Icon(Icons.close, size: 16, color: AColors.muted),
                   ),
                 ),

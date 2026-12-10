@@ -236,7 +236,7 @@ class _AnimatedBgPainter extends CustomPainter {
     );
   }
 
-  void _aurora(Canvas c, Size size) {
+  void _aurora(Canvas c, Size size, double tt) {
     final w = size.width, h = size.height, r = w * 0.9;
     final a1 = (math.sin(tt * 2 * math.pi) * 0.5 + 0.5);
     final a2 = (math.cos(tt * 2 * math.pi) * 0.5 + 0.5);
@@ -246,15 +246,17 @@ class _AnimatedBgPainter extends CustomPainter {
     _blob(c, w * (0.45 + 0.25 * a3), h * (0.85 - 0.20 * a1), _teal, 0.22, r * 0.8);
   }
 
-  void _mesh(Canvas c, Size size) {
+  void _mesh(Canvas c, Size size, double tt) {
     final shift = tt * 2 * math.pi;
-    final start = Offset(
-      size.width * (0.5 + 0.4 * math.cos(shift)),
-      size.height * (0.2 + 0.3 * math.sin(shift)),
+    // LinearGradient.begin/end 要 AlignmentGeometry（-1..1），不是像素 Offset。
+    // 把一代的 0..1 位置换算到 -1..1。
+    final start = Alignment(
+      (0.4 * math.cos(shift)),
+      (-0.6 + 0.6 * math.sin(shift)),
     );
-    final end = Offset(
-      size.width * (0.5 - 0.4 * math.cos(shift)),
-      size.height * (0.8 - 0.3 * math.sin(shift)),
+    final end = Alignment(
+      (-0.4 * math.cos(shift)),
+      (0.6 - 0.6 * math.sin(shift)),
     );
     c.drawRect(
       Offset.zero & size,
@@ -271,7 +273,7 @@ class _AnimatedBgPainter extends CustomPainter {
     );
   }
 
-  void _waves(Canvas c, Size size) {
+  void _waves(Canvas c, Size size, double tt) {
     final cx = size.width / 2, cy = size.height * 0.42;
     final maxR = size.width * 0.85;
     for (var i = 0; i < 3; i++) {
@@ -286,7 +288,7 @@ class _AnimatedBgPainter extends CustomPainter {
     }
   }
 
-  void _grid(Canvas c, Size size) {
+  void _grid(Canvas c, Size size, double tt) {
     final w = size.width, h = size.height, horizon = h * 0.35;
     final line = Paint()
       ..color = _accent.withValues(alpha: 0.10)
@@ -306,7 +308,7 @@ class _AnimatedBgPainter extends CustomPainter {
     }
   }
 
-  void _orbs(Canvas c, Size size) {
+  void _orbs(Canvas c, Size size, double tt) {
     final colors = [_accent, _violet, _teal, _pink, _amber];
     final w = size.width, h = size.height, angle = tt * 2 * math.pi;
     for (var i = 0; i < colors.length; i++) {

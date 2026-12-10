@@ -313,11 +313,10 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
       ),
     );
   }
-}
 
-// ============================================================
-// 顶部会话概览 + 上下文圆环 + 压缩阈值（照二代 _ChatSessionSummarySection）
-// ============================================================
+  // ============================================================
+  // 顶部会话概览 + 上下文圆环 + 压缩阈值（照二代 _ChatSessionSummarySection）
+  // ============================================================
 
 /// 上下文圆环 row：圆形进度条 + 占用百分比 + 上限 label，点一下展开阈值编辑。
 Widget _buildContextSection() {
@@ -500,6 +499,7 @@ Future<void> _saveMax() async {
   ScaffoldMessenger.of(context).showSnackBar(
     const SnackBar(content: Text('上下文上限已保存')),
   );
+  }
 }
 
 // ============================================================
