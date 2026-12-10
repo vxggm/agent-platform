@@ -29,7 +29,7 @@ class ChatBackgroundStore {
       videoPath: sp.getString(_kVideo) ?? '',
       videoVolume: sp.getInt(_kVolume) ?? 0,
       speed: sp.getDouble(_kSpeed) ?? 1.0,
-      dim: sp.getDouble(_kDim) ?? 0.25,
+      dim: sp.getDouble(_kDim) ?? 0.0,
     );
   }
 

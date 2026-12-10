@@ -27,7 +27,7 @@ class ChatBackgroundConfig {
     this.videoPath = '',
     this.videoVolume = 0,
     this.speed = 1.0,
-    this.dim = 0.25,
+    this.dim = 0.0,
   });
 
   final ChatBackgroundType type;
@@ -149,6 +149,14 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
   @override
   Widget build(BuildContext context) {
     final cfg = widget.config;
+    // 【关键】无背景时直接返回空，让 Scaffold 自己的 backgroundColor 生效。
+    // 之前这里铺了一层 AColors.paper + 默认 25% 黑遮罩，深色模式下就是
+    // 「墨镜滤镜」的根因 —— 主人看到的黑层就是它。
+    if (cfg.type == ChatBackgroundType.none) {
+      return const SizedBox.expand();
+    }
+
+    // 有背景内容才铺底 + 画内容 + 叠遮罩。
     final bg = AColors.paper;
     return IgnorePointer(
       child: Stack(
