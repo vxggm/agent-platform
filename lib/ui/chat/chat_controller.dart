@@ -23,8 +23,11 @@ import '../../agent/tool_protocol.dart';
 import '../../agent/tool_registry.dart';
 import '../../ai/ai_client.dart';
 import '../../ai/message_accumulator.dart';
+import '../../ai/context_compressor.dart';
 import '../../ai/title_generator.dart';
 import '../../ai/models.dart';
+import '../../data/context_budget.dart';
+import '../../data/app_log.dart';
 import '../../data/session_store.dart';
 import '../../data/workspace_store.dart';
 
@@ -1241,6 +1244,35 @@ Rules:
   ///   所有轮次追加进**同一条** assistant 消息（一代 allParts 语义）。
   ///
   /// 【历史如何喂给模型】
+  /// 【2026-12-11 上下文压缩】用同一套 AI 客户端把历史总结成摘要。
+  /// 复用 _client.stream（不新开连接逻辑），只收集 TextDelta 文本。
+  /// 压缩请求用最简 config：关掉工具/思考，避免模型又去调工具或写思考。
+  Future<String?> _summarizeForCompression(String prompt) async {
+    try {
+      // 压缩请求：关思考即可（stream 路径本身不带 tools，无需额外关）。
+      final cfg = buildConfigWithWorkspace().copyWith(
+        reasoningEffort: null,
+        maxTokens: 1024, // 摘要不需要长输出
+      );
+      final messages = <UIMessage>[
+        UIMessage(role: MessageRole.user, parts: [TextPart(prompt)]),
+      ];
+      final sb = StringBuffer();
+      await for (final chunk in _client.stream(messages, cfg)) {
+        if (chunk is TextDelta) {
+          sb.write(chunk.text);
+        } else if (chunk is Finish) {
+          break;
+        }
+        // stream 的异常走外层 catch，没有 ErrorChunk 类型。
+      }
+      final out = sb.toString().trim();
+      return out.isEmpty ? null : out;
+    } catch (_) {
+      return null;
+    }
+  }
+
   ///   AgentLoop 内部维护自己的 messages（OpenAI 侧协议无关结构），
   ///   首轮把会话历史转成 [{role, content}] 灌进去；工具轮由 loop 自己追加。
   Future<void> _startAgentTurn(ToolRegistry registry) async {
@@ -1314,6 +1346,31 @@ Rules:
           ..._toWireMessages(m, includeImages: false),
     ];
 
+    // 【2026-12-11 上下文压缩】真正执行：超阈值调 AI 总结历史。
+    // 之前 context_budget.dart 只有 UI 读、发送链路没接 → 压缩是摆设。
+    // 总开关 = ContextPrefs.ratio；null = 彻底关闭压缩。
+    List<Map<String, dynamic>> effectiveHistory = history;
+    try {
+      final maxTokens = await ContextPrefs.loadMaxTokens();
+      final ratio = await ContextPrefs.loadRatio();
+      final revertible = await ContextPrefs.loadRevertible();
+      final result = await ContextCompressor.compress(
+        msgs: history,
+        maxTokens: maxTokens,
+        ratio: ratio,
+        revertible: revertible,
+        summarize: _summarizeForCompression,
+      );
+      effectiveHistory = result.messages;
+      if (result.compressed) {
+        appLog.i('context',
+            '已压缩上下文：省约 ${result.savedTokens} tokens，保留最近原文');
+      }
+    } catch (e) {
+      // 压缩失败绝不影响正常对话
+      appLog.w('context', '压缩跳过：$e');
+    }
+
     final loop = AgentLoop(
       registry: registry,
       wire: _wireOf(config.kind),
@@ -1335,7 +1392,8 @@ Rules:
       },
     );
     // 首轮历史灌入（loop.run 只追加 user 消息，历史先手动铺）
-    for (final m in history) {
+    // 用 effectiveHistory（压缩后的），不是原始 history。
+    for (final m in effectiveHistory) {
       loop.messages.add(m);
     }
     _agentLoop = loop;

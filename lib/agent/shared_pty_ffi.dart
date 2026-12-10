@@ -211,8 +211,14 @@ class SharedTerminal implements TerminalExecutor {
   ///   调用方（PersistentShell）持有返回的 PtySession 直到主动 restart。
   ///
   /// 返回 null = 启动器未注入 / pty 开失败。
-  PtySession? spawnInteractive({int cols = 80, int rows = 24}) {
-    final mk = _launcher;
+  PtySession? spawnInteractive({
+    int cols = 80,
+    int rows = 24,
+    TerminalLauncher Function(String command)? launcherOverride,
+  }) {
+    // 【B 方案】每个窗口可绑自己的系统：传了 override 就用它（含不同 rootfs），
+    // 否则退回全局 launcher（兼容旧调用点 / 默认系统）。
+    final mk = launcherOverride ?? _launcher;
     if (mk == null) return null;
     final TerminalLauncher l;
     try {

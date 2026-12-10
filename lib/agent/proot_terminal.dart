@@ -224,18 +224,36 @@ class ProotTerminal implements TerminalExecutor {
   ///
   /// 【脚本参数顺序（照一代）】
   ///   init-sandbox.sh <PREFIX> <ROOTFS_DIR> <NATIVE_LIB_DIR> [PROJECT_DIR] [cmd...]
-  TerminalLauncher _launchViaSandboxScript(String command) {
+  TerminalLauncher _launchViaSandboxScript(String command) =>
+    _launchForRootfs(resolvedRootfs, command);
+
+  /// 【B 方案公开入口】给指定 rootfs 生成 launcher（每个窗口绑自己的系统）。
+  /// PersistentShell.createSession 传这个给 SharedTerminal.spawnInteractive。
+  TerminalLauncher Function(String command) launcherFor(String rootfs) =>
+      (command) => _launchForRootfs(rootfs, command);
+
+  /// 【B 方案】按指定 rootfs 生成 launcher（每个窗口绑自己的系统）。
+  /// 与 [_launchViaSandboxScript] 唯一的区别是 ROOTFS_DIR / PREFIX / _base 用传入值。
+  TerminalLauncher _launchForRootfs(String rootfs, String command) {
     final script = _sandboxScriptPath;
     final nativeDir = File(prootPath).parent.path;
+    final base = File(rootfs).parent.path;
+    final prefixDir = '$base/sandbox';
+    final tmpDir = '$base/tmp';
+    final shmDir = '$base/shm';
     // 【2026-12-06 修「常驻 shell 起不来（只回显不执行）」】
     //   init-sandbox.sh 用 `$# -eq 0` 判定交互模式：**空字符串也算 1 个
     //   参数**，走了命令分支 `eval ""` → 立即退出 → pty 里没有 shell，
     //   只剩内核回显（写什么回什么），AI 看到的全是命令原文。
     //   交互模式必须**完全省略第 6 个参数**。
+    // 【B 方案】每个窗口的系统目录各带各的 tmp/shm，不能共用默认系统那套。
+    // 脚本从 PREFIX 派生的运行时目录都跟着走。
+    Directory(tmpDir).createSync(recursive: true);
+    Directory(shmDir).createSync(recursive: true);
     final args = <String>[
       script,
-      _prefixDir,        // PREFIX：可写临时区
-      resolvedRootfs,    // ROOTFS_DIR
+      prefixDir,         // PREFIX：可写临时区（跟随本窗口系统）
+      rootfs,            // ROOTFS_DIR（本窗口绑定的系统）
       nativeDir,         // NATIVE_LIB_DIR（proot 就在这里）
       _projectDirOrDefault, // PROJECT_DIR（会话工作区，bind 进容器）
       // 【2026-12-09】第 5 个参数：toolchain 真路径（脚本 bind 到 /toolchain）
@@ -287,7 +305,7 @@ class ProotTerminal implements TerminalExecutor {
   ///
   ///   【规矩（照一代）】每次改 assets/sandbox/init-sandbox.sh，
   ///   必须同步 +1 下面的 INIT_SCRIPT_VERSION。版本不一致时覆盖重释放。
-  static const int INIT_SCRIPT_VERSION = 4; // 12-09: /toolchain bind + JRE lib 递归查找
+  static const int INIT_SCRIPT_VERSION = 5; // 12-11: 补 /proc bind（容器内可读进程信息）
 
   /// 【把 init-sandbox.sh 从 assets 释放到磁盘（幂等 + 版本感知）】
   ///

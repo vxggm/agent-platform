@@ -66,6 +66,7 @@ import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
 import 'ui/pages/mcp_settings_page.dart';
 import 'agent/mcp_market.dart';
+import 'agent/distro_manager.dart';
 import 'ui/pages/memory_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
@@ -693,8 +694,10 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     try {
       final support = await getApplicationSupportDirectory();
       await MemoryStore.instance.init(support.path);
+      // 【2026-12-11】多系统管理：初始化 systems/ 根 + 旧单 rootfs 迁移。
+      await DistroManager.instance.init(support.path);
     } catch (e) {
-      appLog.w('agent', '记忆存储初始化失败：$e');
+      appLog.w('agent', '记忆/多系统初始化失败：$e');
     }
     final cfg = await ConfigStore.load();
     final skipped = await ConfigStore.loadSkipped();
@@ -826,10 +829,17 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
       final support = await getApplicationSupportDirectory();
 
       // ---- 三件不同的事，别混 ----
-      //   ① rootfs：全局共享一份（系统底座，177MB 只装一次）
+      //   ① rootfs：多系统并存，新建会话用 DistroManager 默认系统；
+      //      没有默认/未安装时回退到「下载环境」那份老 rootfs。
       //   ② toolchain：第二全局共享目录（编译工具，所有对话共用）
       //   ③ workspace：每个对话一个（项目文件，彼此隔离）
-      final rootfs = CocoonEnvCatalog.globalRootfsDir(support.path);
+      String rootfs = CocoonEnvCatalog.globalRootfsDir(support.path);
+      try {
+        final dm = DistroManager.instance;
+        if (dm.isReady && await dm.defaultInstalled()) {
+          rootfs = await dm.defaultRootfsPath();
+        }
+      } catch (_) {}
       // Android 工具链固定 appSupport；桌面探测可写持久目录（不放 temp）
       final isAndroid =
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android;

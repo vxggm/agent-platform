@@ -102,6 +102,10 @@ ARGS="$ARGS -b /dev"
 ARGS="$ARGS -b /data"
 ARGS="$ARGS -b /dev/urandom:/dev/random"
 ARGS="$ARGS -b /sys"
+# 【2026-12-11】补 /proc 映射：容器内程序要读 /proc/self/*、
+# /proc/cpuinfo、/proc/meminfo，rootfs 里的空 proc 目录毫无意义。
+# 不 bind 的话 ps/top/很多语言运行时拿不到进程信息。
+ARGS="$ARGS -b /proc"
 # User storage: resolve the real mount path (e.g. /storage/emulated/0) so the
 # bind is not defeated by the /sdcard symlink on some ROMs.
 for user_mnt in /sdcard /storage; do

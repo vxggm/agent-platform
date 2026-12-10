@@ -1,0 +1,172 @@
+// 上下文压缩器 —— 真正执行"总结历史 + 可退回压缩"的服务。
+//
+// 【为什么单独一个文件】context_budget.dart 只有配置 + 提示词，
+// 之前**从没被发送链路调用**，所以 UI 上圆环在转、压缩永远不发生。
+// 这里补上真正执行：估算 token → 超阈值调 AI 总结 → 生成压缩边界消息。
+//
+// 【触发】由 ChatController 在组 history 时调用（发送前）。
+// 【可退回压缩】压缩后保留最近 N 条原文，不把整个会话都换掉。
+library;
+
+import '../data/context_budget.dart';
+
+/// 压缩结果。
+class CompressResult {
+  const CompressResult({
+    required this.messages,
+    required this.compressed,
+    required this.savedTokens,
+    this.checkpoint = '',
+  });
+
+  /// 处理后的 wire 消息数组（替换掉被压缩的旧消息）。
+  final List<Map<String, dynamic>> messages;
+
+  /// 是否真的压缩了。
+  final bool compressed;
+
+  /// 估算省下的 token。
+  final int savedTokens;
+
+  /// 生成的摘要（可退回时用得上）。
+  final String checkpoint;
+}
+
+/// 上下文压缩器。静态方法，无状态。
+class ContextCompressor {
+  ContextCompressor._();
+
+  /// 粗估 token 数（中英混合：中文约 1 字 1 token，英文约 4 字符 1 token）。
+  /// 不精确但够用于触发阈值判断。
+  static int estimateTokens(List<Map<String, dynamic>> msgs) {
+    var total = 0;
+    for (final m in msgs) {
+      final c = m['content'];
+      String text = '';
+      if (c is String) {
+        text = c;
+      } else if (c is List) {
+        for (final p in c) {
+          if (p is Map && p['type'] == 'text') text += '${p['text'] ?? ''}';
+          if (p is Map && p['type'] == 'image_url') {
+            total += 512; // 图片粗估
+          }
+        }
+      }
+      total += _textTokens(text);
+      total += 4; // role 等开销
+    }
+    return total;
+  }
+
+  static int _textTokens(String s) {
+    var tokens = 0;
+    var asciiRun = 0;
+    for (final r in s.runes) {
+      if (r < 128) {
+        asciiRun++;
+        if (asciiRun >= 4) {
+          tokens++;
+          asciiRun = 0;
+        }
+      } else {
+        if (asciiRun > 0) {
+          tokens++;
+          asciiRun = 0;
+        }
+        tokens++; // 中日韩等按 1 字 1 token 粗估
+      }
+    }
+    if (asciiRun > 0) tokens++;
+    return tokens;
+  }
+
+  /// 判断是否需要压缩。
+  /// [maxTokens] 模型上下文上限；[ratio] 压缩阈值（null = 关闭压缩）。
+  static bool shouldCompress({
+    required List<Map<String, dynamic>> msgs,
+    required int maxTokens,
+    required double? ratio,
+  }) {
+    // 【总开关】ratio == null → 压缩彻底关闭（UI 上关掉压缩阈值就是这个）。
+    if (ratio == null) return false;
+    final budget = resolveBudget(maxTokens, ratio);
+    if (!budget.hasLimit) return false;
+    final used = estimateTokens(msgs);
+    return used >= budget.effectiveLimit;
+  }
+
+  /// 执行压缩：把 [msgs] 中较早的消息交给 [summarize] 回调总结，
+  /// 用一条 system 摘要消息替换它们，保留最近 [keepRecent] 条原文（可退回压缩）。
+  ///
+  /// [summarize] 由调用方提供（它有 AiClient），输入=要总结的历史文本，输出=摘要。
+  /// 返回 null / 抛错 → 不压缩，原样返回（压缩失败绝不能破坏对话）。
+  static Future<CompressResult> compress({
+    required List<Map<String, dynamic>> msgs,
+    required int maxTokens,
+    required double? ratio,
+    required bool revertible,
+    required Future<String?> Function(String historyText) summarize,
+    int keepRecent = 6,
+  }) async {
+    final should = shouldCompress(msgs: msgs, maxTokens: maxTokens, ratio: ratio);
+    if (!should) {
+      return CompressResult(
+          messages: msgs, compressed: false, savedTokens: 0);
+    }
+
+    // 保留最近 N 条（可退回压缩），只压缩前面的老消息。
+    final keep = revertible ? keepRecent : 2;
+    if (msgs.length <= keep + 2) {
+      return CompressResult(
+          messages: msgs, compressed: false, savedTokens: 0);
+    }
+    final splitAt = msgs.length - keep;
+    final toSummarize = msgs.sublist(0, splitAt);
+    final recent = msgs.sublist(splitAt);
+
+    final historyText = toSummarize.map((m) {
+      final role = m['role'] ?? 'unknown';
+      final c = m['content'];
+      final text = c is String
+          ? c
+          : (c is List
+              ? c
+                  .whereType<Map>()
+                  .where((p) => p['type'] == 'text')
+                  .map((p) => p['text'] ?? '')
+                  .join(' ')
+              : '$c');
+      return '[$role] $text';
+    }).join('\n\n');
+
+    final before = estimateTokens(toSummarize);
+    try {
+      final summary = await summarize(
+        '${kSummaryContinuationZh}\n\n---\n\n$historyText',
+      );
+      if (summary == null || summary.trim().isEmpty) {
+        return CompressResult(
+            messages: msgs, compressed: false, savedTokens: 0);
+      }
+
+      // 卷首检查点消息（照二代 BOUNDARY_WRAPPER 语义）。
+      final checkpointMsg = <String, dynamic>{
+        'role': 'system',
+        'content': '[上下文检查点 — 以下是被压缩的更早对话的摘要]\n$summary',
+      };
+      final out = <Map<String, dynamic>>[checkpointMsg, ...recent];
+      final after = estimateTokens(out);
+      return CompressResult(
+        messages: out,
+        compressed: true,
+        savedTokens: before > after ? before - after : 0,
+        checkpoint: summary,
+      );
+    } catch (_) {
+      // 压缩失败绝不破坏对话：原样返回。
+      return CompressResult(
+          messages: msgs, compressed: false, savedTokens: 0);
+    }
+  }
+}
