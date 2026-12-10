@@ -65,6 +65,7 @@ import 'ui/pages/forum_page.dart';
 import 'ui/pages/home_page.dart';
 import 'ui/pages/market_page.dart';
 import 'ui/pages/mcp_settings_page.dart';
+import 'agent/mcp_market.dart';
 import 'ui/pages/memory_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
@@ -246,6 +247,11 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
 
   /// 当前激活方案名（同步缓存，给同步 builder 传给配置页读回多模型）。
   String? _activeProfileName;
+
+  /// 【2026-12-10】从方案管理点「编辑」时暂存的目标方案。
+  /// 非 null 时 aiConfig builder 读它而不是全局 _config —— 修「点任何方案都进同一份」。
+  /// 编辑保存 / 进出配置页后清掉，避免影响普通「新建渠道」入口。
+  ProviderProfile? _editingProfile;
 
   /// 用户是否点了「跳过」。跳过时即便没配置也进对话页，
   /// 只是顶部会提示去配置，发送时会报「未配置」。
@@ -1467,18 +1473,27 @@ final picked = await showModelSelectorSheet(
       builder: (context, route, openSidebar) {
         switch (route) {
           // ---------------- AI 配置 ----------------
-          case AppRoute.aiConfig:
+          case AppRoute.aiConfig: {
+            // 【2026-12-10 修中型 bug】从方案管理进来时读选中的方案，
+            // 否则退回全局 _config（普通「新建渠道」入口）。
+            final edit = _editingProfile;
+            final cfgForEdit = edit?.config ?? _config;
             return AiConfigPage(
-              initialKind: _config?.kind ?? ProviderKind.openaiChat,
-              initialBaseUrl: _config?.baseUrl ?? '',
-              initialApiKey: _config?.apiKey ?? '',
-              initialModel: _config?.model ?? '',
-              // 【照二代】编辑已有方案时传名字，配置页据此读回该方案的全部模型。
-              profileName: _activeProfileName,
-              onBack: () => _shellKey.currentState?.pop(),
+              initialKind: cfgForEdit?.kind ?? ProviderKind.openaiChat,
+              initialBaseUrl: cfgForEdit?.baseUrl ?? '',
+              initialApiKey: cfgForEdit?.apiKey ?? '',
+              initialModel: cfgForEdit?.model ?? '',
+              // 编辑已有方案：名字 + 全部模型都来自选中方案，不再读全局。
+              profileName: edit?.name ?? _activeProfileName,
+              initialModels: edit?.models ?? const <ModelProfile>[],
+              onBack: () {
+                setState(() => _editingProfile = null); // 退出配置页清掉
+                _shellKey.currentState?.pop();
+              },
               // 「跳过」：不保存，直接进对话页（提示条会告诉用户还没配）
               onSkip: () {
                 setState(() {
+                  _editingProfile = null;
                   _skipped = true;
                   if (_chat == null) {
                     final next = ChatController(config: _emptyConfig);
@@ -1488,14 +1503,16 @@ final picked = await showModelSelectorSheet(
                 });
                 _goChat();
               },
-              onSaved: (cfg) {
-                _applyConfig(cfg);
-                // 【为什么不能 Navigator.maybePop()】
-                // AiConfigPage 是 AppShell 的「内嵌页」，不在 Navigator 路由栈里，
-                // maybePop 要么无效要么把整个 App 弹掉。必须走 AppShell 自己的栈。
-                _goChat();
-              },
+onSaved: (cfg) {
+                 setState(() => _editingProfile = null);
+                 _applyConfig(cfg);
+                 // 【为什么不能 Navigator.maybePop()】
+                 // AiConfigPage 是 AppShell 的「内嵌页」，不在 Navigator 路由栈里，
+                 // maybePop 要么无效要么把整个 App 弹掉。必须走 AppShell 自己的栈。
+                 _goChat();
+                },
             );
+          }
 
           // ---------------- 对话 ----------------
           case AppRoute.chat:
@@ -1722,6 +1739,11 @@ final picked = await showModelSelectorSheet(
               onBack: () => _shellKey.currentState?.pop(),
             );
 
+          // 【2026-12-10】侧栏「市场」入口 → 二代独有 MCP 市场。
+          // 个人页「应用市场」仍走 AppRoute.market（一代），互不影响。
+          case AppRoute.mcpMarket:
+            return const McpMarketPage();
+
           case AppRoute.files:
             return FilesPage(
               onBack: () => _shellKey.currentState?.pop(),
@@ -1777,8 +1799,9 @@ final picked = await showModelSelectorSheet(
             return ProfileManagePage(
               onBack: () => _shellKey.currentState?.pop(),
               onEditProfile: (p) async {
-                // 方案管理页的「编辑 / 新建」跳到配置页，
-                // 配置页保存时会写回同名方案（upsert），返回后自然刷新。
+                // 【2026-12-10 修中型 bug】必须把选中的 p 带给配置页，
+                // 不能只 push aiConfig 让它读全局 _config（那样所有方案都进同一份）。
+                setState(() => _editingProfile = p);
                 _pushRoute(AppRoute.aiConfig);
               },
             );

@@ -333,7 +333,8 @@ class SessionSidebar extends StatelessWidget {
                 onTap: onOpenForum,
               ),
               _FooterAction(
-                icon: Icons.storefront_outlined,
+                // 【2026-12-10】入口指向二代 MCP 市场，名字保持两字与其它一致。
+                icon: Icons.cable_outlined,
                 label: '市场',
                 onTap: onOpenMarket,
               ),

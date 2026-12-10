@@ -298,6 +298,13 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
     await _load();
   }
 
+  /// 【2026-12-10】直接切换某方案的当前模型（点卡片上的模型 chip）。
+  /// withCurrentModel 只改 config.model、不动 models 列表，写回后刷新。
+  Future<void> _switchModel(ProviderProfile p, ModelProfile m) async {
+    await ConfigStore.upsertProfile(p.withCurrentModel(m.id));
+    await _load();
+  }
+
   Future<void> _remove(ProviderProfile p) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -361,6 +368,9 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                 else
                   for (final p in _profiles) ...[
                     QCard(
+                      // 【2026-12-10】大卡片可点切换：点卡片=激活该方案，
+                      // 不再只有进编辑页一条路（下面「编辑」chip 才是编辑）。
+                      onTap: () => _activate(p),
                       padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -407,28 +417,40 @@ class _ProfileManagePageState extends State<ProfileManagePage> {
                               runSpacing: 6,
                               children: [
                                 for (final m in p.effectiveModels)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: m.id == p.config.model
-                                          ? AColors.accentSoft
-                                          : AColors.surfaceAlt,
-                                      borderRadius:
-                                          BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      m.displayName,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: m.id == p.config.model
-                                            ? FontWeight.w600
-                                            : FontWeight.normal,
+                                  GestureDetector(
+                                    // 【2026-12-10】点模型 chip 直接切换该方案的当前模型，
+                                    // 不用进编辑页。写回 models 列表持久化。
+                                    onTap: m.id == p.config.model
+                                        ? null
+                                        : () => _switchModel(p, m),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
                                         color: m.id == p.config.model
-                                            ? AColors.accent
-                                            : AColors.inkSoft,
+                                            ? AColors.accentSoft
+                                            : AColors.surfaceAlt,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: m.id == p.config.model
+                                            ? null
+                                            : Border.all(
+                                                color: AColors.line.withValues(
+                                                    alpha: 0.6)),
+                                      ),
+                                      child: Text(
+                                        m.displayName,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: m.id == p.config.model
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                          color: m.id == p.config.model
+                                              ? AColors.accent
+                                              : AColors.inkSoft,
+                                        ),
                                       ),
                                     ),
                                   ),

@@ -39,6 +39,7 @@ enum AppRoute {
   files('文件'),
   forum('论坛'),
   market('市场'),
+  mcpMarket('MCP市场'),
   profile('个人'),
   settings('设置'),
   aiConfig('AI 渠道'),
@@ -414,7 +415,7 @@ class AppShellState extends State<AppShell> {
       onOpenProfile: withAutoClose(() => _push(AppRoute.profile)),
       onOpenFiles: withAutoClose(() => _push(AppRoute.files)),
       onOpenForum: withAutoClose(() => _push(AppRoute.forum)),
-      onOpenMarket: withAutoClose(() => _push(AppRoute.market)),
+      onOpenMarket: withAutoClose(() => _push(AppRoute.mcpMarket)),
       onOpenSettings: withAutoClose(() => _push(AppRoute.settings)),
     );
   }

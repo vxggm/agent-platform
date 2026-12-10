@@ -159,16 +159,21 @@ class StreamMessageAccumulator {
         _notify();
 
       case ToolCallEnd(:final id):
+        // 【2026-12-10 修「假打勾」】ToolCallEnd 只是模型把调用参数吐完，
+        // 不代表工具真的执行完了（本地命令常常还在跑）。这里**不置 finishedAt**，
+        // 保留 running 态；真正的完成由 ToolCallOutput / completeTool /
+        // AgentToolEndEvent 回填 finishedAt 时才打勾。
+        // 只在这里补一次 startedAt 兜底（有些 provider 不发 ToolCallStart）。
         final t = _tools[id];
-        if (t != null && t.finishedAt == null) {
+        if (t != null && t.finishedAt == null && t.startedAt == null) {
           _tools[id] = ToolPart(
             toolCallId: t.toolCallId,
             toolName: t.toolName,
             input: t.input,
             output: t.output,
             approvalState: t.approvalState,
-            startedAt: t.startedAt,
-            finishedAt: DateTime.now(),
+            startedAt: DateTime.now(),
+            finishedAt: null, // 等真实结果
           );
         }
         _notify();
