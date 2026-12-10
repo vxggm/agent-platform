@@ -28,6 +28,7 @@ import 'agent/storage_permission.dart';
 import 'agent/desktop_shell_executor.dart';
 import 'ui/pages/terminal_settings_page.dart';
 import 'ui/pages/background_settings_page.dart';
+import 'ui/pages/system_manage_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -1623,6 +1624,8 @@ onSaved: (cfg) {
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
               // 【2026-12-09】内置服务：WorkBuddy 签到/用量/倍率
               onOpenBuiltinService: () => _pushRoute(AppRoute.builtinService),
+              // 【2026-12-11】系统管理：多 rootfs 切换/添加/删除
+              onOpenSystemManage: () => _pushRoute(AppRoute.systemManage),
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
@@ -1652,6 +1655,12 @@ onSaved: (cfg) {
           // ---------------- 内置服务 ----------------
           case AppRoute.builtinService:
             return BuiltinServicePage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 系统管理 ----------------
+          case AppRoute.systemManage:
+            return SystemManagePage(
               onBack: () => _shellKey.currentState?.pop(),
             );
 

@@ -48,6 +48,7 @@ enum AppRoute {
   postDetail('帖子详情'),
   profileManage('方案管理'),
   mcpSettings('MCP 服务'),
+  systemManage('系统管理'),
   memory('记忆'),
   wallet('钱包与卡密'),
   downloadEnv('下载环境'),

@@ -28,6 +28,7 @@ import 'package:flutter/foundation.dart';
 
 import 'mcp_client.dart';
 import 'memory_store.dart';
+import 'distro_manager.dart' show DistroManager, Distro;
 import 'proot_terminal.dart' show ProotTerminal;
 import 'persistent_shell.dart' show PersistentShell;
 import 'rootfs_doctor.dart';
@@ -169,6 +170,11 @@ class ToolRegistry {
       _specListFiles,
       _specGrepCode,
       _specPlan,
+      // 【2026-12-11】多系统管理：AI 可列/加/删系统、设默认系统。
+      _specListSystems,
+      _specAddSystem,
+      _specRemoveSystem,
+      _specSetDefaultSystem,
     ];
     // 【terminal 常驻注册（2026-12-04 主人定案）】
     //   旧逻辑：terminal?.isAvailable == false 时**完全不注册** →
@@ -280,6 +286,19 @@ class ToolRegistry {
             name: call.name,
             content: _planOp(a),
           );
+        // 【2026-12-11】多系统管理工具
+        case 'list_systems':
+          return ToolResult(
+            id: call.id, name: call.name, content: await _listSystems());
+        case 'add_system':
+          return ToolResult(
+            id: call.id, name: call.name, content: await _addSystemTool(a));
+        case 'remove_system':
+          return ToolResult(
+            id: call.id, name: call.name, content: await _removeSystemTool(a));
+        case 'set_default_system':
+          return ToolResult(
+            id: call.id, name: call.name, content: await _setDefaultSystemTool(a));
         case 'terminal':
           final t = terminal;
           // 【环境缺失给可执行指引，不再是干巴巴一层报错】
@@ -1136,6 +1155,70 @@ class ToolRegistry {
     }
   }
 
+  // ---------------- 多系统管理执行 ----------------
+
+  Future<String> _listSystems() async {
+    final dm = DistroManager.instance;
+    if (!dm.isReady) return '错误：系统管理器未初始化（重启 App 后再试）';
+    final def = await dm.defaultId();
+    final sb = StringBuffer('终端系统列表（默认=$def）：\n');
+    for (final d in await dm.all()) {
+      final installed = await dm.isInstalledAsync(d.id);
+      sb.writeln('- ${d.id} | ${d.label} | libc=${d.libc} arch=${d.arch}'
+          ' | ${installed ? '已安装' : '未安装'}${d.id == def ? ' | ★默认' : ''}'
+          '${d.builtin ? ' | 内置' : ''}');
+    }
+    sb.writeln('\n提示：切换系统=set_default_system(id) 只影响新会话；存量窗口不动。');
+    return sb.toString();
+  }
+
+  Future<String> _addSystemTool(Map<String, dynamic> a) async {
+    final dm = DistroManager.instance;
+    if (!dm.isReady) return '错误：系统管理器未初始化';
+    final label = '${a['label'] ?? ''}'.trim();
+    final url = '${a['url'] ?? ''}'.trim();
+    final absRoot = '${a['absRoot'] ?? ''}'.trim();
+    final desc = '${a['desc'] ?? ''}'.trim();
+    if (label.isEmpty) return '错误：需要 label';
+    try {
+      final d = await dm.addSystem(
+        label: label, url: url, absRoot: absRoot, desc: desc);
+      // url 系统只登记，真安装由下载页/用户触发；absRoot 系统直接可用
+      final installed = await dm.isInstalledAsync(d.id);
+      return '已登记系统：${d.id}（${d.label}，libc=${d.libc}，arch=${d.arch}，'
+          '${installed ? '可用' : '待下载安装'}）。'
+          '${url.isNotEmpty ? ' 下载地址已记录，请在设置→系统管理点安装。' : ''}';
+    } catch (e) {
+      return '添加失败：$e';
+    }
+  }
+
+  Future<String> _removeSystemTool(Map<String, dynamic> a) async {
+    final dm = DistroManager.instance;
+    if (!dm.isReady) return '错误：系统管理器未初始化';
+    final id = '${a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：需要 id（先 list_systems）';
+    try {
+      await dm.removeSystem(id);
+      return '已删除系统：$id';
+    } catch (e) {
+      return '删除失败：$e';
+    }
+  }
+
+  Future<String> _setDefaultSystemTool(Map<String, dynamic> a) async {
+    final dm = DistroManager.instance;
+    if (!dm.isReady) return '错误：系统管理器未初始化';
+    final id = '${a['id'] ?? ''}'.trim();
+    if (id.isEmpty) return '错误：需要 id（先 list_systems）';
+    try {
+      await dm.setDefault(id);
+      return '已设置默认系统：$id（只影响新会话，存量窗口不变）';
+    } catch (e) {
+      return '设置失败：$e';
+    }
+  }
+
   /// 把 items 里的一项（可能是 String，也可能是 {text,status} Map）转成标准 {id,text,status}。
   Map<String, String> _planItemFrom(int index, Object? raw) {
     if (raw is Map) {
@@ -1358,6 +1441,39 @@ static const _specPlan = ToolSpec(
     '{"type":"object","properties":{"source":{"type":"string"},'
         '"target":{"type":"string"},"type":{"type":"string"},'
         '"weight":{"type":"number"}},"required":["source","target"]}',
+  );
+
+  // ---- 多系统管理规格 ----
+  static const _specListSystems = ToolSpec(
+    'list_systems',
+    'List all terminal systems (builtin Debian glibc + Alpine musl + custom). '
+        'Shows id, label, libc (glibc/musl), arch, installed status and which is default. '
+        'Call this BEFORE add/remove/set_default to know valid ids.',
+    '{"type":"object","properties":{}}',
+  );
+  static const _specAddSystem = ToolSpec(
+    'add_system',
+    'Register a new terminal system. Provide EITHER url (a tar.gz/tar.xz/tar '
+        'download URL, downloaded+extracted into private dir) OR absRoot '
+        '(an existing absolute rootfs directory, e.g. user-supplied). '
+        'libc/arch are auto-detected after extraction.',
+    '{"type":"object","properties":{"label":{"type":"string"},'
+        '"url":{"type":"string"},"absRoot":{"type":"string"},'
+        '"desc":{"type":"string"}},"required":["label"]}',
+  );
+  static const _specRemoveSystem = ToolSpec(
+    'remove_system',
+    'Remove a custom (non-builtin) system by id. The default system falls back '
+        'to another installed one; existing terminal sessions are unaffected.',
+    '{"type":"object","properties":{"id":{"type":"string"}},'
+        '"required":["id"]}',
+  );
+  static const _specSetDefaultSystem = ToolSpec(
+    'set_default_system',
+    'Set the default system used by NEW sessions. Existing sessions keep their '
+        'own system (window-as-container semantics). The chosen system must be installed.',
+    '{"type":"object","properties":{"id":{"type":"string"}},'
+        '"required":["id"]}',
   );
 
   static const _specMcpList = ToolSpec(

@@ -35,6 +35,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenDownloadEnv,
     this.onOpenBuiltinService,
     this.onOpenBackground,
+    this.onOpenSystemManage,
     this.version = '6.0.0',
   });
 
@@ -52,6 +53,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenDownloadEnv;
   final VoidCallback? onOpenBuiltinService;
   final VoidCallback? onOpenBackground;
+  final VoidCallback? onOpenSystemManage;
   final String version;
 
   @override
@@ -75,6 +77,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenDownloadEnv => widget.onOpenDownloadEnv;
   VoidCallback? get onOpenBuiltinService => widget.onOpenBuiltinService;
   VoidCallback? get onOpenBackground => widget.onOpenBackground;
+  VoidCallback? get onOpenSystemManage => widget.onOpenSystemManage;
 
   bool _showOfficial = false;
 
@@ -275,6 +278,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     iconColor: AColors.success,
                     showArrow: true,
                     onTap: onOpenDownloadEnv,
+                  ),
+                  _divider(),
+                  QSettingRow(
+                    title: '系统管理',
+                    subtitle: '多 rootfs 切换 · Debian/Alpine/自定义 · AI 可增删',
+                    icon: Icons.account_tree_outlined,
+                    iconColor: AColors.violet,
+                    showArrow: true,
+                    onTap: onOpenSystemManage,
                   ),
                   _divider(),
                   QSettingRow(
