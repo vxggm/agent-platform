@@ -1520,9 +1520,12 @@ final picked = await showModelSelectorSheet(
               onOpenFiles: () => _pushRoute(AppRoute.files),
               onOpenMemory: () => _pushRoute(AppRoute.memory),
               onNewChat: _newSession,
-              // 【2026-12-10】对话动态/图片/视频背景。
-              background: ChatBackgroundView(
-                config: ChatBackgroundStore.instance.config,
+              // 【2026-12-10】对话动态/图片/视频背景：监听 store，设置后立即生效。
+              background: AnimatedBuilder(
+                animation: ChatBackgroundStore.instance,
+                builder: (_, __) => ChatBackgroundView(
+                  config: ChatBackgroundStore.instance.config,
+                ),
               ),
             );
 

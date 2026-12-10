@@ -92,7 +92,12 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
   @override
   void didUpdateWidget(covariant ChatBackgroundView old) {
     super.didUpdateWidget(old);
-    if (old.config.videoPath != widget.config.videoPath) _syncVideo();
+    if (old.config.videoPath != widget.config.videoPath) {
+      // 换了视频文件：先销毁旧的再重建，否则旧 controller 会挡住新视频。
+      _video?.dispose();
+      _video = null;
+      _syncVideo();
+    }
     _applyVolume();
   }
 
@@ -238,7 +243,9 @@ class _AnimatedBgPainter extends CustomPainter {
     c.drawCircle(
       Offset(cx, cy), r,
       Paint()..shader = RadialGradient(
-        colors: [color.withValues(alpha: alpha), Colors.transparent],
+        // 【不发灰关键】终点不能用 Colors.transparent（那是黑色透明），
+        // 否则插值会经过黑色，叠在白底上就是灰蒙蒙。用同色 alpha=0。
+        colors: [color.withValues(alpha: alpha), color.withValues(alpha: 0)],
         center: Alignment.center,
       ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r)),
     );

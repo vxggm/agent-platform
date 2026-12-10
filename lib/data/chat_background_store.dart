@@ -1,11 +1,12 @@
 // 对话背景配置持久化 —— 照一代 ChatBackgroundStore。
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ui/chat/chat_background.dart';
 
-class ChatBackgroundStore {
+class ChatBackgroundStore extends ChangeNotifier {
   ChatBackgroundStore._();
   static final ChatBackgroundStore instance = ChatBackgroundStore._();
 
@@ -57,5 +58,6 @@ class ChatBackgroundStore {
     await sp.setDouble(_kSpeed, c.speed);
     await sp.setDouble(_kDim, c.dim);
     _config = c;
+    notifyListeners(); // 对话页监听到后立即换背景（视频/图片才会真正加载）
   }
 }
