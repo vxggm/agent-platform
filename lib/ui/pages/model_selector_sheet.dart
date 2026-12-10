@@ -147,6 +147,39 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
   bool _showContextEditor = false;
   final _maxCtrl = TextEditingController();
 
+  /// 上限输入的显示单位：token / K / M（小白友好，默认 K）。
+  String _maxUnit = 'K';
+  static const _units = ['token', 'K', 'M'];
+
+  /// 把 token 数按单位转成输入框里的显示值。
+  String _displayMax(int tokens) {
+    switch (_maxUnit) {
+      case 'K':
+        final v = tokens / 1000;
+        return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+      case 'M':
+        final v = tokens / 1000000;
+        return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(2);
+      default:
+        return '$tokens';
+    }
+  }
+
+  /// 解析输入框：既认 "128K"/"1M" 带单位，也认裸数字（按当前单位算）。
+  int _parseMax(String raw) {
+    final s = raw.trim().toUpperCase();
+    final m = RegExp(r'^([0-9]*\.?[0-9]+)\s*([KM])?$').firstMatch(s);
+    if (m == null) return ContextPrefs.defaultMaxTokens;
+    final num = double.tryParse(m.group(1) ?? '') ?? 0;
+    final unit = m.group(2);
+    final factor = unit == 'K'
+        ? 1000
+        : unit == 'M'
+            ? 1000000
+            : (_maxUnit == 'K' ? 1000 : _maxUnit == 'M' ? 1000000 : 1);
+    return (num * factor).round();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -162,7 +195,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
       _maxTokens = max;
       _ratio = ratio;
       _revertible = rev;
-      _maxCtrl.text = '$max';
+      _maxCtrl.text = _displayMax(max);
     });
   }
 
@@ -412,35 +445,65 @@ Widget _buildContextSection() {
             ),
           ),
         ),
-        if (_showContextEditor) ...[
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerLowest,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: _maxCtrl,
-                  keyboardType: TextInputType.number,
-                  style: TextStyle(fontSize: 12, color: AColors.ink),
-                  decoration: InputDecoration(
-                    labelText: '模型上下文上限（token）',
-                    hintText: '$rawMax',
-                    isDense: true,
-                  ),
-                  onSubmitted: (_) => _saveMax(),
-                ),
-                const SizedBox(height: 6),
-                OutlinedButton.icon(
-                  onPressed: _saveMax,
-                  icon: const Icon(Icons.check, size: 14),
-                  label: const Text('保存上限'),
-                ),
-                const SizedBox(height: 6),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          clipBehavior: Clip.antiAlias,
+          child: _showContextEditor
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _maxCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                style: TextStyle(fontSize: 12, color: AColors.ink),
+                                decoration: InputDecoration(
+                                  labelText: '上下文上限',
+                                  hintText: _displayMax(rawMax),
+                                  isDense: true,
+                                ),
+                                onSubmitted: (_) => _saveMax(),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            // 单位切换浮层：token / K / M，小白直接用 K。
+                            DropdownButton<String>(
+                              value: _maxUnit,
+                              items: _units.map((u) => DropdownMenuItem(
+                                value: u,
+                                child: Text(u, style: const TextStyle(fontSize: 12)),
+                              )).toList(),
+                              onChanged: (u) {
+                                if (u == null || u == _maxUnit) return;
+                                // 切单位时把当前值换算过去，所见即所得。
+                                final tokens = _parseMax(_maxCtrl.text);
+                                setState(() {
+                                  _maxUnit = u;
+                                  _maxCtrl.text = _displayMax(tokens);
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          onPressed: _saveMax,
+                          icon: const Icon(Icons.check, size: 14),
+                          label: const Text('保存上限'),
+                        ),
+                        const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
@@ -467,35 +530,41 @@ Widget _buildContextSection() {
                     onChanged: (v) => setState(() => _ratio = v),
                     onChangeEnd: (v) => ContextPrefs.saveRatio(v),
                   ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text('可退回的压缩（保留最近原文）',
-                          style: TextStyle(fontSize: 11, color: AColors.inkSoft)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text('可退回的压缩（保留最近原文）',
+                                  style: TextStyle(fontSize: 11, color: AColors.inkSoft)),
+                            ),
+                            Switch(
+                              value: _revertible,
+                              onChanged: (v) async {
+                                setState(() => _revertible = v);
+                                await ContextPrefs.saveRevertible(v);
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    Switch(
-                      value: _revertible,
-                      onChanged: (v) async {
-                        setState(() => _revertible = v);
-                        await ContextPrefs.saveRevertible(v);
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
       ],
     ),
   );
 }
 
 Future<void> _saveMax() async {
-  final v = int.tryParse(_maxCtrl.text.trim()) ?? ContextPrefs.defaultMaxTokens;
+  // 认 "128K"/"1M"/裸数字（按当前单位换算）。
+  final v = _parseMax(_maxCtrl.text);
   await ContextPrefs.saveMaxTokens(v);
   if (!mounted) return;
-  setState(() => _maxTokens = v);
+  setState(() {
+    _maxTokens = v;
+    _maxCtrl.text = _displayMax(v); // 规范化显示（如 128000 → 128K）
+  });
   ScaffoldMessenger.of(context).showSnackBar(
     const SnackBar(content: Text('上下文上限已保存')),
   );
