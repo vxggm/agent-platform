@@ -533,19 +533,23 @@ class _LiveChatPageState extends State<LiveChatPage> {
   /// 【2026-12-09】任务规划面板：显示 AI 用 plan 工具创建的任务。
   /// 计划存在 ToolRegistry 里（会话级），这里只读展示。
   void _showPlanSheet(ChatController c) {
-    final plan = c.plan;
     // 【2026-12-10】照加号那样从锚点长出来的浮层，不再用丑 AlertDialog。
     // 复用加号锚点 _toolsAnchor：菜单关掉后从这个位置弹出规划内容。
+    // 关键：浮层是 Overlay 不是 route，必须用 AnimatedBuilder 监听 controller，
+    // 否则 AI 更新 status 后浮层不重建，勾选永远不变。
     showAnchoredPopup<void>(
       context: context,
       anchorRect: _toolsAnchor,
       alignment: Alignment.bottomLeft,
       maxWidth: 320,
       maxHeight: 440,
-      builder: (ctx, anim, dismiss) => _PlanPopupBody(
-        plan: plan,
-        transition: anim,
-        dismiss: dismiss,
+      builder: (ctx, anim, dismiss) => AnimatedBuilder(
+        animation: c,
+        builder: (_, __) => _PlanPopupBody(
+          plan: c.planWithStatus,
+          transition: anim,
+          dismiss: dismiss,
+        ),
       ),
     );
   }
@@ -2069,7 +2073,7 @@ class _PlanPopupBody extends StatelessWidget {
     required this.dismiss,
   });
 
-  final List<(String, String)> plan;
+  final List<(String, String, String)> plan; // (id, text, status)
   final Animation<double> transition;
   final ValueNotifier<bool> dismiss;
 
@@ -2125,36 +2129,7 @@ class _PlanPopupBody extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         for (var i = 0; i < plan.length; i++)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 5),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Container(
-                                  width: 18,
-                                  height: 18,
-                                  margin: const EdgeInsets.only(top: 1),
-                                  decoration: BoxDecoration(
-                                    color: AColors.accent.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Center(
-                                    child: Text('${i + 1}',
-                                        style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w700,
-                                            color: AColors.accent)),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(plan[i].$2,
-                                      style: TextStyle(
-                                          fontSize: 13, color: AColors.ink)),
-                                ),
-                              ],
-                            ),
-                          ),
+                          _planRow(i, plan[i].$1, plan[i].$2, plan[i].$3),
                       ],
                     ),
                   ),
@@ -2162,6 +2137,59 @@ class _PlanPopupBody extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 单行规划：按 status 显示勾选/进行中/待办（照一代侧栏 planItems 语义）。
+  Widget _planRow(int index, String id, String text, String status) {
+    final done = status == 'done';
+    final inProgress = status == 'in_progress';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 18,
+            height: 18,
+            margin: const EdgeInsets.only(top: 1),
+            decoration: BoxDecoration(
+              color: done
+                  ? AColors.success.withValues(alpha: 0.18)
+                  : inProgress
+                      ? AColors.accent.withValues(alpha: 0.18)
+                      : AColors.accent.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Center(
+              child: done
+                  ? Icon(Icons.check, size: 12, color: AColors.success)
+                  : Text('${index + 1}',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: inProgress ? AColors.accent : AColors.muted)),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                color: done ? AColors.muted : AColors.ink,
+                decoration: done ? TextDecoration.lineThrough : null,
+              ),
+            ),
+          ),
+          if (inProgress)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text('进行中',
+                  style: TextStyle(fontSize: 10, color: AColors.accent)),
+            ),
+        ],
       ),
     );
   }

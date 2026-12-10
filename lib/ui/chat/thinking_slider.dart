@@ -169,7 +169,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                   : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
             ),
             const SizedBox(width: 4),
-            Text('思考强度:', style: textTheme.bodySmall),
+            Text('思考程度:', style: textTheme.bodySmall), // 二代 l10n thinkingLevelLabel
             const SizedBox(width: 6),
             AnimatedDefaultTextStyle(
               duration: _morphDuration,

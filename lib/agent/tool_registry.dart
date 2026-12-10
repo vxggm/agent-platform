@@ -1082,44 +1082,89 @@ class ToolRegistry {
   }
 
   // ---------------- plan ----------------
-  // 【照一代 PlanStore 语义】
-  //   action=set        → 整体替换计划（3-7 项，每项一行）
-  //   action=update     → 改某项状态（pending/in_progress/done）
+  // 【照一代 PlanStore/planTool 语义】一个 plan 工具，action 分流：
+  //   set    → 整体替换计划（items 每项 {text,status?}，自动分配 id p0/p1...）
+  //   update → 改某项状态（id + status=pending/in_progress/done）
+  //   add    → 追加一项（text/status?）
+  //   clear  → 清空
+  //   get    → 列出当前计划
+  // 每项固定 {id, text, status}；返回 JSON 里带完整 plan，UI 据此勾选。
   String _planOp(Map<String, dynamic> a) {
     final action = '${a['action'] ?? ''}';
     switch (action) {
       case 'set':
-        final items = a['items'];
-        final list = items is List ? items : const [];
+        final list = a['items'] is List ? (a['items'] as List) : const [];
         _plan
           ..clear()
           ..addAll([
             for (var i = 0; i < list.length; i++)
-              {
-                'id': 'p$i',
-                'text': '${list[i]}',
-                'status': 'pending',
-              }
+              _planItemFrom(i, list[i]),
           ]);
         onPlanChanged?.call();
-        return '已创建 ${_plan.length} 项计划';
+        return _planResult('已创建 ${_plan.length} 项计划');
       case 'update':
         final id = '${a['id'] ?? ''}';
         final status = '${a['status'] ?? ''}';
         final i = _plan.indexWhere((e) => e['id'] == id);
-        if (i < 0) return '错误：找不到计划项 $id';
+        if (i < 0) return _planResult('错误：找不到计划项 $id', ok: false);
         _plan[i]['status'] = status;
         onPlanChanged?.call();
-        return '计划项 $id → $status';
+        return _planResult('计划项 $id → $status');
+      case 'add':
+        final text = '${a['text'] ?? ''}';
+        if (text.trim().isEmpty) {
+          return _planResult('错误：add 需要 text', ok: false);
+        }
+        final status = '${a['status'] ?? 'pending'}';
+        _plan.add({
+          'id': 'p${_plan.length}',
+          'text': text,
+          'status': status,
+        });
+        onPlanChanged?.call();
+        return _planResult('已追加计划项：${_plan.last['text']}');
+      case 'clear':
+        _plan.clear();
+        onPlanChanged?.call();
+        return _planResult('已清空计划');
       case 'get':
-        return _plan.isEmpty
+        return _planResult(_plan.isEmpty
             ? '（当前没有计划）'
-            : _plan
-                .map((e) => '[${e['status']}] ${e['id']}: ${e['text']}')
-                .join('\n');
+            : _plan.map((e) => '[${e['status']}] ${e['id']}: ${e['text']}').join('\n'));
       default:
-        return '错误：action 必须是 set / update / get';
+        return _planResult('错误：action 必须是 set / update / add / clear / get', ok: false);
     }
+  }
+
+  /// 把 items 里的一项（可能是 String，也可能是 {text,status} Map）转成标准 {id,text,status}。
+  Map<String, String> _planItemFrom(int index, Object? raw) {
+    if (raw is Map) {
+      return {
+        'id': '${raw['id'] ?? 'p$index'}',
+        'text': '${raw['text'] ?? ''}',
+        'status': '${raw['status'] ?? 'pending'}',
+      };
+    }
+    return {'id': 'p$index', 'text': '$raw', 'status': 'pending'};
+  }
+
+  /// 返回给模型的 JSON（照一代 planTool：带 success + plan 全量），
+  /// 附一条 message 说明本次动作结果。
+  String _planResult(String message, {bool ok = true}) {
+    final arr = _plan
+        .map((e) => {
+              'id': e['id'], 'text': e['text'], 'status': e['status']
+            })
+        .toList();
+    // 手写 JSON，避免引入额外 import（文件里没 dart:convert）。
+    String esc(String? s) => (s ?? '')
+        .replaceAll('\\', '\\\\')
+        .replaceAll('"', '\\"')
+        .replaceAll('\n', '\\n');
+    final planJson = arr
+        .map((e) => '{"id":"${esc(e['id'])}","text":"${esc(e['text'])}","status":"${esc(e['status'])}"}')
+        .join(',');
+    return '{"success":$ok,"message":"${esc(message)}","plan":[$planJson]}';
   }
 
   // ---------------- install_apk（Android 平台通道，2026-12-03 实装）----------------
@@ -1189,19 +1234,21 @@ class ToolRegistry {
         'Use it to explore the workspace before reading files.',
     '{"type":"object","properties":{"path":{"type":"string"}}}',
   );
-
-  static const _specPlan = ToolSpec(
+static const _specPlan = ToolSpec(
     'plan',
     'Optional task planning tool. Use it WHENEVER you take on a multi-step '
-        'task: 1) BEFORE starting, call action=set with 3-7 items; '
-        '2) when starting an item call action=update status=in_progress; '
-        '3) when done call action=update status=done.',
+        'task: 1) BEFORE starting, call action=set with 3-7 concise items; '
+        '2) when you START an item call action=update status=in_progress; '
+        '3) when it is DONE call action=update status=done; '
+        '4) plan may be revised with action=add/clear as work evolves. '
+        'Skip planning for trivial single-step tasks.',
     '{"type":"object","properties":{"action":{"type":"string",'
-        '"enum":["set","update","get"]},'
-        '"items":{"type":"array","items":{"type":"string"}},'
-        '"id":{"type":"string"},'
-        '"status":{"type":"string","enum":["pending","in_progress","done"]}},'
-        '"required":["action"]}',
+        '"enum":["set","update","add","clear","get"]},'
+        '"items":{"type":"array","items":{"type":"object","properties":'
+        '{"text":{"type":"string"},"status":{"type":"string","enum":'
+        '["pending","in_progress","done"]}}}},"id":{"type":"string"},'
+        '"text":{"type":"string"},"status":{"type":"string","enum":'
+        '["pending","in_progress","done"]}},"required":["action"]}',
   );
 
   static const _specTerminal = ToolSpec(

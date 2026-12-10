@@ -574,11 +574,25 @@ Rules:
   /// 公开只读入口（终端页要拿 ProotTerminal 接管常驻 shell）。
   ToolRegistry? get agentRegistry => _agentRegistry;
 
-  /// 【2026-12-09】当前任务规划（加号面板用；AI 用 plan 工具创建）。
+  /// 【2026-12-09】当前任务规划（加号面板计数用；AI 用 plan 工具创建）。
   List<(String, String)> get plan {
     final reg = _agentRegistry;
     if (reg == null) return const [];
     return reg.plan.map((e) => (e['id'] ?? '', e['text'] ?? '')).toList();
+  }
+
+  /// 【2026-12-10】带状态的规划（规划浮层勾选用）。
+  /// 每项 = (id, text, status)，status: pending / in_progress / done。
+  List<(String, String, String)> get planWithStatus {
+    final reg = _agentRegistry;
+    if (reg == null) return const [];
+    return reg.plan
+        .map((e) => (
+              e['id'] ?? '',
+              e['text'] ?? '',
+              e['status'] ?? 'pending',
+            ))
+        .toList();
   }
 
   /// 注入工具注册表（main.dart 在部署 native 后调用）。
