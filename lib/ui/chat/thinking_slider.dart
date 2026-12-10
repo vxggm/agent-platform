@@ -29,17 +29,12 @@ class ThinkingQualitySlider extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.offStop = false,
-    this.tickLabels = const [],
   });
 
   final List<String> labels;
   final int value;
   final ValueChanged<int> onChanged;
   final bool offStop;
-
-  /// 刻度上方显示的准确档位名（如 OFF/LOW/MED/HIGH/MAX）。
-  /// 传入时长度应与 labels 一致；为空则不显示。
-  final List<String> tickLabels;
 
   @override
   State<ThinkingQualitySlider> createState() => _ThinkingQualitySliderState();
@@ -163,7 +158,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: SizedBox(
-        height: 54, // 上方多一排小写档位名标签
+        height: 40,
         child: Row(
           children: [
             Icon(
@@ -198,40 +193,7 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                 builder: (context, constraints) {
                   final trackWidth = constraints.maxWidth;
                   final travel = trackWidth - 25;
-                  return Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                    // 档位名标签行（小写 API 名：off/low/medium/high/max），
-                    // 位置跟下方刻度点对齐：left = 11 + (j/last)*travel - 2。
-                    if (widget.tickLabels.isNotEmpty)
-                      SizedBox(
-                        height: 16,
-                        child: Stack(
-                          children: [
-                            for (var j = 0; j < widget.tickLabels.length; j++)
-                              Positioned(
-                                left: (11 + (j / last) * travel - 2)
-                                    .clamp(0.0, trackWidth - 28.0)
-                                    .toDouble(),
-                                child: Text(
-                                  widget.tickLabels[j],
-                                  style: textTheme.labelSmall?.copyWith(
-                                    fontSize: 8,
-                                    color: j / last <= _position.value
-                                        ? colorScheme.primary
-                                        : colorScheme.onSurfaceVariant
-                                            .withValues(alpha: 0.65),
-                                    fontWeight: j == _stop
-                                        ? FontWeight.w700
-                                        : FontWeight.w400,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    GestureDetector(
+                  return GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTapUp: (d) =>
                         _applyPosition(d.localPosition.dx, trackWidth),
@@ -386,11 +348,9 @@ class _ThinkingQualitySliderState extends State<ThinkingQualitySlider>
                             ),
                           );
                         },
-                      ),
-                    ),
-                    ),
-                    ],
-                  );
+                       ),
+                     ),
+                   );
                 },
               ),
             ),

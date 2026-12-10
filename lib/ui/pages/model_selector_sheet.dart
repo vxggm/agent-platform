@@ -150,6 +150,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
   /// 上限输入的显示单位：token / K / M（小白友好，默认 K）。
   String _maxUnit = 'K';
   static const _units = ['token', 'K', 'M'];
+  final _unitKey = GlobalKey(); // 单位切换锚定浮层的锚点
 
   /// 把 token 数按单位转成输入框里的显示值。
   String _displayMax(int tokens) {
@@ -478,22 +479,34 @@ Widget _buildContextSection() {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            // 单位切换浮层：token / K / M，小白直接用 K。
-                            DropdownButton<String>(
-                              value: _maxUnit,
-                              items: _units.map((u) => DropdownMenuItem(
-                                value: u,
-                                child: Text(u, style: const TextStyle(fontSize: 12)),
-                              )).toList(),
-                              onChanged: (u) {
-                                if (u == null || u == _maxUnit) return;
-                                // 切单位时把当前值换算过去，所见即所得。
-                                final tokens = _parseMax(_maxCtrl.text);
-                                setState(() {
-                                  _maxUnit = u;
-                                  _maxCtrl.text = _displayMax(tokens);
-                                });
-                              },
+                            // 【2026-12-11】单位切换：用加号那套锚定浮层，不用系统原生下拉
+                            // （原生 DropdownMenu 会被 popup 表面盖在下面 + 视觉不统一）。
+                            GestureDetector(
+                              key: _unitKey,
+                              onTap: _showUnitMenu,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: AColors.surfaceAlt,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                      color: AColors.line.withValues(alpha: 0.7)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(_maxUnit,
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: AColors.accent,
+                                            fontWeight: FontWeight.w600)),
+                                    const SizedBox(width: 2),
+                                    Icon(Icons.arrow_drop_down,
+                                        size: 14, color: AColors.muted),
+                                  ],
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -553,6 +566,74 @@ Widget _buildContextSection() {
         ),
       ],
     ),
+  );
+}
+
+/// 【2026-12-11】单位选择：加号那套锚定浮层（不用系统原生下拉，
+/// 原生下拉的菜单会被本弹窗的 Overlay 表面盖在下面）。
+void _showUnitMenu() {
+  showAnchoredPopup<String>(
+    context: context,
+    anchorKey: _unitKey,
+    alignment: Alignment.bottomRight,
+    maxWidth: 120,
+    maxHeight: 180,
+    builder: (ctx, anim, dismiss) {
+      final reveal = Curves.easeOutCubic
+          .transform(((anim.value - 0.05) / 0.5).clamp(0.0, 1.0));
+      return Opacity(
+        opacity: (reveal * 1.4).clamp(0.0, 1.0).toDouble(),
+        child: Container(
+          padding: const EdgeInsets.all(5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final u in _units)
+                InkWell(
+                  onTap: () {
+                    if (u != _maxUnit) {
+                      final tokens = _parseMax(_maxCtrl.text);
+                      setState(() {
+                        _maxUnit = u;
+                        _maxCtrl.text = _displayMax(tokens);
+                      });
+                    }
+                    dismiss.value = true;
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: u == _maxUnit
+                          ? AColors.accentSoft
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(u,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: u == _maxUnit
+                                  ? AColors.accent
+                                  : AColors.ink,
+                              fontWeight: u == _maxUnit
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            )),
+                        const Spacer(),
+                        if (u == _maxUnit)
+                          Icon(Icons.check, size: 13, color: AColors.accent),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
   );
 }
 
@@ -1241,9 +1322,9 @@ class _ThinkingLevelRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
       ),
       child: ThinkingQualitySlider(
-        labels: [for (final l in levels) l.label],
-        // 【2026-12-10】刻度上方显示准确的小写 API 档位名（照二代 thinkingLevelName）。
-        tickLabels: [for (final l in levels) l.effort],
+        // 【2026-12-11】档位名直接用小写 API 名（none/auto/low/medium/high/xhigh/max），
+        // 与二代 thinkingLevelName 一致；不再在轨道上方另起一排字母。
+        labels: [for (final l in levels) l.effort],
         value: current.index,
         offStop: true, // 第一档「关闭」时进度条收起
         onChanged: (i) => onChanged(levels[i.clamp(0, levels.length - 1)]),

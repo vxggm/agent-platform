@@ -179,22 +179,28 @@ class ToolchainInstaller {
     } catch (_) {}
     if (javaPath != null) {
       for (final name in ['java', 'keytool']) {
-        final src = name == 'java'
+        final hostSrc = name == 'java'
             ? javaPath!
             : javaPath!.substring(0, javaPath!.length - 4) + name;
-        if (!File(src).existsSync()) continue;
+        if (!File(hostSrc).existsSync()) continue;
         final link = Link('${binDir.path}/$name');
         try {
           if (link.existsSync()) link.deleteSync();
         } catch (_) {}
+        // 【2026-12-11 修】软链目标必须是**容器内路径**（去掉 rootfsDir 宿主前缀）。
+        // 之前用宿主绝对路径 /storage/.../rootfs/usr/local/jre17/...，进 proot
+        // -r rootfs 后根变了，那个绝对路径在容器内不存在 → java 断链。
+        final guestSrc = hostSrc.startsWith(rootfsDir)
+            ? hostSrc.substring(rootfsDir.length)
+            : hostSrc;
         try {
-          link.createSync(src);
+          link.createSync(guestSrc); // 如 /usr/local/jre17/jdk.../bin/java
         } catch (_) {
-          // 软链失败就写个 wrapper 脚本兜底（真实路径内联，不依赖 shell 变量）
+          // 软链失败写 wrapper：容器内路径 + 容器内 /system/bin/sh（proot 已 bind /system）
           try {
-            final d = '\$'; // Kotlin 式转义：Dart 里 \$ 才输出字面 $
+            final d = '\$';
             File('${binDir.path}/$name').writeAsStringSync(
-                '#!/system/bin/sh\nexec "$src" "${d}@"\n');
+                '#!/system/bin/sh\nexec "$guestSrc" "${d}@"\n');
           } catch (_) {}
         }
       }
