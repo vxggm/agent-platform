@@ -13,11 +13,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/config_store.dart';
 import '../../theme/palette.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     this.onBack,
@@ -50,6 +51,21 @@ class SettingsPage extends StatelessWidget {
   final VoidCallback? onOpenDownloadEnv;
   final VoidCallback? onOpenBuiltinService;
   final String version;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool _showOfficial = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ConfigStore.showOfficialModels().then((v) {
+      if (mounted) setState(() => _showOfficial = v);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -272,6 +288,31 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+
+          // ---------------- 更多设置 ----------------
+          const QSectionTitle('更多设置'),
+          QStaggeredIn(
+            index: 7,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: Column(children: [
+                QSettingRow(
+                  title: '显示一代官方模型',
+                  subtitle: '开启后模型列表首位出现 kami 官方付费模型（按余额计费）',
+                  icon: Icons.auto_awesome_outlined,
+                  iconColor: AColors.violet,
+                  trailing: Switch.adaptive(
+                    value: _showOfficial,
+                    activeColor: AColors.accent,
+                    onChanged: (v) async {
+                      await ConfigStore.setShowOfficialModels(v);
+                      if (mounted) setState(() => _showOfficial = v);
+                    },
+                  ),
+                ),
+              ]),
             ),
           ),
 

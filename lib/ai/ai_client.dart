@@ -151,6 +151,18 @@ class AiClient {
 
   final http.Client _http;
 
+  /// 【一代官方模型】key 占位符 → 后端登录 token 的解析器。
+  /// 由 main.dart 启动时注入（读 BackendApi.token），不硬编码。
+  static String Function()? officialTokenProvider;
+
+  /// 替换 @@USER_TOKEN@@ 占位符。
+  ProviderConfig _resolve(ProviderConfig c) {
+    if (c.apiKey == '@@USER_TOKEN@@' && officialTokenProvider != null) {
+      return c.copyWith(apiKey: officialTokenProvider!());
+    }
+    return c;
+  }
+
   void close() => _http.close();
 
   /// 发起流式请求。返回的事件流可直接喂给 StreamMessageAccumulator。
@@ -160,6 +172,7 @@ class AiClient {
     List<UIMessage> messages,
     ProviderConfig config,
   ) async* {
+    config = _resolve(config);
     switch (config.kind) {
       case ProviderKind.openaiChat:
       case ProviderKind.grok:
@@ -469,6 +482,7 @@ class AiClient {
     ProviderConfig config, {
     void Function(dynamic chunk)? onChunk,
   }) async {
+    config = _resolve(config);
     switch (config.kind) {
       case ProviderKind.openaiChat:
       case ProviderKind.grok:

@@ -702,6 +702,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     //   失败静默（_loadAccount 内部已 try/catch），不阻塞启动。
     await _loadAccount();
 
+    // 【一代官方模型】注入 token 解析器：@@USER_TOKEN@@ → 后端登录 token。
+    AiClient.officialTokenProvider = () => _api.token;
+
     // 会话索引（可能为空：第一次启动 / 用户删光了）
     List<SessionMeta> sessions = const [];
     try {

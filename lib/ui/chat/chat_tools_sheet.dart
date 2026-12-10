@@ -229,7 +229,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
             subtitle: widget.plan.isEmpty
                 ? 'AI 多步任务时会自动创建'
                 : '${widget.plan.length} 项进行中',
-            accent: true,
+            // 【2026-12-09】去掉 accent，图标与其它菜单行统一 muted 色。
             action: a.onOpenPlan,
           ),
           // 【2026-12-09】终端控制入口已移到顶栏快捷按钮，加号面板不再重复。

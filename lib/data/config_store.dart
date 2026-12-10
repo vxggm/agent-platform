@@ -18,15 +18,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ai/ai_client.dart';
 
-// 【已移除：内置官方网关】
+// 【内置官方模型配置（2026-12-09 恢复）】
 //
-//   原来这里有一个 kHubBaseUrl 常量指向
-//   https://agentpad.ddns.ge/kami/api/hub/v1，并在配置页给一个
-//   「一键填入官方网关」的按钮。
-//
-//   主人明确要求：「并不是增加我那个官方API，官方API删掉吧」。
-//   所以现在 App 里**不再内置任何渠道地址**，全部由用户自己填
-//   中转站 / 官方 key。这也符合一贯的铁律：不硬编码任何凭据与端点。
+//   一代官方模型 = kami apihub 付费转发（ChatStore.kt:497 HUB_BASE）：
+//     URL = https://agentpad.ddns.ge/kami/api/hub/v1
+//     key = 登录用户 token（@@USER_TOKEN@@ 占位，运行时替换）
+//     计费走 kami_wallet 余额，模型列表从服务端 /models 拉。
+//   不是本地反代！本地反代是另一个独立功能（WorkBuddy 内置服务）。
+//   是否显示由设置 → 更多设置开关控制。
+
+/// 一代官方网关地址（真源：一代 ChatStore.kt:497）。
+const String kHubBaseUrl = 'https://agentpad.ddns.ge/kami/api/hub/v1';
+
+/// 一代官方模型清单（开关打开时作为首选配置，模型列表仍从服务端拉）。
+const List<String> kOfficialModelIds = <String>[
+  'hy4std', 'hy4flash', 'hy4flash-free', 'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1017', 'minimax-m4', 'gpt-6-astra', 'hy3',
+];
 
 /// 一个模型档案（照二代 core_proxy.ModelProfile）。
 ///
@@ -223,6 +231,32 @@ class ConfigStore {
   /// 当前选中的方案名（或 id）。
   static const _keyActiveProfile = 'ai_active_profile_v2';
 
+  /// 官方方案名（第一个内置配置）。
+  static const officialProfileName = '官方模型';
+
+  /// 一代官方模型默认方案（kami apihub；key 由后端 API token 运行时替换）。
+  static ProviderProfile officialProfile() => ProviderProfile(
+        name: officialProfileName,
+        config: ProviderConfig(
+          kind: ProviderKind.openaiChat,
+          baseUrl: kHubBaseUrl,
+          apiKey: '@@USER_TOKEN@@', // 占位符，请求时替换为登录用户 token
+          model: 'deepseek-v4.1-flash',
+        ),
+        models: [for (final id in kOfficialModelIds) ModelProfile(id: id)],
+      );
+
+  /// 是否显示一代官方模型（设置 → 更多设置开关）。
+  static const _keyShowOfficial = 'show_official_models_v1';
+  static Future<bool> showOfficialModels() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_keyShowOfficial) ?? false; // 默认关
+  }
+  static Future<void> setShowOfficialModels(bool v) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_keyShowOfficial, v);
+  }
+
   // ---------------- 多方案 ----------------
 
   /// 读全部方案。
@@ -231,6 +265,16 @@ class ConfigStore {
   ///   · 有 v2 列表 → 直接用
   ///   · 只有 v1 单配置 → 自动升级成一条名为「默认」的方案并写回 v2，
   ///     用户无感，不会因为换版本丢配置
+  static Future<List<ProviderProfile>> _withOfficial(
+      List<ProviderProfile> list,
+    ) async {
+    if (!await showOfficialModels()) return list;
+    // 开关打开：官方方案放第一条（有则不动内容，无则注入）。
+    final has = list.any((p) => p.name == officialProfileName);
+    if (has) return list;
+    return [officialProfile(), ...list];
+  }
+
   static Future<List<ProviderProfile>> loadProfiles() async {
     final sp = await SharedPreferences.getInstance();
     final raw = sp.getString(_keyProfiles);
@@ -244,7 +288,7 @@ class ConfigStore {
               out.add(ProviderProfile.fromJson(Map<String, dynamic>.from(e)));
             }
           }
-          if (out.isNotEmpty) return out;
+          if (out.isNotEmpty) return _withOfficial(out);
         }
       } catch (_) {
         // 坏了走下面的升级路径
@@ -263,11 +307,11 @@ class ConfigStore {
           );
           await saveProfiles([one]);
           await setActiveProfile('默认');
-          return [one];
+          return _withOfficial([one]);
         }
       } catch (_) {}
     }
-    return const [];
+    return _withOfficial(const []);
   }
 
   static Future<void> saveProfiles(List<ProviderProfile> list) async {
