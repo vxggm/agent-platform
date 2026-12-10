@@ -57,6 +57,22 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  // build() 里历史用裸字段名（原 StatelessWidget 写法），这里转发到 widget.xxx。
+  String get version => widget.version;
+  VoidCallback? get onBack => widget.onBack;
+  VoidCallback? get onOpenProfile => widget.onOpenProfile;
+  VoidCallback? get onOpenWallet => widget.onOpenWallet;
+  VoidCallback? get onOpenModelChannels => widget.onOpenModelChannels;
+  VoidCallback? get onOpenMcpSettings => widget.onOpenMcpSettings;
+  VoidCallback? get onOpenImageGen => widget.onOpenImageGen;
+  VoidCallback? get onOpenTerminal => widget.onOpenTerminal;
+  VoidCallback? get onOpenStorage => widget.onOpenStorage;
+  VoidCallback? get onOpenMigration => widget.onOpenMigration;
+  VoidCallback? get onOpenAbout => widget.onOpenAbout;
+  VoidCallback? get onOpenLog => widget.onOpenLog;
+  VoidCallback? get onOpenDownloadEnv => widget.onOpenDownloadEnv;
+  VoidCallback? get onOpenBuiltinService => widget.onOpenBuiltinService;
+
   bool _showOfficial = false;
 
   @override
