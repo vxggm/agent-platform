@@ -283,12 +283,17 @@ class _FilesPageState extends State<FilesPage> {
       if (target == null) {
         throw StateError('没有工作区');
       }
+      // 【2026-12-12 修 run#284 编译错】target 是 Workspace?，虽然上面 throw
+      //   了 null，但 Dart 流分析对 setState 闭包内访问外层局部变量**不做非空提升**
+      //   （promotion 不跨闭包），所以 target.id/.path 报 "potentially null"。
+      //   进闭包前用 `!` 固化成非空局部变量即可。
+      final tgt = target;
       if (!mounted) return;
       setState(() {
         _workspaces = list;
-        _workspaceId = target.id;
-        _root = target.path;
-        _current = widget.initialDirectory ?? target.path;
+        _workspaceId = tgt.id;
+        _root = tgt.path;
+        _current = widget.initialDirectory ?? tgt.path;
       });
       await _loadDir();
       // 后台算一次统计，让选择器一打开就有「N 个文件 · 大小」而不是
