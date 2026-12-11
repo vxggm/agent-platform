@@ -46,7 +46,6 @@ import 'chat_controller.dart';
 import 'chat_tools_sheet.dart';
 import 'message_search_sheet.dart';
 import 'composer.dart';
-import 'markdown_body.dart';
 import 'md/md_view.dart';
 import 'md/md_parser.dart';
 import 'md/md_node.dart';
@@ -1488,13 +1487,12 @@ class _MessageRow extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   alignment: Alignment.topCenter,
                   clipBehavior: Clip.none,
-                  // 【2026-12-08 修复：代码块消失】
-                  //   12-05 把正文从 MarkdownBody 换成 MdView（节点树渲染）后，
-                  //   MdView 的 md_parser→MdCodeBlock 链路没吐出代码块 UI。
-                  //   #203 验证过 MarkdownBody 的代码块（语言徽标/行号/高亮/复制）
-                  //   是好的 —— 正文切回 MarkdownBody，代码块立即恢复。
-                  //   MdView 仍保留给思考面板/工具组（那些不需要代码块）。
-                  child: MarkdownBody(
+                  // 【2026-12-12】正文切回 MdView（节点树渲染），恢复完整 Markdown 嵌套
+                  //   （引用套代码块、列表套列表、列表套表格等）。
+                  //   12-08 曾因 MdCodeBlock 链路没吐出代码块退回 MarkdownBody，
+                  //   现在 md_parser→codeBlock 节点→MdCodeBlock(source:)→parseCodeFence
+                  //   链路已确认完整，MdView 自带打字机/高亮/复制，与二代一致。
+                  child: MdView(
                     data: text,
                     streaming: msg.streaming,
                     selectable: !msg.streaming,
