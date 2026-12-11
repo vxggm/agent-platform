@@ -17,6 +17,7 @@ import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
@@ -221,52 +222,51 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                     "uninstallApp" -> {
                         val pkg = call.argument<String>("package_name") ?: ""
                         if (pkg.isEmpty()) { result.success("错误：package_name 为空"); return@setMethodCallHandler }
-                        // 【2026-12-12 根治「卸载页一闪就被拉回对话」——照 Operit2 preview.49
-                        //   AndroidAppUninstaller.kt 的真源写法，弃用 12-11 那套自创 flag】
-                        //   1) ACTION_DELETE + EXTRA_RETURN_RESULT（不是裸 ACTION_UNINSTALL_PACKAGE）
-                        //   2) startActivityForResult + 不加任何 task flag
-                        //      （NEW_DOCUMENT 在 OPPO 上会让卸载确认页瞬间 finish，task 回栈顶就是 FlutterActivity）
-                        //   3) 后台线程阻塞等用户确认（最多 110s），未确认前工具不返回、AI 不会往下跑触发页面回跳
-                        //   MethodChannel 回调在主线程，所以等待放 CompletableFuture 后台线程，避免 ANR。
-                        java.util.concurrent.CompletableFuture.runAsync {
-                            var msg = ""
+                        // 【2026-12-12 修「卸载页瞬间切回 + AI 误报取消」】
+                        //   根因：EXTRA_RETURN_RESULT 的 resultCode 在国产 ROM（OPPO）上不可靠——
+                        //   卸载确认页一打开就 finish 并返回 RESULT_CANCELED，后台线程误判成"用户取消"。
+                        //   修法：不再看 resultCode，改为后台**轮询包是否真的消失**：
+                        //     · 包消失 → 已卸载（如实报成功）
+                        //     · 超时仍在 → "应用仍安装"，绝不再瞎说"用户取消"
+                        //   App 在后台时 packageManager 仍可跨进程查包状态，不依赖 UI 存活。
+                        fun isInstalled(): Boolean = try {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(pkg, 0)
+                            true
+                        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                            false
+                        }
+
+                        if (!isInstalled()) {
+                            result.success("应用未安装：$pkg")
+                            return@setMethodCallHandler
+                        }
+
+                        // 打开系统卸载页（不等待 result，也不加 EXTRA_RETURN_RESULT）
+                        runOnUiThread {
                             try {
-                                packageManager.getPackageInfo(pkg, 0) // 包不存在直接抛 NameNotFoundException
-                                val pu = synchronized(uninstallLock) {
-                                    if (pendingUninstall != null) {
-                                        throw IllegalStateException("已有卸载确认在进行中，请先在系统弹窗完成")
-                                    }
-                                    val c = uninstallReqCode.getAndIncrement()
-                                    PendingUninstall(c).also { pendingUninstall = it }
-                                }
-                                // 启动确认页必须在主线程
-                                runOnUiThread {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
-                                            .putExtra(Intent.EXTRA_RETURN_RESULT, true)
-                                        startActivityForResult(intent, pu.code)
-                                    } catch (e: Exception) {
-                                        pu.done.completeExceptionally(e)
-                                    }
-                                }
-                                // 后台等确认结果，最多 110 秒（照二代 CONFIRMATION_TIMEOUT_SECONDS）
-                                val rc = pu.done.get(110, java.util.concurrent.TimeUnit.SECONDS)
-                                synchronized(uninstallLock) { if (pendingUninstall === pu) pendingUninstall = null }
-                                if (rc != RESULT_OK) {
-                                    msg = "已取消卸载：$pkg"
-                                } else {
-                                    val stillInstalled = try {
-                                        packageManager.getPackageInfo(pkg, 0); true
-                                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-                                        false
-                                    }
-                                    msg = if (stillInstalled) "卸载未生效：$pkg（系统可能拒绝了卸载）"
-                                          else "已卸载：$pkg"
-                                }
+                                val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(intent)
                             } catch (e: Exception) {
-                                synchronized(uninstallLock) { pendingUninstall = null }
-                                msg = "卸载失败：${e.message}"
+                                android.widget.Toast.makeText(this,
+                                    "无法打开卸载页：${e.message}", android.widget.Toast.LENGTH_LONG).show()
                             }
+                        }
+
+                        // 后台轮询包状态（90 秒），照二代 AndroidUiAutomation.launch 的轮询风格：
+                        //   SystemClock.uptimeMillis() 算 deadline + SystemClock.sleep()。
+                        //   不在 UI 线程跑，用 CompletableFuture 后台线程。
+                        java.util.concurrent.CompletableFuture.runAsync {
+                            var gone = false
+                            val deadline = SystemClock.uptimeMillis() + 90_000L
+                            while (true) {
+                                if (!isInstalled()) { gone = true; break }
+                                if (SystemClock.uptimeMillis() >= deadline) break
+                                SystemClock.sleep(1000)
+                            }
+                            val msg = if (gone) "已卸载：$pkg"
+                                      else "已打开卸载页面，但检测到 $pkg 仍然安装（可能未确认，或系统限制卸载）。"
                             runOnUiThread { result.success(msg) }
                         }
                     }
