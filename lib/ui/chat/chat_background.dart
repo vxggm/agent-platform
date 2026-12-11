@@ -12,8 +12,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'
-    show AndroidView, StandardMessageCodec, PlatformViewHitTestBehavior;
+import 'package:flutter/services.dart' show AndroidView, StandardMessageCodec;
 import 'package:video_player/video_player.dart';
 
 import '../../theme/theme_store.dart';
@@ -206,8 +205,6 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
             'volume': widget.config.videoVolume,
           },
           creationParamsCodec: const StandardMessageCodec(),
-          // 视频在背景层，用非混合模式避免它盖到对话文字/气泡上面。
-          hitTestBehavior: PlatformViewHitTestBehavior.translucent,
         ),
       );
     }
