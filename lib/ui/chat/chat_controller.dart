@@ -27,6 +27,7 @@ import '../../ai/context_compressor.dart';
 import '../../ai/title_generator.dart';
 import '../../ai/models.dart';
 import '../../data/context_budget.dart';
+import '../../data/character_card_store.dart';
 import '../../data/app_log.dart';
 import '../../data/session_store.dart';
 import '../../data/workspace_store.dart';
@@ -1334,7 +1335,13 @@ Rules:
     //   （模型需要重新看图时，会自己 read 工作区里的文件）
     final ctxWire = _workspaceContextMessage();
     final memWire = _memoryContextMessage();
+    // 【2026-12-11 角色卡】激活的角色卡人设作为 system 消息注入历史最前
+    // （一代用 <assistant_role source="character_card"> 标签包裹，同款语义）。
+    final activeCard = await CharacterCardStore.instance.active();
+    final cardPrompt = activeCard?.systemPromptText ?? '';
     final history = <Map<String, dynamic>>[
+      if (cardPrompt.isNotEmpty)
+        {'role': 'system', 'content': cardPrompt},
       // 【2026-12-07 保缓存】工作区补充消息放最前，不进 systemPrompt。
       if (ctxWire != null)
         {'role': 'user', 'content': ctxWire.textContent},

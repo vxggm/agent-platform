@@ -29,6 +29,7 @@ import 'agent/desktop_shell_executor.dart';
 import 'ui/pages/terminal_settings_page.dart';
 import 'ui/pages/background_settings_page.dart';
 import 'ui/pages/system_manage_page.dart';
+import 'ui/pages/character_card_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -1547,6 +1548,7 @@ onSaved: (cfg) {
               onPickReasoning: _pickReasoning,
               onOpenFiles: () => _pushRoute(AppRoute.files),
               onOpenMemory: () => _pushRoute(AppRoute.memory),
+              onOpenCharacterCards: () => _pushRoute(AppRoute.characterCards),
               onNewChat: _newSession,
               // 【2026-12-10】对话动态/图片/视频背景：监听 store，设置后立即生效。
               background: AnimatedBuilder(
@@ -1661,6 +1663,12 @@ onSaved: (cfg) {
           // ---------------- 系统管理 ----------------
           case AppRoute.systemManage:
             return SystemManagePage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 角色卡 ----------------
+          case AppRoute.characterCards:
+            return CharacterCardPage(
               onBack: () => _shellKey.currentState?.pop(),
             );
 

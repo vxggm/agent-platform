@@ -33,6 +33,7 @@ class ChatToolsActions {
     this.onTakePhoto,
     this.onOpenPlan,
     this.onOpenMemory,
+    this.onOpenCharacterCards,
     this.onBindWorkspace,
     this.workspaceLabel,
     this.onClearChat,
@@ -47,6 +48,7 @@ class ChatToolsActions {
   final VoidCallback? onTakePhoto;
   final VoidCallback? onOpenPlan;
   final VoidCallback? onOpenMemory;
+  final VoidCallback? onOpenCharacterCards;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
   final VoidCallback? onSearchMessages;
@@ -240,6 +242,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
             subtitle: '查看与管理 AI 的长期记忆',
             trailingChevron: a.onOpenMemory != null,
             action: a.onOpenMemory,
+          ),
+          _menuRow(
+            index: 5,
+            icon: Icons.badge_outlined,
+            title: '角色卡',
+            subtitle: '给人设套一层固定身份 · 选中即生效',
+            trailingChevron: a.onOpenCharacterCards != null,
+            action: a.onOpenCharacterCards,
           ),
           // ---- 扩展段（真源 :552-585 有 Divider + 段标题）----
           Padding(

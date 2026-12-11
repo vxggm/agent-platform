@@ -99,7 +99,7 @@ class _SystemManagePageState extends State<SystemManagePage> {
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setDlg) => AlertDialog(
         backgroundColor: AColors.surface,
-        title: const Text('添加系统', style: TextStyle(color: AColors.ink)),
+        title: Text('添加系统', style: TextStyle(color: AColors.ink)),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Row(children: [
@@ -171,8 +171,8 @@ class _SystemManagePageState extends State<SystemManagePage> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
               children: [
                 if (!_dm.isReady)
-                  const Padding(
-                    padding: EdgeInsets.all(20),
+                  Padding(
+                    padding: const EdgeInsets.all(20),
                     child: Text('系统管理器未初始化，请重启 App',
                         style: TextStyle(color: AColors.danger)),
                   ),

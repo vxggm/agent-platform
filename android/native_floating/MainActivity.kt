@@ -203,7 +203,16 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         try {
                             val i = Intent(Intent.ACTION_UNINSTALL_PACKAGE)
                             i.data = Uri.parse("package:$pkg")
+                            // 【2026-12-11 修「卸载页一闪被弹回」】
+                            // 单 FLAG_ACTIVITY_NEW_TASK 会让系统卸载确认页进本 App 的 task，
+                            // 它 finish 时 task 回栈顶就是 FlutterActivity → 又被弹回对话页。
+                            // 用 MULTIPLE_TASK | NEW_DOCUMENT 让它进独立 task，
+                            // 卸载页结束后回桌面/上一个 App，不回我们这里。
                             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            i.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+                            }
                             startActivity(i)
                             result.success("已调起卸载确认：$pkg")
                         } catch (e: Exception) {
