@@ -22,7 +22,7 @@ class AboutPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return QScaffold(
       title: '关于',
-      subtitle: 'Workspace2 v$version',
+      subtitle: 'Cocoon AI v$version',
       onBack: onBack ?? () => Navigator.of(context).maybePop(),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -32,7 +32,7 @@ class AboutPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'AgentPlatform Workspace2',
+                  'Cocoon AI',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,

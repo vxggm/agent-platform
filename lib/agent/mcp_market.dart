@@ -216,8 +216,11 @@ class McpMarketApi {
 // ============================================================
 
 class McpMarketPage extends StatefulWidget {
-  const McpMarketPage({super.key, this.api});
+  const McpMarketPage({super.key, this.api, this.onBack});
   final McpMarketApi? api;
+
+  /// 【2026-12-11】内嵌 route 页面的返回必须走 AppShell 栈，不能 Navigator.pop（会黑屏）。
+  final VoidCallback? onBack;
 
   @override
   State<McpMarketPage> createState() => _McpMarketPageState();
@@ -357,7 +360,7 @@ class _McpMarketPageState extends State<McpMarketPage> {
     return QScaffold(
       title: 'MCP 市场',
       subtitle: '${_items.length} 个插件 · 点安装即用',
-      onBack: () => Navigator.of(context).pop(),
+      onBack: widget.onBack ?? () => Navigator.of(context).pop(),
       actions: [
         QIconButton(
           icon: Icons.refresh,

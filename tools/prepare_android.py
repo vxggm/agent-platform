@@ -29,9 +29,9 @@ import pathlib
 import re
 import sys
 
-APP_ID = "com.agentpad.workspace2"
-LABEL = "Workspace2"
-SIGNING_NAME = "workspace2Release"
+APP_ID = "com.agentpad.workspace2"  # 不变：与已装版本同包名，覆盖安装
+LABEL = "Cocoon AI"  # 【2026-12-12】应用显示名改为 Cocoon AI
+SIGNING_NAME = "workspace2Release"  # 不变：同一签名链
 
 # AGP 9.3.2 修了 JDK17 下 lint 的 JavaDocParser 崩溃
 AGP_VERSION = "9.3.2"
@@ -539,7 +539,7 @@ FLOATING_MANIFEST_SERVICE = (
     '        <service\n'
     '            android:name="com.agentpad.workspace2.screencontrol.ScreenControlService"\n'
     '            android:exported="false"\n'
-    '            android:label="Workspace2 屏幕控制"\n'
+    '            android:label="Cocoon AI 屏幕控制"\n'
     '            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n'
     '            <intent-filter>\n'
     '                <action android:name="android.accessibilityservice.AccessibilityService"/>\n'

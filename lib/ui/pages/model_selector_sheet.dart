@@ -44,6 +44,10 @@ Future<({String profileName, String modelId})?> showModelSelectorSheet(
   VoidCallback? onManage,
   Rect? anchor,
 
+  /// 【2026-12-12】立即压缩当前会话：返回省下的 token（0=没压）。
+  /// 由 main.dart 注入 _chat.compressNow，弹层只负责按钮与提示。
+  Future<int> Function()? onCompress,
+
   /// 上下文圆环数据（二代 _ChatSessionSummarySection）。
   int contextTokens = 0,
   int contextMax = 0,
@@ -66,6 +70,7 @@ Future<({String profileName, String modelId})?> showModelSelectorSheet(
       currentReasoning: currentReasoning,
       onReasoningChanged: onReasoningChanged,
       onManage: onManage,
+      onCompress: onCompress,
       transition: anim,
       dismiss: dismissNotifier,
       result: result,
@@ -82,6 +87,7 @@ class _ModelSelectorSheet extends StatefulWidget {
     required this.currentReasoning,
     required this.onReasoningChanged,
     this.onManage,
+    this.onCompress,
     this.transition,
     this.dismiss,
     this.result,
@@ -94,6 +100,7 @@ class _ModelSelectorSheet extends StatefulWidget {
   final ReasoningLevel currentReasoning;
   final ValueChanged<ReasoningLevel> onReasoningChanged;
   final VoidCallback? onManage;
+  final Future<int> Function()? onCompress;
 
   /// 当前会话上下文占用（最近一次请求的 promptTokens）与模型上下文上限。
   final int contextTokens;
@@ -145,6 +152,7 @@ class _ModelSelectorSheetState extends State<_ModelSelectorSheet>
   double? _ratio = ContextPrefs.defaultRatio;
   bool _revertible = true;
   bool _showContextEditor = false;
+  bool _compressing = false;
   final _maxCtrl = TextEditingController();
 
   /// 上限输入的显示单位：token / K / M（小白友好，默认 K）。
@@ -511,11 +519,29 @@ Widget _buildContextSection() {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        OutlinedButton.icon(
-                          onPressed: _saveMax,
-                          icon: const Icon(Icons.check, size: 14),
-                          label: const Text('保存上限'),
-                        ),
+                        Row(children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _saveMax,
+                              icon: const Icon(Icons.check, size: 14),
+                              label: const Text('保存上限'),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: widget.onCompress == null || _compressing
+                                  ? null
+                                  : _compressNow,
+                              icon: _compressing
+                                  ? const SizedBox(
+                                      width: 14, height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2))
+                                  : const Icon(Icons.compress, size: 14),
+                              label: Text(_compressing ? '压缩中…' : '立即压缩'),
+                            ),
+                          ),
+                        ]),
                         const SizedBox(height: 6),
                 Row(
                   children: [
@@ -635,6 +661,32 @@ void _showUnitMenu() {
       );
     },
   );
+}
+
+/// 【2026-12-12】立即压缩：调注入的 compressNow，压缩完关弹层。
+Future<void> _compressNow() async {
+  final fn = widget.onCompress;
+  if (fn == null || _compressing) return;
+  setState(() => _compressing = true);
+  try {
+    final saved = await fn();
+    if (!mounted) return;
+    _close(); // 压缩改了消息列表，弹层关掉让对话页重建
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(saved > 0
+          ? '已压缩上下文，省约 $saved tokens'
+          : '当前会话无需压缩（历史太短或已是最新）'),
+      duration: const Duration(seconds: 3),
+    ));
+  } catch (e) {
+    if (!mounted) return;
+    _close();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('压缩失败：$e')),
+    );
+  } finally {
+    if (mounted) setState(() => _compressing = false);
+  }
 }
 
 Future<void> _saveMax() async {

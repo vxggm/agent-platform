@@ -328,8 +328,8 @@ class AppLog {
 
   /// 版本号。⚠ 必须与 pubspec.yaml 的 version 同步，
   /// 否则崩溃报告里永远是旧值（主人明确要求版本号写死，不依赖构建时传参）。
-  static const String appVersion = '6.0.1';
-  static const int buildNumber = 101;
+  static const String appVersion = '1.0.0';
+  static const int buildNumber = 101; // 内部号不变：同签名同包名覆盖安装
 
   String _appVersion() => '$appVersion ($buildNumber)';
 

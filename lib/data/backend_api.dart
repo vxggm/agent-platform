@@ -337,7 +337,7 @@ class BackendApi {
   /// 服务端记在 users.client_info，论坛/后台可显示二代徽标。
   Future<void> reportClientInfo({
     String client = 'workspace2',
-    String version = '6.1.0+101',
+    String version = '1.0.0+101',
     String platform = 'android',
     List<String> capabilities = const [
       'avatar', 'animated_avatar', 'memory', 'multi_terminal', 'mcp', 'markdown_rust',

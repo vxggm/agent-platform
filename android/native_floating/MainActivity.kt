@@ -42,6 +42,14 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     private var browserWebView: WebView? = null
     private val browserMainThread = Handler(Looper.getMainLooper())
 
+    // ===== 2026-12-12 卸载确认（照 Operit2 preview.49 AndroidAppUninstaller）=====
+    private class PendingUninstall(val code: Int) {
+        val done = java.util.concurrent.CompletableFuture<Int>()
+    }
+    private val uninstallLock = Any()
+    private var pendingUninstall: PendingUninstall? = null
+    private val uninstallReqCode = java.util.concurrent.atomic.AtomicInteger(49000)
+
     private fun ensureBrowser(): WebView = browserWebView ?: synchronized(this) {
         browserWebView ?: runOnUiThreadSync {
             val wv = WebView(this)
@@ -82,6 +90,14 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        // 【2026-12-12】卸载确认结果分发：唤醒后台等待线程（照二代 AndroidAppUninstaller.onActivityResult）
+        synchronized(uninstallLock) {
+            val pu = pendingUninstall
+            if (pu != null && pu.code == requestCode) {
+                pu.done.complete(resultCode)
+                return
+            }
+        }
         if (requestCode == screenshotReqCode) {
             val pending = projectionResult ?: return
             projectionResult = null
@@ -200,23 +216,53 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                     "uninstallApp" -> {
                         val pkg = call.argument<String>("package_name") ?: ""
                         if (pkg.isEmpty()) { result.success("错误：package_name 为空"); return@setMethodCallHandler }
-                        try {
-                            val i = Intent(Intent.ACTION_UNINSTALL_PACKAGE)
-                            i.data = Uri.parse("package:$pkg")
-                            // 【2026-12-11 修「卸载页一闪被弹回」】
-                            // 单 FLAG_ACTIVITY_NEW_TASK 会让系统卸载确认页进本 App 的 task，
-                            // 它 finish 时 task 回栈顶就是 FlutterActivity → 又被弹回对话页。
-                            // 用 MULTIPLE_TASK | NEW_DOCUMENT 让它进独立 task，
-                            // 卸载页结束后回桌面/上一个 App，不回我们这里。
-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            i.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+                        // 【2026-12-12 根治「卸载页一闪就被拉回对话」——照 Operit2 preview.49
+                        //   AndroidAppUninstaller.kt 的真源写法，弃用 12-11 那套自创 flag】
+                        //   1) ACTION_DELETE + EXTRA_RETURN_RESULT（不是裸 ACTION_UNINSTALL_PACKAGE）
+                        //   2) startActivityForResult + 不加任何 task flag
+                        //      （NEW_DOCUMENT 在 OPPO 上会让卸载确认页瞬间 finish，task 回栈顶就是 FlutterActivity）
+                        //   3) 后台线程阻塞等用户确认（最多 110s），未确认前工具不返回、AI 不会往下跑触发页面回跳
+                        //   MethodChannel 回调在主线程，所以等待放 CompletableFuture 后台线程，避免 ANR。
+                        java.util.concurrent.CompletableFuture.runAsync {
+                            var msg = ""
+                            try {
+                                packageManager.getPackageInfo(pkg, 0) // 包不存在直接抛 NameNotFoundException
+                                val pu = synchronized(uninstallLock) {
+                                    if (pendingUninstall != null) {
+                                        throw IllegalStateException("已有卸载确认在进行中，请先在系统弹窗完成")
+                                    }
+                                    val c = uninstallReqCode.getAndIncrement()
+                                    PendingUninstall(c).also { pendingUninstall = it }
+                                }
+                                // 启动确认页必须在主线程
+                                runOnUiThread {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+                                            .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                                        startActivityForResult(intent, pu.code)
+                                    } catch (e: Exception) {
+                                        pu.done.completeExceptionally(e)
+                                    }
+                                }
+                                // 后台等确认结果，最多 110 秒（照二代 CONFIRMATION_TIMEOUT_SECONDS）
+                                val rc = pu.done.get(110, java.util.concurrent.TimeUnit.SECONDS)
+                                synchronized(uninstallLock) { if (pendingUninstall === pu) pendingUninstall = null }
+                                if (rc != RESULT_OK) {
+                                    msg = "已取消卸载：$pkg"
+                                } else {
+                                    val stillInstalled = try {
+                                        packageManager.getPackageInfo(pkg, 0); true
+                                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                                        false
+                                    }
+                                    msg = if (stillInstalled) "卸载未生效：$pkg（系统可能拒绝了卸载）"
+                                          else "已卸载：$pkg"
+                                }
+                            } catch (e: Exception) {
+                                synchronized(uninstallLock) { pendingUninstall = null }
+                                msg = "卸载失败：${e.message}"
                             }
-                            startActivity(i)
-                            result.success("已调起卸载确认：$pkg")
-                        } catch (e: Exception) {
-                            result.success("卸载失败：${e.message}")
+                            runOnUiThread { result.success(msg) }
                         }
                     }
                     "listInstalledApps" -> result.success(listLaunchableApps())

@@ -147,7 +147,7 @@ class McpConnection {
       final init = await request('initialize', {
         'protocolVersion': '2024-11-05',
         'capabilities': {},
-        'clientInfo': {'name': 'workspace2', 'version': '6.1.0'},
+        'clientInfo': {'name': 'cocoon-ai', 'version': '1.0.0'},
       });
       if (init is Map) {
         final si = init['serverInfo'];

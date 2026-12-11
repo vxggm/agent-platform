@@ -76,7 +76,7 @@ class _ScreenControlPageState extends State<ScreenControlPage>
     // 兜底：让用户手动找（toast 提示）
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请到 系统设置 → 无障碍 → Workspace2 屏幕控制 开启'),
+        content: Text('请到 系统设置 → 无障碍 → Cocoon AI 屏幕控制 开启'),
         behavior: SnackBarBehavior.floating,
       ));
     }

@@ -1274,6 +1274,65 @@ Rules:
     }
   }
 
+  /// 【2026-12-12】手动「立即压缩」：不经阈值自动触发，用户点按钮就压。
+  ///
+  /// 【为什么要单独一个公开方法】
+  ///   _startAgentTurn 里的压缩是发送前被动触发（超阈值才压），UI 层够不着。
+  ///   模型弹层加的「立即压缩」按钮需要一个 controller 入口，主动压当前会话历史。
+  /// 【语义】复用同一套 ContextCompressor + _summarizeForCompression：
+  ///   老消息 → AI 摘要 → 一条 system 检查点消息 + 保留最近原文（可退回）。
+  ///   压缩失败 / 历史太短 → 返回 0，界面提示「无需压缩」，绝不破坏会话。
+  /// 返回：省下的 token 数（0 = 没压）。
+  Future<int> compressNow() async {
+    if (isBusy || _messages.isEmpty) return 0;
+    try {
+      final history =
+          _messages.map((m) => _toWireMessage(m, includeImages: false)).toList();
+      final maxTokens = await ContextPrefs.loadMaxTokens();
+      // 自动压缩关掉（ratio=null）时，手动压缩仍按默认阈值工作。
+      final ratio = await ContextPrefs.loadRatio() ?? ContextPrefs.defaultRatio;
+      final revertible = await ContextPrefs.loadRevertible();
+      final result = await ContextCompressor.compress(
+        msgs: history,
+        maxTokens: maxTokens,
+        ratio: ratio,
+        revertible: revertible,
+        summarize: _summarizeForCompression,
+      );
+      if (!result.compressed) return 0;
+
+      // result.messages = [checkpoint, ...recent]，recent 数量 = 保留的最近原文条数。
+      final keptCount = result.messages.length - 1;
+      final cut = _messages.length - keptCount;
+      if (cut <= 0) return 0;
+      _messages.removeRange(0, cut);
+      _messages.insert(
+        0,
+        ChatMessage(
+          id: 'checkpoint-${DateTime.now().microsecondsSinceEpoch}',
+          isUser: false,
+          systemNotice: true,
+          message: UIMessage(
+            role: MessageRole.system,
+            parts: [
+              TextPart('[上下文检查点 — 以下是对更早对话的摘要]\n${result.checkpoint}')
+            ],
+          ),
+        ),
+      );
+      // 压缩后消息数变了：重算显示窗口，避免旧 windowStart 越界/错位。
+      _windowStart = -1;
+      _userPagedBack = false;
+      notifyListeners();
+      await flush();
+      appLog.i('context', '手动压缩上下文：省约 ${result.savedTokens} tokens');
+      return result.savedTokens;
+    } catch (e) {
+      appLog.w('context', '手动压缩失败：$e');
+      return 0;
+    }
+  }
+
   ///   AgentLoop 内部维护自己的 messages（OpenAI 侧协议无关结构），
   ///   首轮把会话历史转成 [{role, content}] 灌进去；工具轮由 loop 自己追加。
   Future<void> _startAgentTurn(ToolRegistry registry) async {

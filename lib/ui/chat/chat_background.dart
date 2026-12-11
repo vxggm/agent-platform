@@ -76,12 +76,42 @@ class ChatBackgroundView extends StatefulWidget {
 }
 
 class _ChatBackgroundViewState extends State<ChatBackgroundView>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   VideoPlayerController? _video;
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 24),
   )..repeat();
+
+  @override
+  void initState() {
+    super.initState();
+    // 【2026-12-12 补全 A 方案】照一代 DisposableEffect 的生命周期监听：
+    //   ON_PAUSE/STOP → pause，ON_RESUME → start。
+    //   没有它，切后台再回来视频会停在最后一帧（这就是"无效"的一半）。
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final v = _video;
+    if (v == null || !v.value.isInitialized) return;
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+      case AppLifecycleState.hidden:
+        if (v.value.isPlaying) v.pause();
+        break;
+      case AppLifecycleState.resumed:
+        // 只在仍是视频背景时恢复，避免切到别的类型又把已 dispose 的拉起来
+        if (widget.config.type == ChatBackgroundType.video && !v.value.isPlaying) {
+          v.play();
+        }
+        break;
+      case AppLifecycleState.inactive:
+        break;
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -92,8 +122,12 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
   @override
   void didUpdateWidget(covariant ChatBackgroundView old) {
     super.didUpdateWidget(old);
-    if (old.config.videoPath != widget.config.videoPath) {
-      // 换了视频文件：先销毁旧的再重建，否则旧 controller 会挡住新视频。
+    // 【2026-12-12 修「视频背景无效」】原来只比 videoPath：从「无背景」
+    //   切到「视频」时 path 没变（早就选好了）→ 不重建 → 永远黑屏。
+    //   现在 type 变化也要重建。
+    if (old.config.type != widget.config.type ||
+        old.config.videoPath != widget.config.videoPath) {
+      // 换了视频/背景类型：先销毁旧的再重建，否则旧 controller 会挡住新视频。
       _video?.dispose();
       _video = null;
       _syncVideo();
@@ -146,6 +180,7 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _video?.dispose();
     _anim.dispose();
     super.dispose();

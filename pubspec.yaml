@@ -1,7 +1,7 @@
 name: workspace2
 description: Workspace2 全平台客户端（Flutter：Android/iOS/桌面/Web）
 publish_to: 'none'
-version: 6.1.0+101
+version: 1.0.0+101
 
 environment:
   # Flutter 3.50.1 自带 Dart 3.14。

@@ -997,9 +997,98 @@ class _LiveChatPageState extends State<LiveChatPage> {
       padding: EdgeInsets.only(
         top: kToolbarHeight + MediaQuery.of(context).padding.top,
       ),
-      child: const QEmpty(
-        icon: Icons.chat_bubble_outline,
-        text: '开始对话吧\n输入任意问题，AI 会流式回复',
+      // 【2026-12-12】中间改为打字机空态：流式打出 "Cocoon AI" + 闪烁光标，
+      // 照二代 StreamCursor 语义（先出现 ▍，再逐字冒出字符）。
+      child: _TypewriterEmpty(brand: 'Cocoon AI'),
+    );
+  }
+}
+
+/// 【2026-12-12】新对话空态：品牌名逐字流式打出 + 末尾闪烁光标。
+///
+/// 【为什么要自造而不是用 QEmpty】
+///   主人明确要求「一会显示一会不显示的打字符光标，流式打出 Cocoon AI」。
+///   QEmpty 是静态图标+文字，没有打字动画。这里用 Timer 每 110ms 吐一个字符，
+///   打完停 1.6s 再从头重来（无限循环），光标始终在末尾闪（复用 StreamCursor）。
+class _TypewriterEmpty extends StatefulWidget {
+  const _TypewriterEmpty({required this.brand});
+  final String brand;
+
+  @override
+  State<_TypewriterEmpty> createState() => _TypewriterEmptyState();
+}
+
+class _TypewriterEmptyState extends State<_TypewriterEmpty> {
+  int _visible = 0;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  void _start() {
+    _timer?.cancel();
+    _visible = 0;
+    // 首字延迟 350ms（让页面先稳定），之后每 110ms 一个字符；
+    // 打满后停 1.6s 再循环。
+    _timer = Timer.periodic(const Duration(milliseconds: 110), (_) {
+      if (!mounted) return;
+      if (_visible < widget.brand.length) {
+        setState(() => _visible++);
+      } else {
+        _timer?.cancel();
+        _timer = Timer(const Duration(milliseconds: 1600), _start);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.brand.substring(0, _visible);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              color: AColors.accent.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Icon(Icons.auto_awesome, size: 30, color: AColors.accent),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                shown,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                  color: AColors.ink,
+                ),
+              ),
+              StreamCursor(fontSize: 20),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '输入任意问题，开始对话',
+            style: TextStyle(fontSize: 12, color: AColors.muted),
+          ),
+        ],
       ),
     );
   }

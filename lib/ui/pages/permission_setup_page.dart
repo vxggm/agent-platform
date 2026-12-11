@@ -74,7 +74,7 @@ class _PermissionSetupPageState extends State<PermissionSetupPage> {
               ),
               const SizedBox(height: 10),
               Text(
-                'Workspace2 需要一些系统权限才能完整工作。'
+                'Cocoon AI 需要一些系统权限才能完整工作。'
                 '授权只在本机生效，不会上传任何数据。',
                 style: TextStyle(fontSize: 14, height: 1.5, color: AColors.muted),
               ),

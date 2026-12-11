@@ -175,6 +175,7 @@ class FilesPage extends StatefulWidget {
     this.onRefresh,
     this.loading = false,
     this.initialDirectory,
+    this.sessionId,
   });
 
   final VoidCallback? onBack;
@@ -187,6 +188,9 @@ class FilesPage extends StatefulWidget {
   final VoidCallback? onRefresh;
   final bool loading;
   final String? initialDirectory;
+
+  /// 【2026-12-11】当前会话 id：文件页据此定位到该会话的工作区（加号进来时传）。
+  final String? sessionId;
 
   @override
   State<FilesPage> createState() => _FilesPageState();
@@ -211,6 +215,15 @@ class _FilesPageState extends State<FilesPage> {
   void initState() {
     super.initState();
     _boot();
+  }
+
+  /// 工作区的可辨识名字：会话工作区用会话标题，手动工作区用自身 name。
+  /// 【2026-12-11】之前下拉主标题全是"对话工作区"，没区分度。
+  String _displayNameFor(Workspace w) {
+    final t = _wsStats[w.id]?.title;
+    if (t != null && t.trim().isNotEmpty) return t;
+    if (w.name.trim().isNotEmpty && w.name != '对话工作区') return w.name;
+    return w.sessionId == null ? (w.name.isEmpty ? '手动工作区' : w.name) : '对话工作区 ${w.id}';
   }
 
   /// 算全部工作区统计（有上限，避免巨型工作区把 UI 卡死）。
@@ -255,7 +268,18 @@ class _FilesPageState extends State<FilesPage> {
       await WorkspaceStore.instance.ensureLoaded();
       final list = WorkspaceStore.instance.all;
       final cur = list.isEmpty ? null : WorkspaceStore.instance.current;
-      final target = cur ?? (list.isEmpty ? null : list.first);
+      // 【2026-12-11】优先定位到当前会话工作区（加号传进来的 initialDirectory /
+      // sessionId），否则退回 WorkspaceStore.current。之前跟当前对话对不上。
+      Workspace? target;
+      if (widget.initialDirectory != null && widget.initialDirectory!.isNotEmpty) {
+        for (final w in list) {
+          if (w.path == widget.initialDirectory) { target = w; break; }
+        }
+      }
+      target ??= (widget.sessionId != null && widget.sessionId!.isNotEmpty)
+          ? list.where((w) => w.sessionId == widget.sessionId).firstOrNull
+          : null;
+      target ??= cur ?? (list.isEmpty ? null : list.first);
       if (target == null) {
         throw StateError('没有工作区');
       }
@@ -558,7 +582,7 @@ class _FilesPageState extends State<FilesPage> {
   Widget build(BuildContext context) {
     final wsName = _workspaces
             .where((w) => w.id == _workspaceId)
-            .map((w) => w.name)
+            .map((w) => _displayNameFor(w))
             .firstOrNull ??
         'AI 工作区';
     return QScaffold(

@@ -157,7 +157,7 @@ class AgentPlatformApp extends StatelessWidget {
     _syncOrientation();
 
     return MaterialApp(
-      title: 'Workspace2',
+      title: 'Cocoon AI',
       debugShowCheckedModeBanner: false,
       // 【中文本地化】
       //   不加这三个字段，系统内置控件（长按文本的 复制/粘贴/全选、
@@ -1222,10 +1222,12 @@ final picked = await showModelSelectorSheet(
        profiles: profiles,
        activeName: activeName,
        currentReasoning: _reasoning,
-       onReasoningChanged: _applyReasoning,
-       onManage: () => _pushRoute(AppRoute.aiConfig),
-       anchor: anchor,
-       contextTokens: _chat?.lastUsage?.promptTokens ?? 0,
+onReasoningChanged: _applyReasoning,
+        onManage: () => _pushRoute(AppRoute.aiConfig),
+        // 【2026-12-12】立即压缩：把当前会话的 compressNow 注入弹层。
+        onCompress: _chat == null ? null : () => _chat!.compressNow(),
+        anchor: anchor,
+        contextTokens: _chat?.lastUsage?.promptTokens ?? 0,
        contextMax: _currentContextMax(profiles, activeName),
      );
     if (picked == null || !mounted) return;
@@ -1534,7 +1536,10 @@ onSaved: (cfg) {
             }
             return LiveChatPage(
               controller: _chat!,
-              title: '新对话',
+              // 【2026-12-11】顶栏跟随当前会话标题（之前硬编码"新对话"不会变）。
+              title: _chat!.sessionTitle.trim().isEmpty
+                  ? '新对话'
+                  : _chat!.sessionTitle,
               subtitle: _config == null
                   ? '未配置 AI 渠道'
                   : '${_config!.kind.label} · ${_config!.model}',
@@ -1612,7 +1617,7 @@ onSaved: (cfg) {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '6.1.0',
+              version: '1.0.0',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
@@ -1720,7 +1725,7 @@ onSaved: (cfg) {
 
           case AppRoute.about:
             return AboutPage(
-              version: '6.1.0',
+              version: '1.0.0',
               onBack: () => _shellKey.currentState?.pop(),
             );
 
@@ -1769,11 +1774,17 @@ onSaved: (cfg) {
           // 【2026-12-10】侧栏「市场」入口 → 二代独有 MCP 市场。
           // 个人页「应用市场」仍走 AppRoute.market（一代），互不影响。
           case AppRoute.mcpMarket:
-            return const McpMarketPage();
+            return McpMarketPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
 
           case AppRoute.files:
+            // 【2026-12-11】传当前会话工作区，文件页直接定位到这里
+            // （之前不传，文件页自己取 WorkspaceStore.current，跟当前对话对不上）。
             return FilesPage(
               onBack: () => _shellKey.currentState?.pop(),
+              initialDirectory: _chat?.workspacePath,
+              sessionId: _chat?.sessionId,
             );
 
           case AppRoute.migration:

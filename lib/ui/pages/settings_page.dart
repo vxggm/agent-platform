@@ -365,7 +365,7 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Column(
                 children: [
                   QSettingRow(
-                    title: '关于 Workspace2',
+                    title: '关于 Cocoon AI',
                     subtitle: '版本 $version',
                     icon: Icons.info_outline,
                     showArrow: true,

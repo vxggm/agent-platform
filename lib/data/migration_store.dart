@@ -55,7 +55,7 @@ class MigrationStore {
     final manifest = <String, dynamic>{
       'schemaVersion': schemaVersion,
       'kind': kind,
-      'appLabel': 'Workspace2',
+      'appLabel': 'Cocoon AI',
       'fromPackage': 'com.agentpad.workspace2',
       'exportedAtText': DateTime.now().toIso8601String(),
       'sessions': [
