@@ -94,13 +94,16 @@ class RootfsInstaller {
     String? cacheDir,
     String? appSupportDir,
     bool Function()? isCancelled,
+    /// 【2026-12-12】指定最终解包目录。下载页传 systems/cocoon-debian，
+    ///   与多系统管理对齐；不传则退回老的 <appSupport>/rootfs。
+    String? targetDir,
   }) async {
     // 【rootfs 是全局共享的，与 workspace 无关】
     //   每个对话有独立工作区（项目文件），但系统底座只装一份。
-    //   放在 <AppSupport>/rootfs —— 内部 ext4，软链接安全。
-    final base = appSupportDir != null
+    //   优先用调用方指定的 targetDir（多系统 systems/<id>），否则老路径。
+    final base = targetDir ?? (appSupportDir != null
         ? CocoonEnvCatalog.globalRootfsDir(appSupportDir)
-        : '$workspaceDir/rootfs';
+        : '$workspaceDir/rootfs');
 
     // 【红线：rootfs 绝不能落在外部存储】
     //   /sdcard 是 FUSE/sdcardfs，建不了 symlink。Debian rootfs 的

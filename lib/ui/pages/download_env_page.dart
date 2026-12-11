@@ -20,6 +20,7 @@ import '../../ai/cocoon_env_catalog.dart';
 import '../../ai/cocoon_toolchain_catalog.dart';
 import '../../ai/rootfs_installer.dart';
 import '../../ai/toolchain_installer.dart';
+import '../../agent/distro_manager.dart';
 import '../../agent/native_deployer.dart';
 import '../design/q_design.dart';
 import '../design/snake_progress.dart';
@@ -126,7 +127,11 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     }
 
     setState(() {
-      _installed = card.installed(dir);
+      // 【2026-12-12】用真实 shell 判据（跟终端 isInstalledAsync 一致），
+      // 不依赖 .distro-installed 标记——迁移过来的系统可能没这个标记。
+      _installed = [
+        'bin/sh', 'bin/busybox', 'usr/bin/dash', 'bin/bash', 'usr/bin/bash',
+      ].any((p) => File('$dir/$p').existsSync());
       _diagText = '$diag\n$nativeDiag';
     });
   }
@@ -228,10 +233,13 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
     if (mounted) setState(() => _toolchainBusy = false);
   }
 
-  /// rootfs 是**全局共享**的（App 私有 ext4），与当前工作区无关。
+  /// 【2026-12-12 修「装了却显示未安装」】rootfs 实际落在多系统管理的
+  ///   <support>/systems/cocoon-debian/（DistroManager 默认系统），
+  ///   不再是老的 <support>/rootfs（那个会被 _migrateLegacy 搬走）。
+  ///   检测/安装/JRE 全部对齐这个目录，才不会装完重启又误报未安装。
   String get _rootfsDir => _supportDir == null
       ? ''
-      : CocoonEnvCatalog.globalRootfsDir(_supportDir!);
+      : DistroManager.instance.systemDir(DistroManager.instance.defaultSystemId);
 
   /// 【主流程】下载 → 校验 → 解包 → 安装校验。
   ///
@@ -273,6 +281,8 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
         fileMatch: card.fileMatch,
         workspaceDir: widget.workspaceDir,
         appSupportDir: _supportDir,
+        // 【2026-12-12】直接装进多系统默认目录，不再落老 rootfs 被迁移。
+        targetDir: _rootfsDir.isEmpty ? null : _rootfsDir,
         xzToolPath: xzPath,
         cacheDir: cacheDir,
         isCancelled: () => _cancelRequested,
@@ -292,6 +302,12 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
       );
 
       if (!mounted) return;
+      // 【2026-12-12】给多系统管理打安装标记 + 识别 libc/arch，
+      // 这样「系统管理」页也认这个系统、默认指针指向它。
+      try {
+        await DistroManager.instance.markInstalled(
+            DistroManager.instance.defaultSystemId);
+      } catch (_) {}
       setState(() {
         _phase = InstallPhase.done;
         _progress = 1;

@@ -90,6 +90,9 @@ class DistroManager {
 
   bool get isReady => _loaded;
 
+  /// 内置默认系统的 id（同步，供下载页等对齐安装/检测目录用）。
+  String get defaultSystemId => _defaultId;
+
   /// systems 根目录。
   String get systemsDir => '$_baseDir/systems';
 
