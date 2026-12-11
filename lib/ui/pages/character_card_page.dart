@@ -149,8 +149,8 @@ class _CharacterCardPageState extends State<CharacterCardPage> {
                   ),
                 ),
                 if (_cards.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 40),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 40),
                     child: Center(
                       child: Text('还没有角色卡，点右下 + 新建',
                           style: TextStyle(color: AColors.muted)),
