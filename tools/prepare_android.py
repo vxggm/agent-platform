@@ -639,6 +639,17 @@ def patch_floating(root: pathlib.Path) -> None:
         dst.write_text(text, encoding="utf-8")
         print(f"  OperitOpenFileProvider.kt → {pkg_name}")
 
+    # 1.66) 拷 VideoBackgroundView（视频背景原生 VideoView，照一代真机方案）
+    vb_src = root / "android/native_floating/VideoBackgroundView.kt"
+    if vb_src.is_file() and fp_pkg.is_dir():
+        dst = fp_pkg / "VideoBackgroundView.kt"
+        import re as _re3
+        pkg_name3 = ".".join(fp_pkg.relative_to(root / "android/app/src/main/kotlin").parts)
+        text3 = vb_src.read_text(encoding="utf-8")
+        text3 = _re3.sub(r'^package\s+[\w.]+', f'package {pkg_name3}', text3, count=1, flags=_re3.M)
+        dst.write_text(text3, encoding="utf-8")
+        print(f"  VideoBackgroundView.kt → {pkg_name3}")
+
     # 1.7) 无障碍服务配置 XML + strings
     cfg_src = root / "android/native_floating/screen_control_config.xml"
     res_xml = root / "android/app/src/main/res/xml"

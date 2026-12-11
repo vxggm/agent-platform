@@ -507,11 +507,6 @@ class _ToolDetailSurfaceState extends State<ToolDetailSurface> {
                           ),
                         ),
                       ),
-                      Text(
-                        // 字节数让用户对输出体量有预期
-                        '${utf8.encode(widget.text).length} B',
-                        style: TextStyle(fontSize: 10, color: AColors.faint),
-                      ),
                     ],
                   ),
                 ),

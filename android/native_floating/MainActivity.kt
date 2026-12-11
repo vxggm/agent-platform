@@ -118,6 +118,11 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // 【视频背景】注册原生 VideoView PlatformView（仅 Android 用；其它平台走 video_player）
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "videoBackground", VideoBackgroundViewFactory()
+        )
+
         // 【nativeLibraryDir】jniLibs 迁移后 Dart 需要知道 so 的真实路径
         //   （/data/app/.../lib/<abi>/，系统保证可 exec，无需 chmod）。
         //   Dart 侧拿不到 applicationInfo，走这条通道拿。

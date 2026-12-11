@@ -95,8 +95,7 @@ class CocoonEnvCatalog {
         'arm64-v8a': EnvCard(
           id: 'cocoon-arm64-v8a',
           title: 'Cocoon AI OS 1.0（arm64）',
-          desc: 'Debian 13.8 二创系统 · 预装 Python3.13/pip/Node/npm/gcc/g++/make · '
-              'apt 已放开沙箱限制 · proot 终端与 AI 共享。大多数手机选这个。',
+          desc: 'Android 手机。',
           shareUrl: 'https://share.feijipan.com/s/BZfIyP1c',
           fileMatch: 'arm64-v8a.tar.gz',
           sizeText: '225 MB',
@@ -105,8 +104,7 @@ class CocoonEnvCatalog {
         'armeabi-v7a': EnvCard(
           id: 'cocoon-armeabi-v7a',
           title: 'Cocoon AI OS 1.0（arm32）',
-          desc: 'Debian 13.8 二创系统 · 32 位老机专用 · 同 arm64 版预装内容。'
-              '仅 32 位 CPU 的设备可见。',
+          desc: '32 位 Android 手机。',
           shareUrl: 'https://share.feijipan.com/s/BZfIyP1c',
           fileMatch: 'armeabi-v7a.tar.gz',
           sizeText: '193 MB',
@@ -115,7 +113,7 @@ class CocoonEnvCatalog {
         'x86_64': EnvCard(
           id: 'cocoon-x86_64',
           title: 'Cocoon AI OS 1.0（x86_64）',
-          desc: 'Debian 13.8 二创系统 · 模拟器 / x86 平板专用 · 同 arm64 版预装内容。',
+          desc: 'x86 模拟器 / 平板。',
           shareUrl: 'https://share.feijipan.com/s/BZfIyP1c',
           fileMatch: 'x86_64.tar.gz',
           sizeText: '233 MB',
@@ -124,7 +122,7 @@ class CocoonEnvCatalog {
         'x86': EnvCard(
           id: 'cocoon-x86',
           title: 'Cocoon AI OS 1.0（x86 32 位）',
-          desc: 'Debian 12 bookworm 二创系统 · 32 位模拟器专用（Debian 13 无完整 i386）。',
+          desc: '32 位 x86 模拟器。',
           shareUrl: 'https://share.feijipan.com/s/BZfIyP1c',
           fileMatch: 'x86.tar.gz',
           sizeText: '219 MB',

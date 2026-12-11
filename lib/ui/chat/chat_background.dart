@@ -10,7 +10,10 @@ library;
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show AndroidView, StandardMessageCodec, PlatformViewHitTestBehavior;
 import 'package:video_player/video_player.dart';
 
 import '../../theme/theme_store.dart';
@@ -78,6 +81,13 @@ class ChatBackgroundView extends StatefulWidget {
 class _ChatBackgroundViewState extends State<ChatBackgroundView>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   VideoPlayerController? _video;
+
+  /// 是否用原生 VideoView 播背景（仅 Android）。
+  /// Android 上 video_player(ExoPlayer) 真机初始化一直失败，改走编译进 APK 的原生 VideoView；
+  /// 其它平台没有这个 PlatformView，继续用 video_player。
+  bool get _useNativeVideo =>
+      !kIsWeb && Platform.isAndroid;
+
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 24),
@@ -137,6 +147,12 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
 
   void _syncVideo() {
     final path = widget.config.videoPath;
+    // Android 走原生 VideoView，不初始化 video_player。
+    if (_useNativeVideo) {
+      _video?.dispose();
+      _video = null;
+      return;
+    }
     if (widget.config.type != ChatBackgroundType.video || path.isEmpty) {
       _video?.dispose();
       _video = null;
@@ -178,6 +194,39 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
     return img;
   }
 
+  /// 视频背景：Android 走原生 VideoView（真机唯一能播的路），其它平台继续 video_player。
+  Widget _buildVideo(String path) {
+    if (path.isEmpty) return const SizedBox.shrink();
+    if (_useNativeVideo) {
+      return SizedBox.expand(
+        child: AndroidView(
+          viewType: 'videoBackground',
+          creationParams: {
+            'path': path,
+            'volume': widget.config.videoVolume,
+          },
+          creationParamsCodec: const StandardMessageCodec(),
+          // 视频在背景层，用非混合模式避免它盖到对话文字/气泡上面。
+          hitTestBehavior: PlatformViewHitTestBehavior.translucent,
+        ),
+      );
+    }
+    // 桌面/iOS：video_player 本来就能用。
+    if (_video != null && _video!.value.isInitialized) {
+      return SizedBox.expand(
+        child: FittedBox(
+          fit: BoxFit.cover,
+          child: SizedBox(
+            width: _video!.value.size.width,
+            height: _video!.value.size.height,
+            child: VideoPlayer(_video!),
+          ),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -207,16 +256,7 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
             ChatBackgroundType.image => cfg.imagePath.isEmpty
                 ? const SizedBox.shrink()
                 : _buildImage(cfg.imagePath),
-            ChatBackgroundType.video => _video != null && _video!.value.isInitialized
-                ? SizedBox.expand(child: FittedBox(
-                    fit: BoxFit.cover,
-                    child: SizedBox(
-                      width: _video!.value.size.width,
-                      height: _video!.value.size.height,
-                      child: VideoPlayer(_video!),
-                    ),
-                  ))
-                : const SizedBox.shrink(),
+            ChatBackgroundType.video => _buildVideo(cfg.videoPath),
             ChatBackgroundType.animated => AnimatedBuilder(
                 animation: _anim,
                 builder: (_, __) => CustomPaint(

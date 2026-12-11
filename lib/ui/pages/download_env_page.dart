@@ -500,10 +500,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                           color: AColors.ink)),
                 ),
               ]),
-              const SizedBox(height: QSpace.sm),
-              Text('ecj / d8 / apksigner + android.jar(API35) + 当前 ABI 的 aapt2，'
-                  '全局共享一份，AI 可用 /toolchain 路径访问。',
-                  style: TextStyle(fontSize: 13, color: AColors.muted, height: 1.5)),
               const SizedBox(height: QSpace.md),
               Wrap(spacing: QSpace.sm, runSpacing: QSpace.sm, children: [
                 _chip('编译工具 ${_toolchainInstalled ? "已装" : "未装"}',
@@ -566,21 +562,6 @@ class _DownloadEnvPageState extends State<DownloadEnvPage> {
                   onPressed: _toolchainBusy ? null : () => _installToolchain('jre'),
                 ),
               ),
-            ]),
-          ),
-          const SizedBox(height: QSpace.lg),
-          const QSectionTitle('说明'),
-          QCard(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('· rootfs 是 AI 终端与 proot 容器的底层系统',
-                  style: TextStyle(fontSize: 13, color: AColors.muted)),
-              const SizedBox(height: QSpace.sm),
-              Text('· 下载约 141 MB，解包 4 万+ 文件，全程 1~5 分钟',
-                  style: TextStyle(fontSize: 13, color: AColors.muted)),
-              const SizedBox(height: QSpace.sm),
-              Text('· 下载与解包均可中断，失败只在页内提示，不会闪退',
-                  style: TextStyle(fontSize: 13, color: AColors.muted)),
             ]),
           ),
         ],

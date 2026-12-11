@@ -1031,15 +1031,15 @@ class _TypewriterEmptyState extends State<_TypewriterEmpty> {
   void _start() {
     _timer?.cancel();
     _visible = 0;
-    // 首字延迟 350ms（让页面先稳定），之后每 110ms 一个字符；
-    // 打满后停 1.6s 再循环。
+    // 【2026-12-12 修】打完就停在 "Cocoon AI"，不再循环重播——
+    //   这不是动态背景，主人原话「打完就没事了」。末尾光标仍会闪，
+    //   但文字本身只逐字出现一次。
     _timer = Timer.periodic(const Duration(milliseconds: 110), (_) {
       if (!mounted) return;
       if (_visible < widget.brand.length) {
         setState(() => _visible++);
       } else {
-        _timer?.cancel();
-        _timer = Timer(const Duration(milliseconds: 1600), _start);
+        _timer?.cancel(); // 打满即停，不重来
       }
     });
   }
@@ -1053,41 +1053,23 @@ class _TypewriterEmptyState extends State<_TypewriterEmpty> {
   @override
   Widget build(BuildContext context) {
     final shown = widget.brand.substring(0, _visible);
+    final done = _visible >= widget.brand.length;
     return Center(
-      child: Column(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Container(
-            width: 64,
-            height: 64,
-            decoration: BoxDecoration(
-              color: AColors.accent.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Icon(Icons.auto_awesome, size: 30, color: AColors.accent),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Text(
-                shown,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                  color: AColors.ink,
-                ),
-              ),
-              StreamCursor(fontSize: 20),
-            ],
-          ),
-          const SizedBox(height: 10),
           Text(
-            '输入任意问题，开始对话',
-            style: TextStyle(fontSize: 12, color: AColors.muted),
+            shown,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+              color: AColors.ink,
+            ),
           ),
+          // 【2026-12-12】打完就停：光标只在打字过程中闪，打完移除。
+          if (!done) StreamCursor(fontSize: 22),
         ],
       ),
     );

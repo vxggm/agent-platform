@@ -143,6 +143,8 @@ Future<void> bindWorkspace(String path) async {
     //   之前只设 _workspaceChangedNotice，UI 上零痕迹，用户以为没生效。
     _appendWorkspaceNotice('工作区已切换：$path');
     notifyListeners();
+    // 【2026-12-12】立即落盘，重启/切会话后能恢复这个绑定。
+    flush();
   }
   /// 恢复默认会话工作区（取消自定义绑定）。
   Future<void> resetWorkspace() async {
@@ -153,6 +155,7 @@ Future<void> bindWorkspace(String path) async {
     _workspaceChangedNotice = _workspacePath ?? '';
     _appendWorkspaceNotice('已恢复默认工作区：${_workspacePath ?? ''}');
     notifyListeners();
+    flush(); // 恢复默认也要清掉已落盘的自定义绑定
   }
 
   /// 往消息流里插一条「系统提示」（居中提示条，不是气泡）。
@@ -816,6 +819,8 @@ Rules:
         updatedAt: _updatedAt,
         messageCount: msgs.length,
         preview: last.length <= 40 ? last : '${last.substring(0, 40)}…',
+        // 【2026-12-12】自定义工作区随会话落盘，重启/切换不丢。
+        customWorkspace: _customWorkspace ?? '',
       ));
 
       // 1) 消息体（此时索引已有 title，能正确写进会话文件）
@@ -2026,6 +2031,22 @@ Rules:
   ///   构造函数必须同步返回，而读盘是异步的。放这儿让调用方
   ///   （_RootHostState）自己 await，好控制启动时序。
   Future<void> restore() async {
+    // 【2026-12-12】恢复该会话绑定的自定义工作区（重启/切换后不丢）。
+    try {
+      final metas = await SessionStore.list();
+      for (final m in metas) {
+        if (m.id == sessionId && m.customWorkspace.isNotEmpty) {
+          final ws = m.customWorkspace;
+          // 目录还在才恢复（用户可能已手动删掉）
+          if (Directory(ws).existsSync()) {
+            _customWorkspace = ws;
+            _workspacePath = ws;
+            _agentRegistry?.rebindWorkspace(ws);
+          }
+          break;
+        }
+      }
+    } catch (_) {}
     final stored = await SessionStore.loadMessages(sessionId);
     // 分支库也一起恢复（v2 持久化：重启后分支还在）
     final b = await SessionStore.loadBranches(sessionId);

@@ -92,6 +92,7 @@ class SessionMeta {
     required this.updatedAt,
     this.messageCount = 0,
     this.preview = '',
+    this.customWorkspace = '',
   });
 
   final String id;
@@ -102,12 +103,18 @@ class SessionMeta {
   /// 最后一条消息的纯文本截断，侧栏副标题用。
   final String preview;
 
+  /// 【2026-12-12】用户为该会话绑定的自定义工作区绝对路径（空 = 用默认会话工作区）。
+  ///   存进索引，重启/切会话后 restore() 能读回来，绑定才真正持久化。
+  final String customWorkspace;
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
         'updatedAt': updatedAt.toIso8601String(),
         'messageCount': messageCount,
         'preview': preview,
+        // 二代扩展字段，一代 JSON 没有时为空，不影响导入
+        if (customWorkspace.isNotEmpty) 'customWorkspace': customWorkspace,
       };
 
   static SessionMeta fromJson(Map<String, dynamic> m) => SessionMeta(
@@ -118,6 +125,7 @@ class SessionMeta {
                 DateTime.now(),
         messageCount: m['messageCount'] is int ? m['messageCount'] as int : 0,
         preview: (m['preview'] as String?) ?? '',
+        customWorkspace: (m['customWorkspace'] as String?) ?? '',
       );
 
   SessionMeta copyWith({
@@ -125,6 +133,7 @@ class SessionMeta {
     DateTime? updatedAt,
     int? messageCount,
     String? preview,
+    String? customWorkspace,
   }) =>
       SessionMeta(
         id: id,
@@ -132,6 +141,7 @@ class SessionMeta {
         updatedAt: updatedAt ?? this.updatedAt,
         messageCount: messageCount ?? this.messageCount,
         preview: preview ?? this.preview,
+        customWorkspace: customWorkspace ?? this.customWorkspace,
       );
 }
 

@@ -63,7 +63,7 @@ class AgentComposer extends StatefulWidget {
     this.onSendWithoutAnswer,
     this.floatingMode = false,
     this.clearFocusSignal = 0,
-    this.hintText = '输入消息与 AI 聊天…',
+    this.hintText = '输入消息…',
     this.attachActive = false,
   });
 
