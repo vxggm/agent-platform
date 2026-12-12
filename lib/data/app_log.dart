@@ -32,6 +32,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 日志级别，与一代 AppLog 的 LEVEL_* 对齐。
 enum LogLevel {
@@ -77,18 +78,64 @@ class AppLog {
 
   static final AppLog instance = AppLog._();
 
-  // ---- 与一代完全一致的常量 ----
-  static const int maxMemory = 800; // 内存保留条数
+  // ---- 常量（2026-12-12 主人定：800 不够，内存缓冲加大到 2 万条）----
+  // 一代是 800 条；二代界面按 800/页分页加载，内存必须够大才能翻页。
+  static const int maxMemory = 20000; // 内存保留条数（约 4MB）
+  static const int pageSize = 800; // 界面每页显示条数
   static const int maxFileBytes = 512 * 1024; // 单文件 512KB
-  static const int flushIntervalMs = 3000; // 最多 3 秒落盘一次
+  static const int flushIntervalMs = 5000; // 主人定：5 秒落盘一次
+  static const _keyCapture = 'app_log_capture_enabled_v1';
 
   final List<LogEntry> _buffer = [];
   bool _started = false;
   bool _dirty = false;
-  int _lastFlush = 0;
   Timer? _flushTimer;
+
+  /// 增量落盘游标：_buffer 中已写到文件的条数。
+  /// 每次 flushNow 只写 [_flushedCount, _buffer.length) 这一段，绝不全量重写。
+  int _flushedCount = 0;
+
+  /// 落盘重入锁：文件 IO 慢时避免多个 flush 叠加（防卡顿关键）。
+  bool _flushing = false;
+
   Directory? _logDir;
   Directory? _crashDir;
+
+  /// 全局捕获开关（持久化）。true = 任何时候都记（含退出日志界面后）；
+  /// false = 只在日志界面打开时记（[_inLogView] = true）。
+  bool _captureEnabled = true;
+  bool get captureEnabled => _captureEnabled;
+
+  /// 日志界面是否正开着（内存态，exit 界面时置回 false）。
+  bool _inLogView = false;
+
+  /// 是否当前应该记录：全局开关打开，或日志界面正打开。
+  bool get _shouldRecord => _captureEnabled || _inLogView;
+
+  /// 加载持久化开关（main 启动时调用）。
+  Future<void> loadCaptureFlag() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      _captureEnabled = sp.getBool(_keyCapture) ?? true;
+    } catch (_) {}
+  }
+
+  /// 设置全局捕获开关。关闭时若不在日志界面，则停止记录（但已记录的保留）。
+  Future<void> setCaptureEnabled(bool v) async {
+    // 先记一条 force 日志（关闭后普通 i 会被自己的开关吞掉）。
+    _log(LogLevel.info, 'AppLog',
+        v ? '全局日志捕获已开启' : '全局日志捕获已关闭（仅日志界面内记录）',
+        force: true);
+    _captureEnabled = v;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool(_keyCapture, v);
+    } catch (_) {}
+  }
+
+  /// 日志界面进入/退出（由 LogPage 调）。退出后若全局开关关，则停止记录。
+  void enterLogView() => _inLogView = true;
+  void exitLogView() => _inLogView = false;
 
   final List<void Function(LogEntry)> _listeners = [];
 
@@ -97,6 +144,37 @@ class AppLog {
 
   /// 导出成纯文本（分享 / 复制用）。
   String exportText() => _buffer.map((e) => e.format()).join('\n');
+
+  /// 一键导出「本次运行」日志文件，返回文件路径。
+  /// 只含本次进程启动后的日志（不含上次启动残留的历史），
+  /// 文件名带时间戳，写到 logs/export_<时间戳>.txt。
+  Future<String?> exportCurrentSessionFile() async {
+    await flushNow(); // 先把内存里的增量落盘
+    final dir = _logDir;
+    if (dir == null) return null;
+    try {
+      final d = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final stamp = '${d.year}${two(d.month)}${two(d.day)}_'
+          '${two(d.hour)}${two(d.minute)}${two(d.second)}';
+      final file = File('${dir.path}/export_$stamp.txt');
+      final divider = List.filled(40, '-').join();
+      await file.writeAsString(
+        'Cocoon AI 运行日志 · 本次启动 $stamp\n'
+        '共 ${_buffer.length} 条\n'
+        '$divider\n'
+        '${exportText()}\n',
+        encoding: utf8,
+      );
+      i('AppLog', '已导出本次日志：${file.path}');
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 本次运行日志条数。
+  int get currentSessionCount => _buffer.length;
 
   void addListener(void Function(LogEntry) l) => _listeners.add(l);
   void removeListener(void Function(LogEntry) l) => _listeners.remove(l);
@@ -118,7 +196,16 @@ class AppLog {
     }
 
     await _loadTailFromFile();
+    // 历史行已经在文件里了，游标推进到 buffer 末尾，避免下次把历史重复写一遍。
+    _flushedCount = _buffer.length;
+
+    // 加载全局捕获开关（默认开）。
+    await loadCaptureFlag();
+
     i('AppLog', '日志中心已启动');
+
+    // 启动 5 秒周期落盘 Timer（增量写，防卡顿）。
+    _startFlushTimer();
 
     // 兜底：检查上次是否异常退出（Dart 层接不到原生崩溃）
     await _checkLastSessionClean();
@@ -146,14 +233,22 @@ class AppLog {
     _log(ok ? LogLevel.info : LogLevel.warn, 'NET', msg);
   }
 
-  void _log(LogLevel level, String tag, String message) {
+  void _log(LogLevel level, String tag, String message, {bool force = false}) {
+    // 捕获开关：全局关闭且不在日志界面时，丢弃普通日志。
+    // 但崩溃 / 开关切换这类关键日志 force=true 强制记录。
+    if (!force && !_shouldRecord) return;
+
     final entry = LogEntry(
       timeMs: DateTime.now().millisecondsSinceEpoch,
       level: level,
       tag: tag,
       message: message,
     );
-    if (_buffer.length >= maxMemory) _buffer.removeAt(0);
+    if (_buffer.length >= maxMemory) {
+      _buffer.removeAt(0);
+      // 头部被挤掉，游标同步回退，避免漏写/错位。
+      if (_flushedCount > 0) _flushedCount--;
+    }
     _buffer.add(entry);
 
     // 同步镜像到控制台（debug 下方便调试）
@@ -172,22 +267,37 @@ class AppLog {
     }
   }
 
-  // ---------------- 落盘（节流 + 异步）----------------
+  // ---------------- 落盘（周期 + 增量 + 防卡顿）----------------
 
-  void _scheduleFlush() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastFlush < flushIntervalMs) return;
-    _lastFlush = now;
+  /// 启动周期 Timer：每 5 秒检查一次，有脏数据才写。
+  /// 【为什么不每条日志都 cancel+Timer】那样高频日志下会创建上百个 Timer，
+  /// 且每条都 append 一次文件 = 卡顿源头。改成固定周期 + 一次批量增量写。
+  void _startFlushTimer() {
     _flushTimer?.cancel();
-    _flushTimer = Timer(Duration.zero, () => flushNow());
+    _flushTimer = Timer.periodic(
+      const Duration(milliseconds: flushIntervalMs),
+      (_) => flushNow(),
+    );
   }
 
+  /// _log 里只标脏，不再调度 Timer（周期 Timer 会来取）。
+  void _scheduleFlush() {
+    _dirty = true;
+  }
+
+  /// 增量落盘：只写 [_flushedCount, _buffer.length) 新增段。
+  /// 单次最多写 2000 条（约 200KB），剩下的下个周期再写 —— 防止一次性
+  /// 全量写 2 万条卡住 UI。带重入锁，IO 慢时不叠加。
   Future<void> flushNow() async {
-    if (!_dirty) return;
-    _dirty = false;
+    if (_flushing || !_dirty) return;
     final dir = _logDir;
     if (dir == null) return;
+    if (_flushedCount >= _buffer.length) {
+      _dirty = false;
+      return;
+    }
 
+    _flushing = true;
     try {
       final file = File('${dir.path}/app.log');
 
@@ -196,18 +306,29 @@ class AppLog {
         final bak = File('${dir.path}/app.log.1');
         if (await bak.exists()) await bak.delete();
         await file.rename(bak.path);
+        // 滚动后文件内容清空，游标归零，全量重写当前 buffer
+        _flushedCount = 0;
       }
 
-      // 只追写新增部分（取最后 200 条，一代同款）
-      final tail = _buffer.length > 200
-          ? _buffer.sublist(_buffer.length - 200)
-          : _buffer;
+      final end = (_flushedCount + 2000).clamp(0, _buffer.length);
+      final chunk = _buffer.sublist(_flushedCount, end);
+      if (chunk.isEmpty) {
+        _dirty = false;
+        return;
+      }
       await file.writeAsString(
-        '${tail.map((e) => e.format()).join('\n')}\n',
+        '${chunk.map((e) => e.format()).join('\n')}\n',
         mode: FileMode.append,
         encoding: utf8,
       );
-    } catch (_) {}
+      _flushedCount = end;
+      // 还有剩余没写完 → 保持 dirty，下个周期继续（不立刻写，防卡顿）
+      _dirty = _flushedCount < _buffer.length;
+    } catch (_) {
+      // 写失败保持 dirty，下个周期重试
+    } finally {
+      _flushing = false;
+    }
   }
 
   Future<void> _loadTailFromFile() async {
@@ -243,13 +364,15 @@ class AppLog {
 
   Future<void> clear() async {
     _buffer.clear();
+    _flushedCount = 0;
+    _dirty = false;
     try {
       final dir = _logDir;
       if (dir != null) {
         await File('${dir.path}/app.log').writeAsString('');
       }
     } catch (_) {}
-    i('AppLog', '日志已清空');
+    _log(LogLevel.info, 'AppLog', '日志已清空', force: true);
   }
 
   // ---------------- 崩溃 ----------------

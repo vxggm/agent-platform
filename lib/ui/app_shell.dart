@@ -39,6 +39,7 @@ enum AppRoute {
   files('文件'),
   forum('论坛'),
   market('市场'),
+  marketHub('市场中心'),
   mcpMarket('MCP市场'),
   profile('个人'),
   settings('设置'),
@@ -52,9 +53,11 @@ enum AppRoute {
   characterCards('角色卡'),
   memory('记忆'),
   wallet('钱包与卡密'),
+  officialModels('官方模型'),
   downloadEnv('下载环境'),
   builtinService('内置服务'),
   migration('数据迁移'),
+  log('运行日志'),
   about('关于');
 
   const AppRoute(this.label);
@@ -417,7 +420,7 @@ class AppShellState extends State<AppShell> {
       onOpenProfile: withAutoClose(() => _push(AppRoute.profile)),
       onOpenFiles: withAutoClose(() => _push(AppRoute.files)),
       onOpenForum: withAutoClose(() => _push(AppRoute.forum)),
-      onOpenMarket: withAutoClose(() => _push(AppRoute.mcpMarket)),
+      onOpenMarket: withAutoClose(() => _push(AppRoute.marketHub)),
       onOpenSettings: withAutoClose(() => _push(AppRoute.settings)),
     );
   }

@@ -24,6 +24,7 @@ class SettingsPage extends StatefulWidget {
     this.onBack,
     this.onOpenProfile,
     this.onOpenWallet,
+    this.onOpenOfficialModels,
     this.onOpenModelChannels,
     this.onOpenMcpSettings,
     this.onOpenImageGen,
@@ -42,6 +43,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onBack;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenWallet;
+  final VoidCallback? onOpenOfficialModels;
   final VoidCallback? onOpenModelChannels;
   final VoidCallback? onOpenMcpSettings;
   final VoidCallback? onOpenImageGen;
@@ -66,6 +68,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onBack => widget.onBack;
   VoidCallback? get onOpenProfile => widget.onOpenProfile;
   VoidCallback? get onOpenWallet => widget.onOpenWallet;
+  VoidCallback? get onOpenOfficialModels => widget.onOpenOfficialModels;
   VoidCallback? get onOpenModelChannels => widget.onOpenModelChannels;
   VoidCallback? get onOpenMcpSettings => widget.onOpenMcpSettings;
   VoidCallback? get onOpenImageGen => widget.onOpenImageGen;
@@ -78,16 +81,6 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenBuiltinService => widget.onOpenBuiltinService;
   VoidCallback? get onOpenBackground => widget.onOpenBackground;
   VoidCallback? get onOpenSystemManage => widget.onOpenSystemManage;
-
-  bool _showOfficial = false;
-
-  @override
-  void initState() {
-    super.initState();
-    ConfigStore.showOfficialModels().then((v) {
-      if (mounted) setState(() => _showOfficial = v);
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -211,17 +204,27 @@ class _SettingsPageState extends State<SettingsPage> {
             child: QCard(
               padding: EdgeInsets.zero,
               child: Column(
-                children: [
-                  QSettingRow(
-                    title: '模型渠道',
-                    subtitle: '官方渠道与自定义 API',
-                    icon: Icons.hub_outlined,
-                    iconColor: AColors.teal,
-                    showArrow: true,
-                    onTap: onOpenModelChannels,
-                  ),
-                   _divider(),
-                  QSettingRow(
+children: [
+                   QSettingRow(
+                     title: '官方模型',
+                     subtitle: '113 个文本模型 · 价格 · 统一密钥',
+                     icon: Icons.auto_awesome_outlined,
+                     iconColor: AColors.violet,
+                     showArrow: true,
+                     onTap: onOpenOfficialModels,
+                   ),
+                    _divider(),
+                   QSettingRow(
+                     title: '模型渠道',
+                     subtitle: '官方渠道与自定义 API',
+                     icon: Icons.hub_outlined,
+                     iconColor: AColors.teal,
+                     showArrow: true,
+                     onTap: onOpenModelChannels,
+                   ),
+                    _divider(),
+                   QSettingRow(
+                     // 【命名对齐主人定论】
                     // 【命名对齐主人定论】应用市场是一代的（APK/JS 插件包），
                     //   这里是**二代独有的 MCP 插件**，所以标题就叫「MCP 插件」，
                     //   别跟应用市场混。市场入口在这一页顶部的卡片里。
@@ -331,31 +334,6 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
 
-          // ---------------- 更多设置 ----------------
-          const QSectionTitle('更多设置'),
-          QStaggeredIn(
-            index: 7,
-            child: QCard(
-              padding: EdgeInsets.zero,
-              child: Column(children: [
-                QSettingRow(
-                  title: '显示一代官方模型',
-                  subtitle: '开启后模型列表首位出现 kami 官方付费模型（按余额计费）',
-                  icon: Icons.auto_awesome_outlined,
-                  iconColor: AColors.violet,
-                  trailing: Switch.adaptive(
-                    value: _showOfficial,
-                    activeColor: AColors.accent,
-                    onChanged: (v) async {
-                      await ConfigStore.setShowOfficialModels(v);
-                      if (mounted) setState(() => _showOfficial = v);
-                    },
-                  ),
-                ),
-              ]),
-            ),
-          ),
-
           // ---------------- 关于 ----------------
           const QSectionTitle('关于'),
           QStaggeredIn(
@@ -373,8 +351,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   _divider(),
                   QSettingRow(
-                    title: '运行日志',
-                    subtitle: '排查问题时用',
+                    title: '日志中心',
+                    subtitle: '实时日志 · 分页查看 · 一键导出',
                     icon: Icons.description_outlined,
                     showArrow: true,
                     onTap: onOpenLog,

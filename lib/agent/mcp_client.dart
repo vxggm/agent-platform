@@ -30,6 +30,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/app_log.dart' show appLog;
+
 /// MCP 服务器配置。
 class McpServerConfig {
   const McpServerConfig({
@@ -127,6 +129,16 @@ class McpConnection {
   List<McpTool> tools = const [];
   String serverInfo = '';
 
+  /// 【2026-12-12】启动日志（真源 appendPluginLoadingItemLog）：
+  /// 收 stderr + 状态变更，给「MCP 加载会话」浮层实时显示。
+  final List<String> logs = [];
+  static const int _maxLogs = 200;
+  void logLine(String line) {
+    if (line.trim().isEmpty) return;
+    logs.add('${DateTime.now().toString().substring(11, 23)} $line');
+    if (logs.length > _maxLogs) logs.removeAt(0);
+  }
+
   bool get isConnected => status == McpStatus.connected;
 
   Future<void> connect() async {
@@ -137,12 +149,16 @@ class McpConnection {
     }
     status = McpStatus.connecting;
     lastError = '';
+    logLine('启动 ${config.transport} 连接…');
     try {
       if (config.transport == 'stdio') {
+        logLine('执行命令: ${config.command} ${config.arguments.join(' ')}');
         await _connectStdio();
       } else {
+        logLine('连接端点: ${config.url}');
         await _connectHttp();
       }
+      logLine('发送 initialize 握手…');
       // MCP 握手
       final init = await request('initialize', {
         'protocolVersion': '2024-11-05',
@@ -171,9 +187,11 @@ class McpConnection {
       }
       tools = out;
       status = McpStatus.connected;
+      logLine('✅ 已连接，加载 ${tools.length} 个工具');
     } catch (e) {
       status = McpStatus.error;
       lastError = '$e';
+      logLine('❌ 连接失败: $e');
     }
   }
 
@@ -202,8 +220,17 @@ class McpConnection {
       status = McpStatus.error;
     });
     _process!.stderr.transform(SystemEncoding().decoder).listen((s) {
-      // MCP server 的 stderr 常是日志，记到 lastError 前缀但不算失败
-      if (s.trim().isNotEmpty) lastError = 'stderr: ${s.trim()}';
+      // 【2026-12-12】MCP 服务 stderr 实时写进日志中心。
+      //   stdout 是 JSON-RPC 协议流不能显示，但 stderr 是真正的排查信息
+      //   （uvx 拉包进度 / command not found / python 报错都在这）。
+      //   这样连接超时时主人能去「设置→日志中心」看到根因，而不是只看到超时。
+      final text = s.trim();
+      if (text.isNotEmpty) {
+        appLog.i('MCP/${config.name}', text);
+        logLine(text); // 加载会话浮层实时显示
+        // 只保留最后一行做简报，完整日志在日志中心
+        lastError = 'stderr: $text';
+      }
     });
     _process!.exitCode.then((code) {
       if (status != McpStatus.error) {
@@ -420,8 +447,9 @@ class McpManager {
 
   List<McpServerConfig> get configs => List.unmodifiable(_configs);
 
-  /// 从 SharedPreferences 读配置并自动连接所有 enabled 的 server。
-  Future<void> loadAndConnect() async {
+  /// 只从 SharedPreferences 读配置，**不连接**（秒返回，UI 先出列表）。
+  /// 连接交给 [connectLoadedAsync] 后台并行做。
+  Future<void> loadConfigsOnly() async {
     final sp = await SharedPreferences.getInstance();
     final raw = sp.getString(_prefKey);
     if (raw == null || raw.isEmpty) return;
@@ -433,12 +461,24 @@ class McpManager {
         ..addAll(list
             .whereType<Map>()
             .map((m) => McpServerConfig.fromJson(Map<String, dynamic>.from(m))));
-    } catch (_) {
-      return;
-    }
-    for (final cfg in _configs.where((c) => c.enabled)) {
-      await registerAndConnect(cfg);
-    }
+    } catch (_) {}
+  }
+
+  /// 兼容旧调用：加载 + 后台并行连接（不再串行 await 卡住页面）。
+  Future<void> loadAndConnect() async {
+    await loadConfigsOnly();
+    await connectLoadedAsync();
+  }
+
+  /// 【2026-12-12】后台并行连接所有 enabled 的 server。
+  /// 【为什么要并行 + 不等待】stdio 类要起 proot + uvx/npx 拉包，单个能卡 30s，
+  ///   串行 await 会让设置页转圈几十秒。改成全部同时发、各自独立超时，
+  ///   页面秒开、状态逐条刷新。
+  Future<void> connectLoadedAsync() async {
+    await Future.wait(
+      _configs.where((c) => c.enabled).map((cfg) => registerAndConnect(cfg)),
+      eagerError: false,
+    );
   }
 
   /// 保存配置（不自动连接）。
@@ -562,6 +602,9 @@ class McpManager {
             'error': c.lastError,
           })
       .toList();
+
+  /// 【2026-12-12】取某连接的启动日志（给「MCP 加载会话」浮层）。
+  List<String> serverLogs(String id) => _connections[id]?.logs ?? const [];
 
   void disposeAll() {
     for (final c in _connections.values) {

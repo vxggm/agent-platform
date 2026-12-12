@@ -40,6 +40,7 @@ import '../../agent/proot_terminal.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'composer_popup.dart' show showAnchoredPopup, PopupSurface;
+import 'tool_manager_sheet.dart' show showToolManagerSheet;
 
 import 'bubble.dart';
 import 'chat_controller.dart';
@@ -475,6 +476,24 @@ class _LiveChatPageState extends State<LiveChatPage> {
         onOpenCharacterCards: () {
           _closeTools();
           widget.onOpenCharacterCards?.call();
+        },
+        // 【2026-12-12】MCP工具：管理 AI 可调用的工具（颗粒化开关）。
+        onOpenToolManager: () {
+          final reg = c.agentRegistry;
+          if (reg == null) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('当前会话没有可用工具（未部署 Agent 环境）')),
+            );
+            _closeTools();
+            return;
+          }
+          _closeTools();
+          showToolManagerSheet(
+            context,
+            registry: reg,
+            anchor: _toolsAnchor,
+            onChanged: () => setState(() {}),
+          );
         },
         // 【2026-12-07】绑定自定义工作区（二代同款，不再死磕内置工作区）
         onBindWorkspace: () async {

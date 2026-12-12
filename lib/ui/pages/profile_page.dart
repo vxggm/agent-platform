@@ -286,8 +286,8 @@ class ProfilePage extends StatelessWidget {
           Text(
             walletError ??
                 (totalTopUp == null
-                    ? '累计充值 --'
-                    : '累计充值 ${totalTopUp!.toStringAsFixed(2)} 元'),
+                    ? '累计消耗 -- tokens'
+                    : '累计消耗 ${totalTopUp!.round()} tokens'),
             style: TextStyle(
               fontSize: 12,
               color: walletError == null ? Colors.white70 : Colors.white,

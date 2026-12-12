@@ -18,22 +18,44 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ai/ai_client.dart';
 
-// 【内置官方模型配置（2026-12-09 恢复）】
+// 【内置官方模型配置（2026-12-12 彻底换代：kami → miaoda）】
 //
-//   一代官方模型 = kami apihub 付费转发（ChatStore.kt:497 HUB_BASE）：
-//     URL = https://agentpad.ddns.ge/kami/api/hub/v1
-//     key = 登录用户 token（@@USER_TOKEN@@ 占位，运行时替换）
-//     计费走 kami_wallet 余额，模型列表从服务端 /models 拉。
-//   不是本地反代！本地反代是另一个独立功能（WorkBuddy 内置服务）。
-//   是否显示由设置 → 更多设置开关控制。
+//   二代官方模型 = miaoda AI 开放平台（一套密钥 / 一份余额 / 多模型）：
+//     URL = https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/openai-compatible/v1
+//     key = sk-miaoda-jm2n26r5vqs9vi0ywu（官方公共渠道，非用户私有凭据）
+//     账户接口（余额/兑换/充值）= .../functions/v1/account-api
+//   旧的 kami apihub（agentpad.ddns.ge/kami/api/hub/v1 + @@USER_TOKEN@@）
+//   整套废弃：不再是单模型/单密钥/单网址，设置里的「显示一代官方模型」开关也删除。
+//
+//   官方模型不做成「开关注入」，而是常驻为一条名为「官方模型」的方案：
+//   打开模型选择列表 / 方案管理就能看到，受统一 URL + key 机制约束。
 
-/// 一代官方网关地址（真源：一代 ChatStore.kt:497）。
-const String kHubBaseUrl = 'https://agentpad.ddns.ge/kami/api/hub/v1';
+/// 二代官方 OpenAI 兼容网关（miaoda）。
+const String kOfficialBaseUrl =
+    'https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/openai-compatible/v1';
 
-/// 一代官方模型清单（开关打开时作为首选配置，模型列表仍从服务端拉）。
+/// 二代官方账户接口（余额 / 兑换 / 充值指引）。
+const String kOfficialAccountBase =
+    'https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/account-api';
+
+/// 二代官方统一密钥（公用渠道 key，按真实账号扣费）。
+const String kOfficialApiKey = 'sk-miaoda-jm2n26r5vqs9vi0ywu';
+
+/// 官方充值页（来自 account-api /v1/balance 的 recharge_url）。
+const String kOfficialRechargeUrl = 'https://shop.luadec.com/links/40991A36';
+
+/// 官方方案预置的常用模型（真实 id，取自 /v1/models 实时返回）。
+/// 仅用于「打开列表即可看到」；完整 75 款可在配置页「获取模型列表」实时拉。
 const List<String> kOfficialModelIds = <String>[
-  'hy4std', 'hy4flash', 'hy4flash-free', 'deepseek-v4.1-flash',
-  'deepseek-v4.1-flash-1017', 'minimax-m4', 'gpt-6-astra', 'hy3',
+  'deepseek-v4-pro-0813', 'deepseek-v4.1-flash', 'deepseek-chat',
+  'deepseek-reasoner', 'deepseek-r1', 'deepseek-v3.2',
+  'gpt-6', 'gpt-5', 'gpt-5-mini', 'gpt-4.1', 'gpt-4o',
+  'o1', 'o3', 'o3-mini', 'o4-mini',
+  'claude-4-sonnet', 'claude-4-opus', 'claude-3-5-sonnet',
+  'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash',
+  'qwen-max', 'qwen3-72b', 'qwen-plus',
+  'glm-4-plus', 'moonshot-v1-128k',
+  'minimax-m4', 'minimax-m2.5', 'hunyuan-pro', 'llama-4-70b',
 ];
 
 /// 一个模型档案（照二代 core_proxy.ModelProfile）。
@@ -231,48 +253,51 @@ class ConfigStore {
   /// 当前选中的方案名（或 id）。
   static const _keyActiveProfile = 'ai_active_profile_v2';
 
-  /// 官方方案名（第一个内置配置）。
+  /// 官方方案名（常驻方案，打开模型列表即可见）。
   static const officialProfileName = '官方模型';
 
-  /// 一代官方模型默认方案（kami apihub；key 由后端 API token 运行时替换）。
+  /// 二代官方方案（miaoda：统一 URL + 统一 key + 多模型）。
   static ProviderProfile officialProfile() => ProviderProfile(
         name: officialProfileName,
         config: ProviderConfig(
           kind: ProviderKind.openaiChat,
-          baseUrl: kHubBaseUrl,
-          apiKey: '@@USER_TOKEN@@', // 占位符，请求时替换为登录用户 token
+          baseUrl: kOfficialBaseUrl,
+          apiKey: kOfficialApiKey,
           model: 'deepseek-v4.1-flash',
         ),
         models: [for (final id in kOfficialModelIds) ModelProfile(id: id)],
       );
 
-  /// 是否显示一代官方模型（设置 → 更多设置开关）。
-  static const _keyShowOfficial = 'show_official_models_v1';
-  static Future<bool> showOfficialModels() async {
-    final sp = await SharedPreferences.getInstance();
-    return sp.getBool(_keyShowOfficial) ?? false; // 默认关
-  }
-  static Future<void> setShowOfficialModels(bool v) async {
-    final sp = await SharedPreferences.getInstance();
-    await sp.setBool(_keyShowOfficial, v);
-  }
+  /// 官方方案是否为旧版（kami / @@USER_TOKEN@@）——存量用户要升级。
+  static bool _isStaleOfficial(ProviderProfile p) =>
+      p.name == officialProfileName &&
+      (p.config.baseUrl != kOfficialBaseUrl ||
+          p.config.apiKey == '@@USER_TOKEN@@');
 
   // ---------------- 多方案 ----------------
 
-  /// 读全部方案。
+  /// 读全部方案时，保证「官方模型」常驻第一条。
   ///
-  /// 【兼容策略】
-  ///   · 有 v2 列表 → 直接用
-  ///   · 只有 v1 单配置 → 自动升级成一条名为「默认」的方案并写回 v2，
-  ///     用户无感，不会因为换版本丢配置
-  static Future<List<ProviderProfile>> _withOfficial(
-      List<ProviderProfile> list,
-    ) async {
-    if (!await showOfficialModels()) return list;
-    // 开关打开：官方方案放第一条（有则不动内容，无则注入）。
-    final has = list.any((p) => p.name == officialProfileName);
-    if (has) return list;
-    return [officialProfile(), ...list];
+  /// 【2026-12-12 换代】
+  ///   · 不再有「显示官方模型」开关 —— 官方模型永远在列表里。
+  ///   · 存量旧 kami 官方方案（旧 URL / @@USER_TOKEN@@）自动替换成 miaoda 新版。
+  ///   · 用户自建方案不受影响；用户改过官方方案的模型列表会保留。
+  static List<ProviderProfile> _withOfficial(List<ProviderProfile> list) {
+    final fresh = officialProfile();
+    final i = list.indexWhere((p) => p.name == officialProfileName);
+    if (i < 0) return [fresh, ...list];
+    final out = [...list];
+    if (_isStaleOfficial(out[i])) {
+      // 旧官方方案：整条换成新版（保留用户选过的当前模型，若仍在新列表里）。
+      final oldModel = out[i].config.model;
+      final keepModel = fresh.modelIds.contains(oldModel);
+      out[i] = fresh.copyWith(
+        config: keepModel ? fresh.config.copyWith(model: oldModel) : fresh.config,
+      );
+    }
+    // 官方方案永远排第一。
+    final official = out.removeAt(i);
+    return [official, ...out];
   }
 
   static Future<List<ProviderProfile>> loadProfiles() async {

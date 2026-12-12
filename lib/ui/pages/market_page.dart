@@ -64,6 +64,8 @@ class MarketPage extends StatefulWidget {
     this.api,
     this.loggedIn = false,
     this.onLogin,
+    this.showAiPublish = false,
+    this.onAiPublish,
     // 旧参数保留兼容
     this.plugins = const [],
     this.onOpenPlugin,
@@ -79,6 +81,13 @@ class MarketPage extends StatefulWidget {
   /// 是否已登录（未登录时发布按钮引导去登录）。
   final bool loggedIn;
   final VoidCallback? onLogin;
+
+  /// 【2026-12-12】是否显示「AI 发布软件」入口（市场中心壳里才显示）。
+  /// AI 发布 = 引导用户在对话里让 AI 构建 APK 并发布，需应用内 token。
+  final bool showAiPublish;
+
+  /// 点「AI 发布软件」后跳到对话页（由 main 注入）。
+  final VoidCallback? onAiPublish;
 
   final List<MarketPluginInfo> plugins;
   final ValueChanged<MarketPluginInfo>? onOpenPlugin;
@@ -194,6 +203,32 @@ class _MarketPageState extends State<MarketPage> {
             ? '✅ ${result.message}'
             : '安装失败：${result.message}'),
         duration: Duration(seconds: result.ok ? 4 : 6),
+      ),
+    );
+  }
+
+  /// 【2026-12-12】AI 发布软件：应用市场里只能发布「本应用内 AI 构建的 APK」
+  /// （后端校验 APK 内 agentpad_build.json 凭证 + 应用内登录 token）。
+  /// 所以这里引导用户去对话页让 AI 构建并发布，而不是手动选 zip。
+  void _openAiPublish() {
+    if (!widget.loggedIn) {
+      widget.onLogin?.call();
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => QDialog(
+        title: 'AI 发布软件',
+        message: '应用市场只接收本应用内由 AI 构建的软件。\n\n'
+            '请到对话页对 AI 说：\n'
+            '「帮我构建一个 <软件名> 的 APK 并发布到应用市场」\n\n'
+            'AI 会自动编译、写入构建凭证，并用你的登录账号上传（免审核）。',
+        confirmText: '去对话页发布',
+        onConfirm: () {
+          Navigator.of(ctx).pop();
+          widget.onAiPublish?.call();
+        },
+        onCancel: () => Navigator.of(ctx).pop(),
       ),
     );
   }
@@ -335,7 +370,9 @@ class _MarketPageState extends State<MarketPage> {
       // 【正统定位】一代最初就叫「应用市场」，后来才扩建成插件/技能市场。
       //   这里把名字改回「应用市场」，副标题点明它已扩展到 AI 插件。
       title: '应用市场',
-      subtitle: '${_items.length} 个应用/插件 · 从应用市场扩展到 AI 插件',
+      subtitle: widget.showAiPublish
+          ? '${_items.length} 个 AI 构建应用 · 仅限本应用内构建的软件'
+          : '${_items.length} 个应用/插件 · 从应用市场扩展到 AI 插件',
       onBack: widget.onBack,
       actions: [
         QIconButton(
@@ -346,12 +383,12 @@ class _MarketPageState extends State<MarketPage> {
           iconSize: 18,
         ),
         QIconButton(
-          icon: Icons.publish_outlined,
-          onTap: _openPublish,
+          icon: widget.showAiPublish ? Icons.auto_awesome : Icons.publish_outlined,
+          onTap: widget.showAiPublish ? _openAiPublish : _openPublish,
           background: Colors.transparent,
           size: 36,
           iconSize: 18,
-          tooltip: '发布插件',
+          tooltip: widget.showAiPublish ? 'AI 发布软件' : '发布插件',
         ),
       ],
       child: Column(

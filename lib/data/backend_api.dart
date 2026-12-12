@@ -715,53 +715,135 @@ class ForumApi {
   }
 }
 
-/// 钱包与卡密（对应一代 WalletStore.kt）。
+/// 钱包 / 账户（2026-12-12 换代：kami → miaoda 官方模型后端）。
 ///
-/// 【接口逐字来自一代源码】
-///   GET  /kami/api/wallet   Bearer token → data{balance,total}
-///   POST /kami/api/redeem   {card, token} → data{denom,balance}
-///
-/// 【为什么兑换要 body 传 token】
-///   一代注释写得很清楚：服务端 handleRedeem 从 body 读 token，
-///   **不读 Authorization 头**。所以兑换那次必须把 token 放进 body，
-///   否则服务端拿不到人，一定失败。
+/// 【为什么走 /official/api/* 而不是直连 miaoda】
+///   余额 / 兑换 / 明细走我们自己的 Go 后端（deploy/official-backend）代理，
+///   它持有统一 key，客户端不再接触任何账户接口地址或密钥。
+///   地址统一在 [officialBase] 一处维护。
+///   上游 account-api 返回 {success, ...} 包在代理的 data.result 里。
 class WalletApi {
   WalletApi(this._api);
 
   final BackendApi _api;
 
-  /// 查询余额。一代失败抛 IllegalStateException，这里统一抛 ApiException。
+  /// 二代官方模型后端反代前缀。
+  static const officialBase = '/official/api';
+
+  /// 从代理响应里取出上游 result。
+  ///
+  /// 【⚠ 关键：_parse 已经剥过 data 层了】
+  ///   Go 代理返回 {code:200,msg,data:{upstreamStatus,result}}，
+  ///   _parse() 返回的是 body['data'] 本身，即 {upstreamStatus,result}。
+  ///   所以这里**直接取 result**，不能再取 envelope['data']（那是 null）。
+  Map<String, dynamic> _unwrap(Map<String, dynamic> proxyData) {
+    final result = proxyData['result'];
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return <String, dynamic>{};
+  }
+
+  /// 查询余额。上游 /v1/balance：balance_cny / bonus_cny / total_available_cny。
   Future<WalletInfo> wallet() async {
-    final data = await _api._get('/kami/api/wallet', auth: true);
+    final env = await _api._get('$officialBase/balance');
+    final r = _unwrap(env);
     return WalletInfo(
-      balance: _asDouble(data['balance']),
-      total: _asDouble(data['total']),
+      balance: _asDouble(r['total_available_cny'] ?? r['balance_cny']),
+      bonus: _asDouble(r['bonus_cny']),
+      total: _asDouble(r['total_tokens_used']),
+      rechargeUrl: (r['recharge_url'] as String?) ?? '',
     );
   }
 
-  /// 兑换卡密。返回兑换后余额。
-  Future<WalletInfo> redeem(String card) async {
-    final data = await _api._post(
-      '/kami/api/redeem',
-      {'card': card.trim(), 'token': _api.token},
-      // 一代这次请求连 Bearer 都不带（bearer 传 null），token 只走 body
-      auth: false,
-    );
+  /// 兑换码核销。走 miaoda /v1/redeem，上游只认 code，统一 key 由后端注入。
+  Future<WalletInfo> redeem(String code) async {
+    final env = await _api._post('$officialBase/redeem', {'code': code.trim()});
+    final r = _unwrap(env);
+    if (r['success'] == false) {
+      throw ApiException(400, '${r['message'] ?? '兑换失败'}');
+    }
     return WalletInfo(
-      balance: _asDouble(data['balance']),
+      balance: _asDouble(r['balance_cny'] ?? r['quota_added']),
       total: 0,
     );
   }
+
+  /// 调用明细。上游 /v1/usage 条目：model / prompt_tokens / completion_tokens /
+  /// cost_cny / status_code / created_at（缓存数量上游未提供，见 UsageItem.cachedTokens）。
+  Future<List<UsageItem>> usage({int limit = 50}) async {
+    final env = await _api._get('$officialBase/usage', query: {'limit': '$limit'});
+    final r = _unwrap(env);
+    final items = r['items'];
+    if (items is! List) return const [];
+    return items
+        .whereType<Map>()
+        .map((e) => UsageItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
 }
 
-/// 钱包数据（一代 data class Wallet(balance, total)）。
+/// 钱包数据（余额元 / 限时额度 / 累计 token）。
 class WalletInfo {
-  const WalletInfo({required this.balance, required this.total});
+  const WalletInfo({
+    required this.balance,
+    this.bonus = 0,
+    required this.total,
+    this.rechargeUrl = '',
+  });
 
+  /// 可用余额（永久 + 限时）。
   final double balance;
 
-  /// 累计充值。redeem 返回里没有这个字段，一代也填 0.0。
+  /// 限时额度（签到 / 月卡批次）。
+  final double bonus;
+
+  /// 累计消耗 token（上游 total_tokens_used）。
   final double total;
+
+  /// 充值页（上游 recharge_url）。
+  final String rechargeUrl;
+}
+
+/// 一条调用明细（钱包页展示 token 数量 / 时间段 / 缓存 / 每次消耗）。
+class UsageItem {
+  const UsageItem({
+    required this.model,
+    required this.promptTokens,
+    required this.completionTokens,
+    required this.costCny,
+    required this.statusCode,
+    required this.createdAt,
+    this.cachedTokens,
+    this.durationMs,
+  });
+
+  final String model;
+  final int promptTokens;
+  final int completionTokens;
+  final double costCny;
+  final int statusCode;
+  final String createdAt;
+
+  /// 缓存命中 token。account-api/v1/usage 不返回此字段，故为 null
+  /// （聊天流式的 SSE usage 里有，但不落在这个明细接口里）。
+  final int? cachedTokens;
+
+  /// 调用耗时（上游明细接口未提供，保留字段供将来使用）。
+  final int? durationMs;
+
+  static UsageItem fromJson(Map<String, dynamic> m) {
+    final d = m['prompt_tokens_details'];
+    final cached = d is Map ? d['cached_tokens'] : null;
+    return UsageItem(
+      model: (m['model'] as String?) ?? '',
+      promptTokens: _asInt(m['prompt_tokens']),
+      completionTokens: _asInt(m['completion_tokens']),
+      costCny: _asDouble(m['cost_cny']),
+      statusCode: _asInt(m['status_code']),
+      createdAt: (m['created_at'] as String?) ?? '',
+      cachedTokens: cached == null ? null : _asInt(cached),
+      durationMs: m['duration_ms'] == null ? null : _asInt(m['duration_ms']),
+    );
+  }
 }
 
 /// 后端经常把小数写成字符串，统一转换。
@@ -953,6 +1035,40 @@ class MarketApi {
     req.files.add(
       await http.MultipartFile.fromPath('plugin', f.path),
     );
+    final streamed = await _api._http.send(req).timeout(
+          const Duration(minutes: 5),
+        );
+    _api._parse(await http.Response.fromStream(streamed));
+  }
+
+  /// 【2026-12-12】发布 AI 构建的软件到应用市场（scope=market/kind=app）。
+  /// 与 upload()（插件市场 scope=plugins）不同：这里传 APK，服务端校验
+  /// APK 内 assets/agentpad_build.json 构建凭证（仅本应用内 AI 构建的 APK 可上架），
+  /// 且必须带应用内登录 token。
+  Future<void> uploadApp({
+    required String name,
+    required String description,
+    required String apkPath,
+  }) async {
+    final f = File(apkPath);
+    if (!await f.exists()) throw ApiException(400, 'APK 文件不存在');
+    if (await f.length() > 30 * 1048576) {
+      throw ApiException(400, 'APK 不能超过 30MB');
+    }
+    if (!apkPath.toLowerCase().endsWith('.apk')) {
+      throw ApiException(400, '只能上传 .apk 文件');
+    }
+    final req = http.MultipartRequest(
+      'POST',
+      _api._uri('/api/market_submit.php'),
+    )
+      ..fields.addAll({
+        'app_name': name.trim(),
+        'description': description.trim(),
+        'token': _api.token, // 应用内 token（服务端 requireUser 校验）
+      })
+      ..headers.addAll(_api._headers(auth: true));
+    req.files.add(await http.MultipartFile.fromPath('apk', f.path));
     final streamed = await _api._http.send(req).timeout(
           const Duration(minutes: 5),
         );

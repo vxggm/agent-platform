@@ -403,6 +403,15 @@ def patch_manifests(root: pathlib.Path) -> None:
             agent_perms = [
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.POST_NOTIFICATIONS",
+                # 【2026-12-12 修「安装 APK 拉不起 / 卸载闪黑 / 查不到应用」】
+                #   照二代真源 AndroidManifest 声明——Android 11+(targetSdk30) 下：
+                #   · QUERY_ALL_PACKAGES     查/启动/卸载其它应用必需，没有的话
+                #     getLaunchIntentForPackage 恒 null、getPackageInfo 可能 NameNotFound
+                #   · REQUEST_INSTALL_PACKAGES  ACTION_VIEW 安装 APK 必需，没有系统直接拒
+                #   · REQUEST_DELETE_PACKAGES   ACTION_DELETE 卸载必需，没有卸载页秒退
+                "android.permission.QUERY_ALL_PACKAGES",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.REQUEST_DELETE_PACKAGES",
                 # 【2026-12-08 修「拍照没用」】
                 #   加号里的「拍照」走 image_picker 的 ImageSource.camera。
                 #   image_picker 内部会发起 MediaStore.ACTION_IMAGE_CAPTURE，

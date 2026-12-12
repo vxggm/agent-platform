@@ -20,6 +20,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'ai/ai_client.dart';
 import 'ai/cocoon_env_catalog.dart';
 import 'ai/cocoon_toolchain_catalog.dart';
+import 'ai/cocoon_mcp_template.dart';
 import 'agent/native_deployer.dart';
 import 'agent/mcp_client.dart';
 import 'agent/memory_store.dart';
@@ -33,6 +34,7 @@ import 'ui/pages/character_card_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
+import 'agent/tool_enable_store.dart';
 import 'agent/chat_manager_bridge.dart';
 import 'data/app_log.dart';
 import 'data/workspace_store.dart';
@@ -61,6 +63,9 @@ import 'ui/pages/create_post_page.dart';
 import 'ui/pages/post_detail_page.dart';
 import 'ui/pages/profile_picker.dart';
 import 'ui/pages/wallet_page.dart';
+import 'ui/pages/official_models_page.dart';
+import 'ui/pages/log_page.dart';
+import 'ui/pages/market_hub_page.dart';
 import 'ui/pages/about_page.dart';
 import 'ui/pages/files_page.dart';
 import 'ui/pages/forum_page.dart';
@@ -97,6 +102,8 @@ Future<void> main() async {
 
   // 日志中心先起：后面的错误才有地方落
   await appLog.start();
+  // 工具颗粒化开关缓存（供 ToolRegistry.specs() 过滤用）
+  await ToolEnableStore.instance.load();
 
   FlutterError.onError = (FlutterErrorDetails details) {
     FlutterError.presentError(details);
@@ -449,10 +456,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   ///   默认的 platformDefault 在 Android 上可能走 Custom Tab，
   ///   externalApplication 才是明确的「交给系统浏览器」，跨平台行为一致。
   Future<void> _openShop() async {
-    // 一代常量真值：ChatStore.HUB_SHOP_URL（WalletStore.SHOP_URL 引用它）。
-    // ⚠ 之前误写成 https://agentpad.ddns.ge/shop —— 该地址后端根本没有
-    //   路由，浏览器打开就是 404。以一代源码为准修正。
-    const shopUrl = 'https://ds.xiaoman.top/liebiao/1BC00D1ED0F813B1';
+    // 二代官方模型充值页（miaoda account-api /v1/balance 的 recharge_url）。
+    // 主人 2026-12-12 定：https://shop.luadec.com/links/40991A36。
+    const shopUrl = 'https://shop.luadec.com/links/40991A36';
     final uri = Uri.parse(shopUrl);
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -718,9 +724,6 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     //   失败静默（_loadAccount 内部已 try/catch），不阻塞启动。
     await _loadAccount();
 
-    // 【一代官方模型】注入 token 解析器：@@USER_TOKEN@@ → 后端登录 token。
-    AiClient.officialTokenProvider = () => _api.token;
-
     // 会话索引（可能为空：第一次启动 / 用户删光了）
     List<SessionMeta> sessions = const [];
     try {
@@ -783,6 +786,30 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           '撤销用 manage_market_app(action=unpublish, id=市场插件id)';
     } catch (e) {
       return '发布失败：$e';
+    }
+  }
+
+  /// 【2026-12-12】AI publish_app 回调：把本应用内 AI 构建的 APK 发布到应用市场。
+  /// APK 必须含构建凭证（服务端验签），token 走 _marketApi 内的 BackendApi。
+  Future<String> _aiPublishApp(Map<String, dynamic> args) async {
+    if (!_loggedIn) return '错误：发布软件需要先登录（让用户去「我的 → 登录」）';
+    var apkPath = '${args['apk_path'] ?? ''}'.trim();
+    if (apkPath.isEmpty) return '错误：apk_path 为空（先用终端构建出 APK 再发布）';
+    // 相对路径按当前会话工作区解析
+    if (!apkPath.startsWith('/')) {
+      final ws = await _workspaceRoot(_chat?.sessionId ?? 'draft');
+      apkPath = '$ws/$apkPath';
+    }
+    final name = '${args['name'] ?? ''}'.trim();
+    final desc = '${args['description'] ?? ''}'.trim();
+    if (name.isEmpty) return '错误：name 不能为空';
+    try {
+      await _marketApi.uploadApp(
+          name: name, description: desc, apkPath: apkPath);
+      return '软件「$name」已提交应用市场，审核通过后上架；'
+          '撤销用 manage_market_app(action=unpublish, id=应用id)';
+    } catch (e) {
+      return '发布失败：$e（APK 必须是本应用内 AI 构建、含构建凭证）';
     }
   }
 
@@ -862,6 +889,11 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
       }
       final toolchainDir =
           CocoonToolchainCatalog.globalToolchainDir(toolchainBase);
+      // 【2026-12-12】补部署 MCP 原生模板（老用户已装工具链但没 mcp/ 目录时）。
+      // 幂等，只在没部署过时写，不覆盖 AI 改过的源码。
+      if (!CocoonMcpTemplate.isDeployed(toolchainDir)) {
+        CocoonMcpTemplate.deploy(toolchainDir); // 不 await，后台写盘
+      }
       final workspaceRoot = await _workspaceRoot(c.sessionId);
 
       final wsDir = Directory(workspaceRoot);
@@ -908,6 +940,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           toolchainDir: toolchainDir,
           onPublishPlugin: _aiPublishPlugin,
           onManageMarketApp: _aiManageMarketApp,
+          onPublishApp: _aiPublishApp,
           chatManager: this,
           terminal: proot,
         )..registerScreenControl(ScreenControlTool.create()));
@@ -920,6 +953,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           toolchainDir: toolchainDir,
           onPublishPlugin: _aiPublishPlugin,
           onManageMarketApp: _aiManageMarketApp,
+          onPublishApp: _aiPublishApp,
           chatManager: this,
           terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));
@@ -1424,6 +1458,27 @@ onReasoningChanged: _applyReasoning,
   /// 之后返回要按好几次才回到根。resetTo 直接回根，语义正确。
   void _goChat() => _shellKey.currentState?.resetTo(AppRoute.chat);
 
+  /// 市场中心需要的两个真机路径：(toolchainDir, workspaceDir)。
+  /// MCP zip 安装：二进制落 workspaceDir，说明书写 toolchainDir/mcp说明/。
+  Future<(String, String)> _marketPaths() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final isAndroid =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      String base = support.path;
+      if (!isAndroid) {
+        final probed = await CocoonToolchainCatalog.probeWritableBase(
+            CocoonToolchainCatalog.desktopBaseCandidates(support.path));
+        if (probed != null) base = probed;
+      }
+      final toolchain = CocoonToolchainCatalog.globalToolchainDir(base);
+      final workspace = await _workspaceRoot(_chat?.sessionId ?? 'draft');
+      return (toolchain, workspace);
+    } catch (_) {
+      return ('', '');
+    }
+  }
+
   /// 相对时间标签（侧栏 / 首页卡片用）。
   static String _fmtTime(DateTime t) {
     final d = DateTime.now().difference(t);
@@ -1635,6 +1690,8 @@ onSaved: (cfg) {
               //   之前没传（null），设置页点这两行毫无反应。
               //   钱包进独立 WalletPage（余额+兑换+购买），不再直接跳浏览器。
               onOpenWallet: () => _pushRoute(AppRoute.wallet),
+              onOpenOfficialModels: () => _pushRoute(AppRoute.officialModels),
+              onOpenLog: () => _pushRoute(AppRoute.log),
               onOpenAbout: () => _pushRoute(AppRoute.about),
               // 【下载环境接真实路由】2026-12-03：Cocoon AI OS rootfs 入口
               onOpenDownloadEnv: () => _pushRoute(AppRoute.downloadEnv),
@@ -1732,6 +1789,18 @@ onSaved: (cfg) {
               onOpenShop: _openShop,
             );
 
+          // ---------------- 官方模型（价格 + 统一配置）----------------
+          case AppRoute.officialModels:
+            return OfficialModelsPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 运行日志中心 ----------------
+          case AppRoute.log:
+            return LogPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
           case AppRoute.about:
             return AboutPage(
               version: '1.0.0',
@@ -1765,7 +1834,7 @@ onSaved: (cfg) {
                 _shellKey.currentState?.pop();
               },
               onOpenWallet: () => _pushRoute(AppRoute.wallet),
-              onOpenMarket: () => _pushRoute(AppRoute.market),
+              onOpenMarket: () => _pushRoute(AppRoute.marketHub),
               onOpenForum: () => _pushRoute(AppRoute.forum),
               // 未登录时的入口：直接进登录页；注册页用 initialRegister 切过去
               onLogin: () => _pushRoute(AppRoute.auth),
@@ -1778,6 +1847,30 @@ onSaved: (cfg) {
               loggedIn: _loggedIn,
               onLogin: () => _pushRoute(AppRoute.auth),
               onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // 【2026-12-12】统一市场中心：分类 tab（应用市场 / MCP 市场）。
+          // 侧栏「市场」和个人页「应用市场」都指这里。
+          case AppRoute.marketHub:
+             return FutureBuilder<(String, String)>(
+               future: _marketPaths(),
+               builder: (context, snap) {
+                 final toolchain = snap.data?.$1 ?? '';
+                 final workspace = snap.data?.$2 ?? '';
+                 return MarketHubPage(
+                   marketApi: _marketApi,
+                   loggedIn: _loggedIn,
+                   onBack: () => _shellKey.currentState?.pop(),
+                   onLogin: () => _pushRoute(AppRoute.auth),
+                   toolchainDir: toolchain,
+                   workspaceDir: workspace,
+                   // AI 发布软件：跳回对话页（resetTo），用户可让 AI 构建+发布。
+                   onAiPublish: () {
+                     _goChat();
+                     _toast('对 AI 说：帮我构建一个软件的 APK 并发布到应用市场');
+                   },
+                 );
+               },
             );
 
           // 【2026-12-10】侧栏「市场」入口 → 二代独有 MCP 市场。

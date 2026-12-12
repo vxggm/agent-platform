@@ -23,8 +23,9 @@ class AgentRetryPolicy {
   /// 主人要求把次数提到 5：一次任务里网络抖一下就整段中断太蠢了。
   static const int maxRetries = 5;
 
-  /// 指数退避，末档封顶 8s：1s→2s→4s→8s→8s。
-  static const List<int> delaysMs = [1000, 2000, 4000, 8000, 8000];
+  /// 【2026-12-12 主人定】流式过程中断也要重试；末次（第5次）等待 5 秒再试。
+  /// 退避：1s→2s→4s→5s→5s（最后一次固定 5s，给上游恢复留出时间）。
+  static const List<int> delaysMs = [1000, 2000, 4000, 5000, 5000];
 
   /// 哪些错误值得重试（照一代 isRetryableError）。
   ///

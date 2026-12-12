@@ -222,13 +222,11 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                     "uninstallApp" -> {
                         val pkg = call.argument<String>("package_name") ?: ""
                         if (pkg.isEmpty()) { result.success("错误：package_name 为空"); return@setMethodCallHandler }
-                        // 【2026-12-12 修「卸载页瞬间切回 + AI 误报取消」】
-                        //   根因：EXTRA_RETURN_RESULT 的 resultCode 在国产 ROM（OPPO）上不可靠——
-                        //   卸载确认页一打开就 finish 并返回 RESULT_CANCELED，后台线程误判成"用户取消"。
-                        //   修法：不再看 resultCode，改为后台**轮询包是否真的消失**：
-                        //     · 包消失 → 已卸载（如实报成功）
-                        //     · 超时仍在 → "应用仍安装"，绝不再瞎说"用户取消"
-                        //   App 在后台时 packageManager 仍可跨进程查包状态，不依赖 UI 存活。
+
+                        // 【2026-12-12 照二代真源 AndroidAppUninstaller 重写】
+                        //   之前用 startActivity（不带 result）+ 纯轮询，导致卸载页成独立 task
+                        //   秒退后「闪黑回对话」。真源用 startActivityForResult + EXTRA_RETURN_RESULT，
+                        //   卸载页由本 Activity 启动、确认后正常返回，再查包是否真消失。
                         fun isInstalled(): Boolean = try {
                             @Suppress("DEPRECATION")
                             packageManager.getPackageInfo(pkg, 0)
@@ -236,37 +234,55 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
                             false
                         }
-
                         if (!isInstalled()) {
                             result.success("应用未安装：$pkg")
                             return@setMethodCallHandler
                         }
 
-                        // 打开系统卸载页（不等待 result，也不加 EXTRA_RETURN_RESULT）
+                        // 注册 pending（真源：一个时刻只允许一个卸载确认）
+                        val req = synchronized(uninstallLock) {
+                            if (pendingUninstall != null) {
+                                result.success("错误：已有卸载确认在进行中，请稍后再试")
+                                return@setMethodCallHandler
+                            }
+                            val code = uninstallReqCode.getAndIncrement()
+                            PendingUninstall(code).also { pendingUninstall = it }
+                        }
+
                         runOnUiThread {
                             try {
                                 val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
-                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                startActivity(intent)
+                                    .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                                startActivityForResult(intent, req.code)
                             } catch (e: Exception) {
-                                android.widget.Toast.makeText(this,
-                                    "无法打开卸载页：${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                                req.done.completeExceptionally(e)
                             }
                         }
 
-                        // 后台轮询包状态（90 秒），照二代 AndroidUiAutomation.launch 的轮询风格：
-                        //   SystemClock.uptimeMillis() 算 deadline + SystemClock.sleep()。
-                        //   不在 UI 线程跑，用 CompletableFuture 后台线程。
+                        // 后台等确认结果（真源 110 秒超时），再查包真的消失才算成功。
                         java.util.concurrent.CompletableFuture.runAsync {
-                            var gone = false
-                            val deadline = SystemClock.uptimeMillis() + 90_000L
-                            while (true) {
-                                if (!isInstalled()) { gone = true; break }
-                                if (SystemClock.uptimeMillis() >= deadline) break
-                                SystemClock.sleep(1000)
+                            var ok = false
+                            var detail = ""
+                            try {
+                                val rc = req.done.get(110, java.util.concurrent.TimeUnit.SECONDS)
+                                ok = rc == android.app.Activity.RESULT_OK && !isInstalled()
+                                detail = when {
+                                    rc != android.app.Activity.RESULT_OK -> "用户取消或被系统拒绝卸载"
+                                    isInstalled() -> "系统返回成功但应用仍安装"
+                                    else -> ""
+                                }
+                            } catch (e: java.util.concurrent.TimeoutException) {
+                                // 超时兜底：有些 ROM 不回 result，但包可能已卸载——查一次
+                                ok = !isInstalled()
+                                detail = if (ok) "" else "卸载确认超时，且应用仍安装"
+                            } catch (e: Exception) {
+                                detail = "卸载异常：${e.message}"
+                            } finally {
+                                synchronized(uninstallLock) {
+                                    if (pendingUninstall === req) pendingUninstall = null
+                                }
                             }
-                            val msg = if (gone) "已卸载：$pkg"
-                                      else "已打开卸载页面，但检测到 $pkg 仍然安装（可能未确认，或系统限制卸载）。"
+                            val msg = if (ok) "已卸载：$pkg" else "卸载未完成：$detail"
                             runOnUiThread { result.success(msg) }
                         }
                     }
@@ -383,6 +399,37 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/open_file")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    // 【2026-12-12】专用 APK 安装入口（照二代 AndroidPackageOperations.install）：
+                    //   返回明确状态字符串，先查「未知来源」权限再调起安装器。
+                    "installApk" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrEmpty()) { result.success("错误：path 为空"); return@setMethodCallHandler }
+                        try {
+                            val file = File(path)
+                            if (!file.isFile) { result.success("错误：APK 不存在"); return@setMethodCallHandler }
+                            val info = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                            val appName = info?.packageName ?: file.name
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success("请先在设置里允许「安装未知来源应用」，安装包已保留（$appName），返回后重试即可。")
+                                return@setMethodCallHandler
+                            }
+                            val uri = OperitOpenFileProvider.uriForFile(this, file)
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                clipData = android.content.ClipData.newRawUri(file.name, uri)
+                            }
+                            startActivity(intent)
+                            result.success("已打开系统安装器（$appName），请在系统窗口点「安装」。")
+                        } catch (e: Exception) {
+                            result.success("调起安装器失败：${e.message}")
+                        }
+                    }
                     "open" -> {
                         val path = call.argument<String>("path")
                         if (path.isNullOrEmpty()) {
@@ -401,14 +448,35 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                                 setDataAndType(uri, mime)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                // APK 必须是 application/vnd.android.package-archive
-                                if (file.name.endsWith(".apk", ignoreCase = true)) {
-                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                }
-                                clipData = android.content.ClipData.newRawUri(file.name, uri)
-                            }
-                            startActivity(intent)
-                            result.success(true)
+// APK 必须是 application/vnd.android.package-archive
+                                 if (file.name.endsWith(".apk", ignoreCase = true)) {
+                                     setDataAndType(uri, "application/vnd.android.package-archive")
+                                 }
+                                 clipData = android.content.ClipData.newRawUri(file.name, uri)
+                             }
+                             // 【2026-12-12 照二代真源 AndroidPackageOperations.install】
+                             //   Android 8+ 即使 Manifest 声明 REQUEST_INSTALL_PACKAGES，
+                             //   仍需用户手动授予「安装未知来源应用」。没授权时 ACTION_VIEW
+                             //   会被系统静默拒绝（主人看到的「安装界面拉不起」）。
+                             //   先跳设置页授权，安装包保留不丢。
+                             if (file.name.endsWith(".apk", ignoreCase = true) &&
+                                 android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                 !packageManager.canRequestPackageInstalls()
+                             ) {
+                                 try {
+                                     val settingsIntent = Intent(
+                                         android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                         Uri.parse("package:$packageName")
+                                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                     startActivity(settingsIntent)
+                                     result.success(true)
+                                 } catch (e: Exception) {
+                                     result.success("请先到系统设置允许本应用安装未知来源应用，再重试安装")
+                                 }
+                                 return@setMethodCallHandler
+                             }
+                             startActivity(intent)
+                             result.success(true)
                         } catch (e: Exception) {
                             result.error("open_failed", "${e.message}", null)
                         }

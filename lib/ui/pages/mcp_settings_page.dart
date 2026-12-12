@@ -19,10 +19,13 @@
 // 【本版不做的】
 //   · 一代的「本机作为 MCP 服务端」整段（主人明确不要）
 //   · 五个空框的表单（改成三种入口，见 _pickAddMode）
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../agent/mcp_client.dart';
 import '../../agent/mcp_market.dart';
+import 'mcp_loading_session.dart';
 import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
@@ -48,8 +51,9 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    await McpManager.instance.loadAndConnect();
+  Future<void> _load({bool reconnect = false}) async {
+    // 【2026-12-12】先只加载配置（秒返回），页面立刻出列表，不再全量校验卡死。
+    await McpManager.instance.loadConfigsOnly();
     if (!mounted) return;
     setState(() {
       _configs = McpManager.instance.configs;
@@ -58,25 +62,54 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
       };
       _loading = false;
     });
+
+    // 后台并行连接（不 await 完成）：状态逐条刷新，页面不卡。
+    McpManager.instance.connectLoadedAsync();
+    _pollStatus();
   }
 
-  /// 一代「测试 & 刷新工具」：重连 + 报告工具数。
+  /// 后台连接期间定时刷新状态徽标（连接中→已连接/失败）。
+  int _pollTicks = 0;
+  void _pollStatus() {
+    _pollTicks = 0;
+    Timer.periodic(const Duration(milliseconds: 800), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      _pollTicks++;
+      if (mounted) {
+        setState(() {
+          _status = {
+            for (final s in McpManager.instance.serverStatuses()) '${s['id']}': s,
+          };
+        });
+      }
+      // stdio 拉包最多 30s，轮询 40 次（32s）后停。
+      if (_pollTicks >= 40) t.cancel();
+    });
+  }
+
+  /// 一代「测试 & 刷新工具」：后台重连 + 轮询状态，不卡按钮。
   Future<void> _probe(McpServerConfig cfg) async {
     setState(() => _probing = cfg.id);
-    final msg = await McpManager.instance.setEnabled(cfg.id, true);
-    await _load();
-    if (!mounted) return;
-    setState(() => _probing = null);
-    final st = _status[cfg.id];
-    final tools = '${st?['tools'] ?? 0}';
-    final err = '${st?['error'] ?? ''}';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(err.isNotEmpty && err != 'null'
-            ? '连接失败：$err'
-            : '$msg（$tools 个工具）'),
-      ),
-    );
+    // 后台重连，不阻塞 UI（setEnabled 内部会 connect，最多 30s）。
+    McpManager.instance.setEnabled(cfg.id, true);
+    _pollStatus(untilIdle: () {
+      if (!mounted) return;
+      setState(() => _probing = null);
+      final st = McpManager.instance.serverStatuses()
+          .firstWhere((s) => s['id'] == cfg.id, orElse: () => const {});
+      final tools = '${st['tools'] ?? 0}';
+      final err = '${st['error'] ?? ''}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err.isNotEmpty && err != 'null'
+              ? '连接失败：$err'
+              : '已连接（$tools 个工具）'),
+        ),
+      );
+    });
   }
 
   Future<void> _toggle(McpServerConfig cfg) async {
@@ -321,6 +354,12 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
       subtitle: '逛市场装插件，或接入别人的 MCP 服务',
       onBack: widget.onBack,
       actions: [
+        QIconButton(
+          icon: Icons.terminal,
+          tooltip: '加载会话',
+          background: Colors.transparent,
+          onTap: () => McpLoadingSession.open(context),
+        ),
         QIconButton(
           icon: Icons.add,
           tooltip: '添加',

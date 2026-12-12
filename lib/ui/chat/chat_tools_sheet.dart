@@ -34,6 +34,7 @@ class ChatToolsActions {
     this.onOpenPlan,
     this.onOpenMemory,
     this.onOpenCharacterCards,
+    this.onOpenToolManager,
     this.onBindWorkspace,
     this.workspaceLabel,
     this.onClearChat,
@@ -49,6 +50,7 @@ class ChatToolsActions {
   final VoidCallback? onOpenPlan;
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
+  final VoidCallback? onOpenToolManager;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
   final VoidCallback? onSearchMessages;
@@ -250,6 +252,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
             subtitle: '给人设套一层固定身份 · 选中即生效',
             trailingChevron: a.onOpenCharacterCards != null,
             action: a.onOpenCharacterCards,
+          ),
+          _menuRow(
+            index: 6,
+            icon: Icons.construction_outlined,
+            title: 'MCP工具',
+            subtitle: '管理 AI 可调用的工具 · 逐个开关',
+            trailingChevron: a.onOpenToolManager != null,
+            action: a.onOpenToolManager,
           ),
           // ---- 扩展段（真源 :552-585 有 Divider + 段标题）----
           Padding(

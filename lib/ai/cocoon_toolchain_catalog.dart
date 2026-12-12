@@ -15,6 +15,8 @@
 import 'dart:ffi' show Abi;
 import 'dart:io' show File, Directory, Platform;
 
+import 'cocoon_mcp_template.dart';
+
 /// 工具链卡片（下载环境页用；复用 InstallPhase 的流程）。
 class ToolchainCard {
   const ToolchainCard({
@@ -226,8 +228,9 @@ class CocoonToolchainCatalog {
         if (to.existsSync()) await to.delete(recursive: true);
         await from.rename(to.path);
       }
-      // 写提示文档
+      // 写提示文档 + 部署 MCP 原生模板（源码/手册/arm64 二进制）
       await writeNotice(extractedDir);
+      await CocoonMcpTemplate.deploy(extractedDir);
     } catch (_) {}
   }
 }

@@ -118,8 +118,9 @@ dependencies:
   mime: ^1.0.4
   video_player: ^2.9.2
 
-  # ---- 会话迁移包（zip 导入导出，照一代 MigrationExporter）----
+  # ---- 会话迁移包 + MCP zip 解析（zip 导入导出，照一代 MigrationExporter）----
   archive: ^4.0.2
+  crypto: ^3.0.3 # MCP 包 sha256 校验
 
   # ---- JS 插件引擎（AI use_skill 技能，纯 Dart 全平台通用）----
   # 演进：flutter_js（Kotlin JVM target 编译失败）→ jsf（Windows arm64 无 DLL）
@@ -141,6 +142,8 @@ flutter:
   assets:
     - assets/icons/
     - assets/branding/
+    # 【Cocoon MCP 原生模板（2026-12-12）】C 源码 + arm64 静态二进制 + 手册由代码生成
+    - assets/mcp/
     # 【沙箱启动脚本（2026-12-04 从一代移植）】
     #   没有它就无法进入 proot 容器 —— 旧的 SharedTerminal 会退回
     #   Android 宿主 shell，AI 报出「没有 python3 / u0_a616」这种

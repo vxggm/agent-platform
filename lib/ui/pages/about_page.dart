@@ -74,7 +74,7 @@ class AboutPage extends StatelessWidget {
                 for (final t in const [
                   ('后端 API', 'https://agentpad.ddns.ge'),
                   ('官网', 'https://app.agentpad.ddns.ge'),
-                  ('卡密购买', 'https://ds.xiaoman.top/liebiao/1BC00D1ED0F813B1'),
+                  ('官方模型充值', 'https://shop.luadec.com/links/40991A36'),
                 ]) ...[
                   Padding(
                     padding: const EdgeInsets.only(top: 6),

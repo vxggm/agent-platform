@@ -1,0 +1,18 @@
+[Unit]
+Description=Cocoon AI official model backend (pricing + account proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/official-backend
+Environment=OFFICIAL_LISTEN=127.0.0.1:8105
+Environment=OFFICIAL_MODELS=/opt/official-backend/models.json
+Environment=OFFICIAL_KEY=sk-miaoda-jm2n26r5vqs9vi0ywu
+ExecStart=/opt/official-backend/official-api
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -34,6 +34,7 @@ import 'persistent_shell.dart' show PersistentShell;
 import 'rootfs_doctor.dart';
 import 'screen_control_tool.dart';
 import 'tool_types.dart';
+import 'tool_enable_store.dart';
 import 'system_ops.dart' show SystemOps;
 import 'chat_manager_bridge.dart';
 import 'file_search.dart' show grepCode, renderGrepHits;
@@ -80,6 +81,7 @@ class ToolRegistry {
     this.toolchainDir = '',
     this.onPublishPlugin,
     this.onManageMarketApp,
+    this.onPublishApp,
     this.chatManager,
     SystemOps? systemOps,
     BrowserDriver? browserDriver,
@@ -103,6 +105,10 @@ class ToolRegistry {
 
   /// 【2026-12-07】AI 管理市场应用（unpublish/update）。
   final Future<String> Function(Map<String, dynamic> args)? onManageMarketApp;
+
+  /// 【2026-12-12】AI 发布软件到应用市场（APK + 构建凭证 + 应用内 token）。
+  /// args = {apk_path, name, description}。APK 必须由本应用内 AI 构建。
+  final Future<String> Function(Map<String, dynamic> args)? onPublishApp;
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
   String workspaceDir;
@@ -162,6 +168,15 @@ class ToolRegistry {
   /// 【Web 端永远返回空】主人铁律：web 不支持 Agent（无法调命令，
   /// 不是初衷）。纯对话模式，不向模型暴露任何工具。
   List<ToolSpec> specs() {
+    // allSpecs() 已做过滤，这里直接返回它的结果（保持单一实现）。
+    return allSpecs()
+        .where((s) => ToolEnableStore.instance.isEnabled(s.name))
+        .toList(growable: false);
+  }
+
+  /// 全部工具规格（不管开关，给「MCP工具」管理页列出所有可开关项）。
+  /// 平台过滤仍生效（Web 空 / 终端按平台 / MCP 动态工具）。
+  List<ToolSpec> allSpecs() {
     if (kIsWeb) return const [];
     final out = <ToolSpec>[
       _specReadFile,
@@ -221,6 +236,7 @@ class ToolRegistry {
       out.add(_specLinkMemories);
       if (onPublishPlugin != null) out.add(_specPublishPlugin);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
+      if (onPublishApp != null) out.add(_specPublishApp);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
       // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
@@ -236,7 +252,7 @@ class ToolRegistry {
         ));
       }
     }
-    return out;
+    return out; // 全部工具（不过开关）；开关过滤在 specs() 里做。
   }
 
   /// Web 判定（screen_control 不上 Web）。
@@ -540,15 +556,23 @@ class ToolRegistry {
             );
           }
           return await sc.run(call);
-        case 'publish_plugin':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: onPublishPlugin != null
-                ? await onPublishPlugin!(a)
-                : '错误：publish_plugin 未启用（未登录或平台不支持）',
-          );
-        case 'manage_market_app':
+case 'publish_plugin':
+           return ToolResult(
+             id: call.id,
+             name: call.name,
+             content: onPublishPlugin != null
+                 ? await onPublishPlugin!(a)
+                 : '错误：publish_plugin 未启用（未登录或平台不支持）',
+           );
+         case 'publish_app':
+           return ToolResult(
+             id: call.id,
+             name: call.name,
+             content: onPublishApp != null
+                 ? await onPublishApp!(a)
+                 : '错误：publish_app 未启用（未登录或平台不支持）',
+           );
+         case 'manage_market_app':
           return ToolResult(
             id: call.id,
             name: call.name,
@@ -1265,14 +1289,16 @@ class ToolRegistry {
       return ToolResult(id: call.id, name: call.name, content: '错误：APK 不存在 $path');
     }
     try {
-      const channel = MethodChannel('com.agentpad.workspace2/installer');
-      final r = await channel.invokeMethod<bool>('installApk', {'path': f.path});
+      // 【2026-12-12 修】走 workspace2/open_file 的 installApk 方法——照二代
+      // AndroidPackageOperations.install：先查「未知来源」权限再调起安装器，
+      // 用 FileProvider content:// URI + 正确 MIME，targetSdk=30 不崩。
+      // 旧的 com.agentpad.workspace2/installer 在 Android 端从没注册过 → 必然 MissingPluginException。
+      const channel = MethodChannel('workspace2/open_file');
+      final msg = await channel.invokeMethod<String>('installApk', {'path': f.path});
       return ToolResult(
         id: call.id,
         name: call.name,
-        content: r == true
-            ? '已调起系统安装器：$path（用户需手动点装）'
-            : '系统安装器调起失败（可能缺少安装权限）',
+        content: msg ?? '系统安装器调起失败（未知错误）',
       );
     } catch (e) {
       return ToolResult(
@@ -1382,6 +1408,19 @@ static const _specPlan = ToolSpec(
     '{"type":"object","properties":{"plugin_id":{"type":"string"},'
         '"name":{"type":"string"},"description":{"type":"string"}},'
         '"required":["plugin_id","name"]}',
+  );
+
+  /// 【2026-12-12】AI 发布软件到应用市场：APK 必须本应用内 AI 构建（服务端验凭证），
+  /// 需应用内登录 token。模型构建 APK 后用本工具发布（审核后上架）。
+  static const _specPublishApp = ToolSpec(
+    'publish_app',
+    'Publish an AI-built APK to the app marketplace. The APK MUST be built by '
+        'this app (server verifies an embedded build token) and requires login. '
+        'After build, pass the APK path to publish. Under review after submit.',
+    '{"type":"object","properties":{"apk_path":{"type":"string"},'
+        '"name":{"type":"string"},"description":{"type":"string"}},'
+        '"required":["apk_path","name"]}',
+    platform: ToolPlatform.androidOnly,
   );
 
   static const _specManageMarketApp = ToolSpec(

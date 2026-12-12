@@ -18,9 +18,13 @@
 //   systemd `mcp-market` 监听 127.0.0.1:8102，
 //   Apache 反代 `ProxyPass /mcp-market http://127.0.0.1:8102`（不带尾斜杠）。
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
 import 'mcp_client.dart';
 import '../theme/theme_store.dart';
@@ -50,6 +54,9 @@ class MarketServer {
     required this.version,
     required this.homepage,
     required this.installs,
+    this.binaryUrl = '',
+    this.binaryName = '',
+    this.checksum = '',
   });
 
   final String slug;
@@ -67,6 +74,19 @@ class MarketServer {
   final String version;
   final String homepage;
   final int installs;
+
+  /// 【2026-12-12 原生二进制分发】zip 包直链（含二进制 + 说明书/）。
+  /// 非空时安装走「下载 zip → 解析 → 二进制落工作区 + 说明书落 toolchain/mcp说明/」。
+  final String binaryUrl;
+
+  /// zip 内二进制文件名（默认 slug）。
+  final String binaryName;
+
+  /// 可选 sha256 校验（sha256:<hex>）。
+  final String checksum;
+
+  /// 是否二进制分发模式。
+  bool get isBinaryPackage => binaryUrl.isNotEmpty;
 
   /// 这个条目需要用户填几个 key。
   int get requiredCount => env.where((e) => e.required).length;
@@ -100,6 +120,9 @@ class MarketServer {
         version: '${m['version'] ?? ''}',
         homepage: '${m['homepage'] ?? ''}',
         installs: (m['installs'] as num?)?.toInt() ?? 0,
+        binaryUrl: '${m['binary_url'] ?? ''}',
+        binaryName: '${m['binary_name'] ?? ''}',
+        checksum: '${m['checksum'] ?? ''}',
       );
 }
 
@@ -201,6 +224,31 @@ class McpMarketApi {
     }
   }
 
+  /// 下载 MCP zip 包（二进制 + 说明书）。
+  Future<List<int>> downloadPackage(String binaryUrl) async {
+    final uri = Uri.parse(binaryUrl.startsWith('http')
+        ? binaryUrl
+        : '$_base$binaryUrl');
+    final res = await _http.get(uri).timeout(const Duration(seconds: 60));
+    if (res.statusCode != 200) {
+      throw Exception('下载 MCP 包失败 ${res.statusCode}');
+    }
+    return res.bodyBytes;
+  }
+
+  /// 校验 sha256（checksum 形如 sha256:<hex>）。不匹配抛异常。
+  void verifyChecksum(List<int> bytes, String checksum) {
+    if (checksum.isEmpty) return;
+    final expected = checksum.startsWith('sha256:')
+        ? checksum.substring(7)
+        : checksum;
+    if (expected.isEmpty) return;
+    final actual = sha256.convert(bytes).toString();
+    if (actual.toLowerCase() != expected.toLowerCase()) {
+      throw Exception('校验失败：期望 $expected，实际 $actual');
+    }
+  }
+
   /// 安装计数 +1（失败静默，不影响安装本身）。
   Future<void> bumpInstall(String slug) async {
     try {
@@ -216,8 +264,20 @@ class McpMarketApi {
 // ============================================================
 
 class McpMarketPage extends StatefulWidget {
-  const McpMarketPage({super.key, this.api, this.onBack});
+  const McpMarketPage({
+    super.key,
+    this.api,
+    this.onBack,
+    this.toolchainDir = '',
+    this.workspaceDir = '',
+  });
   final McpMarketApi? api;
+
+  /// toolchain 根（真机路径）：zip 内说明书写到 <toolchainDir>/mcp说明/<slug>/。
+  final String toolchainDir;
+
+  /// 会话工作区（真机路径）：zip 内二进制写到这里，作为 stdio 命令执行。
+  final String workspaceDir;
 
   /// 【2026-12-11】内嵌 route 页面的返回必须走 AppShell 栈，不能 Navigator.pop（会黑屏）。
   final VoidCallback? onBack;
@@ -240,10 +300,32 @@ class _McpMarketPageState extends State<McpMarketPage> {
   /// 正在安装的 slug（显示转圈 + 防重复点）。
   String? _installing;
 
+  /// 安装落盘路径（外部传入优先，否则兜底算）。
+  late String _toolchainDir;
+  late String _workspaceDir;
+
   @override
   void initState() {
     super.initState();
+    _toolchainDir = widget.toolchainDir;
+    _workspaceDir = widget.workspaceDir;
+    if (_toolchainDir.isEmpty || _workspaceDir.isEmpty) _resolvePaths();
     _load();
+  }
+
+  /// 从设置页进入（没传路径）时兜底计算：toolchain = <support>/toolchain，
+  /// workspace = <support>/workspaces/draft（仅为给二进制一个可写落点）。
+  Future<void> _resolvePaths() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      if (_toolchainDir.isEmpty) {
+        _toolchainDir = '$support${Platform.pathSeparator}toolchain';
+      }
+      if (_workspaceDir.isEmpty) {
+        _workspaceDir =
+            '$support${Platform.pathSeparator}workspaces${Platform.pathSeparator}mcp-bin';
+      }
+    } catch (_) {}
   }
 
   @override
@@ -329,13 +411,73 @@ class _McpMarketPageState extends State<McpMarketPage> {
         }
       }
 
+      String command = s.command;
+      List<String> finalArgs = args;
+
+      // 【2026-12-12 原生二进制 zip 安装】
+      // zip 内 = 二进制 + 说明书（目录）。下载→校验→解包：
+      //   · 二进制 → 工作区，作为 stdio command（绝对路径）
+      //   · 说明书 → <toolchain>/mcp说明/<slug>/（目录，AI 可读）
+      if (s.isBinaryPackage) {
+        final bytes = await _api.downloadPackage(s.binaryUrl);
+        _api.verifyChecksum(bytes, s.checksum);
+        final archive = ZipDecoder().decodeBytes(bytes);
+
+        // 二进制落工作区
+        final wsDir = _workspaceDir.isNotEmpty
+            ? _workspaceDir
+            : Directory.systemTemp.path;
+        await Directory(wsDir).create(recursive: true);
+        final binName = s.binaryName.isNotEmpty
+            ? s.binaryName
+            : 'mcp_${s.slug}';
+        final binPath = '$wsDir${Platform.pathSeparator}$binName';
+        final binFile = File(binPath);
+
+        // 说明书 → toolchain/mcp说明/<slug>/ 目录
+        final docDir = _toolchainDir.isNotEmpty
+            ? '$_toolchainDir${Platform.pathSeparator}mcp说明${Platform.pathSeparator}${s.slug}'
+            : '';
+
+        for (final file in archive.files) {
+          if (file.isFile) {
+            final name = file.name;
+            final lower = name.toLowerCase();
+            if (lower.endsWith('.md') || lower.endsWith('.txt') || lower.contains('readme') || lower.contains('说明')) {
+              // 说明书：安全 basename 后写进独立目录
+              if (docDir.isNotEmpty) {
+                await Directory(docDir).create(recursive: true);
+                final safeName = name.split(RegExp(r'[/\\]')).last;
+                await File('$docDir${Platform.pathSeparator}$safeName')
+                    .writeAsBytes(file.content as List<int>);
+              }
+            } else {
+              // 二进制：写工作区
+              await binFile.writeAsBytes(file.content as List<int>);
+            }
+          } else if (file.isDirectory && docDir.isNotEmpty) {
+            // zip 内说明书可能是子目录形式，整个目录树落到 mcp说明/<slug>/
+            final rel = file.name;
+            final target = '$docDir${Platform.pathSeparator}$rel';
+            await Directory(target).create(recursive: true);
+          }
+        }
+        // chmod +x（proot 内绝对路径执行）
+        try {
+          await Process.run('chmod', ['+x', binPath]);
+        } catch (_) {}
+
+        command = binPath; // 直接用二进制绝对路径
+        finalArgs = []; // zip 二进制不需要额外参数（参数走 environment/token）
+      }
+
       await McpManager.instance.addServer(McpServerConfig(
         // 用 mkt_<slug> 作为本地 id，安装/卸载可识别来源
         id: 'mkt_${s.slug}',
         name: s.name,
         transport: s.transport,
-        command: s.command,
-        arguments: args,
+        command: command,
+        arguments: finalArgs,
         environment: envValues,
         url: s.url,
         headers: headerValues,

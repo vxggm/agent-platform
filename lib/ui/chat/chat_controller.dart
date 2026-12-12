@@ -280,11 +280,24 @@ compiled with ecj.jar (a JRE has no javac by design). If java still fails, tell 
 to install "Java 17 runtime (JRE)" via Settings → Download Environment.
 ''' : 'Java source is compiled with ecj.jar. Use the system `java` if needed.'}
 
+## Native MCP plugin template (C / gcc, OFFLINE)
+
+`$root/mcp/` ships a **C MCP server template** you can compile with the OS's built-in `gcc`
+(no uvx/npx, no network, no package download):
+- `$root/mcp/MCP编译与发布手册.md` — READ THIS to learn how to build/change/publish an MCP in C.
+- `$root/mcp/mcp_server_template.c` — compilable stdio JSON-RPC MCP source (echo + add demo tools).
+- `$root/mcp/mcp-server` — prebuilt arm64 static binary (fallback; gcc recompile is preferred).
+
+To make an MCP for the user: copy the .c into your workspace, edit `handle_tools_list` /
+`handle_tools_call`, then `gcc -O2 -std=c11 -o my_mcp my_mcp.c`, and register it via `mcp_add`
+(transport=stdio, path=<workspace>/my_mcp). Market MCPs use this same C template — installing
+one = gcc compile locally. NEVER use uvx/npx/python for MCP anymore.
+
 Rules:
-1. These are compile tools — use them, but never write into `$root`.
-2. Put your project sources and APK outputs in the Session Workspace above.
-3. To build an APK: aapt2 compile/link (with `-I $root/android.jar`) → ecj → d8 → zip → apksigner.
-''';
+ 1. These are compile tools — use them, but never write into `$root` (except reading `$root/mcp/`).
+ 2. Put your project sources and APK outputs in the Session Workspace above.
+ 3. To build an APK: aapt2 compile/link (with `-I $root/android.jar`) → ecj → d8 → zip → apksigner.
+ ''';
   }
 
   /// 生成注入到 system prompt 的工作区说明段。
@@ -1487,7 +1500,21 @@ Rules:
         if (gen != _streamGen) return; // 迟到的旧轮事件丢弃
         switch (ev) {
           case AgentRetryingEvent(:final attempt, :final max):
+            // 【2026-12-12 流式中断重试】
+            // 断在「本轮 AI 说到一半」时，acc 里是这轮吐出的半截增量，
+            // 必须只清它——否则重试的新内容会接在半截后面重复。
+            // 【绝不清 _settled】那里是之前已完成的回复 + 工具调用
+            //   （主人例子：轮1回复→工具1→轮2回复→工具2 全在 _settled，不动）。
+            // 只把本轮 acc 清空 + 用 _settled 重画占位，等重试的新 chunk 重新灌。
+            acc.clear();
+            placeholder.message = UIMessage(
+              role: MessageRole.assistant,
+              parts: <UIMessagePart>[..._settled],
+            );
             placeholder.errorText = '重试 $attempt/$max…';
+            placeholder.streaming = true;
+            _phase = ChatPhase.streaming;
+            _activeToolSettleIndex = null;
             notifyListeners();
           case AgentToolStartEvent(:final call):
             // 【工具 part 追加进 _settled（三修关键）】
