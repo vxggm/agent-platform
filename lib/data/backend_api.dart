@@ -159,8 +159,10 @@ class BackendApi {
     return h;
   }
 
-  Uri _uri(String path, [Map<String, String>? query]) =>
-      Uri.parse('$kBackendBase$path').replace(queryParameters: query);
+  Uri _uri(String path, [Map<String, String>? query]) {
+    final base = path.startsWith('http') ? path : '$kBackendBase$path';
+    return Uri.parse(base).replace(queryParameters: query);
+  }
 
   /// 统一解析：**同时**看 HTTP 状态码与 body 里的 code。
   ///
@@ -727,8 +729,8 @@ class WalletApi {
 
   final BackendApi _api;
 
-  /// 二代官方模型后端反代前缀。
-  static const officialBase = '/official/api';
+  /// 二代官方模型后端。
+  static const officialBase = 'https://app.agentpad.ddns.ge/official/api';
 
   /// 从代理响应里取出上游 result。
   ///

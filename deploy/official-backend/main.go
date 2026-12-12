@@ -396,16 +396,15 @@ func (a *api) fetchMiaodaModels() ([]Model, error) {
 	return out, nil
 }
 
-// GET /api/models —— 动态抓 miaoda 价格（权威源），可选 ?owned_by= 过滤。
+// GET /api/models —— 返回逐模型真实价格（models.json 是从 miaoda 价格页抓的权威快照）。
+// 【2026-12-13 修】之前用 /v1/models + 统一价覆盖，导致所有模型一个价——错的。
+// /v1/models 只有模型 id 不含价格；真实价格（official_price/discount）在价格页，
+// 已抓进 models.json，每个模型不同。这里直接返回它。
 func (a *api) handleModels(w http.ResponseWriter, r *http.Request) {
-	list, err := a.fetchMiaodaModels()
+	list, err := a.store.load()
 	if err != nil {
-		// 抓不到时回退本地 models.json 兜底，不让页面白屏。
-		list, err = a.store.load()
-		if err != nil {
-			fail(w, 502, "价格源不可用: "+err.Error())
-			return
-		}
+		fail(w, 502, "价格数据不可用: "+err.Error())
+		return
 	}
 	owned := strings.TrimSpace(r.URL.Query().Get("owned_by"))
 	if owned != "" {
@@ -427,9 +426,10 @@ func (a *api) handleOneModel(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少 id")
 		return
 	}
-	list, err := a.fetchMiaodaModels()
+	list, err := a.store.load()
 	if err != nil {
-		list, _ = a.store.load()
+		fail(w, 502, "价格数据不可用: "+err.Error())
+		return
 	}
 	for _, m := range list {
 		if m.ID == id {
