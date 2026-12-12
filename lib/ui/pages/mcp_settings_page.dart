@@ -95,20 +95,28 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     setState(() => _probing = cfg.id);
     // 后台重连，不阻塞 UI（setEnabled 内部会 connect，最多 30s）。
     McpManager.instance.setEnabled(cfg.id, true);
-    _pollStatus(untilIdle: () {
-      if (!mounted) return;
-      setState(() => _probing = null);
+    _pollStatus();
+    // 轮询到连接结束（status != connecting）后清探测态 + 报结果。
+    var ticks = 0;
+    Timer.periodic(const Duration(milliseconds: 800), (t) {
+      ticks++;
       final st = McpManager.instance.serverStatuses()
           .firstWhere((s) => s['id'] == cfg.id, orElse: () => const {});
-      final tools = '${st['tools'] ?? 0}';
-      final err = '${st['error'] ?? ''}';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(err.isNotEmpty && err != 'null'
-              ? '连接失败：$err'
-              : '已连接（$tools 个工具）'),
-        ),
-      );
+      final status = '${st['status'] ?? ''}';
+      if (status != 'connecting' || ticks >= 45) {
+        t.cancel();
+        if (!mounted) return;
+        setState(() => _probing = null);
+        final tools = '${st['tools'] ?? 0}';
+        final err = '${st['error'] ?? ''}';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(err.isNotEmpty && err != 'null'
+                ? '连接失败：$err'
+                : '已连接（$tools 个工具）'),
+          ),
+        );
+      }
     });
   }
 

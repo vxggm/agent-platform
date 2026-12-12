@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 
 import '../../agent/tool_enable_store.dart';
 import '../../agent/tool_registry.dart';
+import '../../agent/tool_types.dart' show ToolSpec;
 import '../../theme/theme_store.dart';
 import 'composer_popup.dart' show showAnchoredPopup;
 import '../design/q_design.dart';

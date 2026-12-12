@@ -192,7 +192,7 @@ class _LogPageState extends State<LogPage> {
                 if (_toast != null) ...[
                   const SizedBox(height: 6),
                   Text(_toast!,
-                      style: const TextStyle(fontSize: 11, color: AColors.muted),
+                      style: TextStyle(fontSize: 11, color: AColors.muted),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis),
                 ],
