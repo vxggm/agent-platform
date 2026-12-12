@@ -827,6 +827,15 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   /// 【失败静默】部署失败（非 Android / assets 缺产物）= 纯流式模式，
   ///   controller.specs 为空自动走原路径 —— 不硬凑。
   Future<void> _attachAgent(ChatController c) async {
+    // 【2026-12-12】标题变化（含 AI 自动命名）→ 刷新侧栏 + 顶栏。
+    // 之前 controller 只 notifyListeners（只通知 LiveChatPage），
+    // main 的 build 不重跑 → 侧栏 _sessions / 顶栏 title 都是旧值，
+    // 主人以为"标题没生成"。挂上回调后生成即刷新。
+    c.onTitleChanged = () {
+      if (!mounted) return;
+      _reloadSessions();
+      setState(() {});
+    };
     try {
       final support = await getApplicationSupportDirectory();
 

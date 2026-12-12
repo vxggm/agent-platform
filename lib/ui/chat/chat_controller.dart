@@ -680,6 +680,12 @@ Rules:
   /// 标题生成器（懒建，避免每个 controller 都开一个 http client）。
   TitleGenerator? _titleGen;
 
+  /// 【2026-12-12】标题变化回调（含手动改名 / AI 自动命名）。
+  /// main.dart 收到后 _reloadSessions() + setState()，让侧栏和顶栏立刻刷新。
+  /// 之前 notifyListeners() 只通知对话页本身，main 的 build 不重跑 →
+  /// 侧栏 _sessions / 顶栏 title 都是旧值，主人以为"标题没生成"。
+  VoidCallback? onTitleChanged;
+
   /// 标记「标题已被用户手动设置」，之后 AI 不再覆盖。
   void lockTitle(String title) {
     sessionTitle = title;
@@ -736,6 +742,8 @@ Rules:
       // 【必须 await flush】否则侧栏索引里的标题还是旧的，
       // 重启后看不到新名字 —— 这就是「AI 生成未生效」的表现之一。
       await flush();
+      // 【2026-12-12】通知 main 刷新侧栏 + 顶栏（notifyListeners 不够）。
+      onTitleChanged?.call();
     } catch (_) {
       // 静默
     } finally {
