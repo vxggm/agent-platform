@@ -142,7 +142,6 @@ flutter:
   assets:
     - assets/icons/
     - assets/branding/
-    # 【Cocoon MCP 原生模板（2026-12-12）】C 源码 + arm64 静态二进制 + 手册由代码生成
     - assets/mcp/
     # 【沙箱启动脚本（2026-12-04 从一代移植）】
     #   没有它就无法进入 proot 容器 —— 旧的 SharedTerminal 会退回

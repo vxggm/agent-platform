@@ -19,6 +19,9 @@
 import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
 import '../../agent/plugin_installer.dart';
 import '../../data/backend_api.dart';
@@ -172,8 +175,9 @@ class _MarketPageState extends State<MarketPage> {
     }
   }
 
-  /// 【2026-12-07 重做】一键自动安装：下载 → 解包 → 注册 → 立即能用。
-  /// 一代 MarketActivity.installPluginFromMarket 语义，不再丢系统下载器。
+  /// 【2026-12-13 修正】应用市场装的是 APK 软件，不是 zip 插件。
+  /// 正确流程：下载 APK → 调系统安装器（workspace2/open_file 的 installApk），
+  /// 不再用 PluginInstaller 那套解包成 JS 插件（那是插件市场逻辑，用错了）。
   Future<void> _download(MarketPluginInfo p) async {
     final api = widget.api;
     if (api == null && p.downloadUrl.isEmpty) return;
@@ -189,22 +193,31 @@ class _MarketPageState extends State<MarketPage> {
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('正在安装「${p.name}」…'),
-          duration: const Duration(seconds: 2),
-        ),
+        const SnackBar(content: Text('正在下载应用…')),
       );
     }
-    final result = await PluginInstaller.instance.installFromUrl(url);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result.ok
-            ? '✅ ${result.message}'
-            : '安装失败：${result.message}'),
-        duration: Duration(seconds: result.ok ? 4 : 6),
-      ),
-    );
+    try {
+      // 下载 APK 到本地临时文件
+      final resp = await http.get(Uri.parse(url)).timeout(const Duration(minutes: 3));
+      if (resp.statusCode != 200) throw Exception('下载失败 HTTP ${resp.statusCode}');
+      final dir = await getTemporaryDirectory();
+      final safeName = p.name.replaceAll(RegExp(r'[^\w\u4e00-\u9fa5]'), '_');
+      final apkFile = File('${dir.path}/$safeName-${p.id}.apk');
+      await apkFile.writeAsBytes(resp.bodyBytes);
+
+      // 调系统安装器（照刚修好的 install_apk 通道）
+      const channel = MethodChannel('workspace2/open_file');
+      final msg = await channel.invokeMethod<String>('installApk', {'path': apkFile.path});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg ?? '已调起安装器'), duration: const Duration(seconds: 4)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('安装失败：$e'), duration: const Duration(seconds: 6)),
+      );
+    }
   }
 
   /// 【2026-12-12】AI 发布软件：应用市场里只能发布「本应用内 AI 构建的 APK」

@@ -744,7 +744,8 @@ class WalletApi {
 
   /// 查询余额。上游 /v1/balance：balance_cny / bonus_cny / total_available_cny。
   Future<WalletInfo> wallet() async {
-    final env = await _api._get('$officialBase/balance');
+    // 带用户 token：后端据此校验并按用户计费（谁用谁付费）。
+    final env = await _api._get('$officialBase/balance', auth: true);
     final r = _unwrap(env);
     return WalletInfo(
       balance: _asDouble(r['total_available_cny'] ?? r['balance_cny']),
@@ -754,9 +755,14 @@ class WalletApi {
     );
   }
 
-  /// 兑换码核销。走 miaoda /v1/redeem，上游只认 code，统一 key 由后端注入。
+  /// 兑换码核销。走后端 /official/api/redeem，用户 token + code 双传，
+  /// 后端校验用户 token 后用共享 key 核销到对应用户（谁兑换谁到账）。
   Future<WalletInfo> redeem(String code) async {
-    final env = await _api._post('$officialBase/redeem', {'code': code.trim()});
+    final env = await _api._post(
+      '$officialBase/redeem',
+      {'code': code.trim(), 'token': _api.token},
+      auth: true,
+    );
     final r = _unwrap(env);
     if (r['success'] == false) {
       throw ApiException(400, '${r['message'] ?? '兑换失败'}');
@@ -770,7 +776,8 @@ class WalletApi {
   /// 调用明细。上游 /v1/usage 条目：model / prompt_tokens / completion_tokens /
   /// cost_cny / status_code / created_at（缓存数量上游未提供，见 UsageItem.cachedTokens）。
   Future<List<UsageItem>> usage({int limit = 50}) async {
-    final env = await _api._get('$officialBase/usage', query: {'limit': '$limit'});
+    final env = await _api._get('$officialBase/usage',
+        query: {'limit': '$limit'}, auth: true);
     final r = _unwrap(env);
     final items = r['items'];
     if (items is! List) return const [];
@@ -960,13 +967,15 @@ class MarketApi {
         .toList();
   }
 
-  /// 列表（v1，最多 100 条）。
+  /// 【2026-12-13】应用市场 = 一代正统 app 列表（scope=market → kind='app'）。
+  /// 服务端 GET /api/market_list.php?scope=market 返回 {list:[app...]}，最多 100。
   Future<List<MarketPluginInfo>> plugins() async {
-    final data = await _api._get('/api/plugins');
+    final data = await _api._get('/api/market_list.php', query: {'scope': 'market'});
     return _listOf(data);
   }
 
-  /// 搜索 + 分页（v2）。
+  /// 搜索：后端 market_list 不做搜索，客户端本地过滤（q/sort 仅前端语义）。
+  /// 返回结构与原搜索一致，UI 不用改。
   Future<MarketSearchResult> search({
     String q = '',
     String author = '',
@@ -974,71 +983,62 @@ class MarketApi {
     int page = 1,
     int pageSize = 20,
   }) async {
-    final query = <String, String>{
-      'sort': sort,
-      'page': '$page',
-      'page_size': '$pageSize',
-    };
-    if (q.isNotEmpty) query['q'] = q;
-    if (author.isNotEmpty) query['author'] = author;
-    final data = await _api._get('/api/plugins/search', query: query);
+    var all = await plugins();
+    if (q.isNotEmpty) {
+      final lq = q.toLowerCase();
+      all = all.where((p) =>
+          p.name.toLowerCase().contains(lq) ||
+          p.description.toLowerCase().contains(lq) ||
+          p.author.toLowerCase().contains(lq)).toList();
+    }
+    if (author.isNotEmpty) {
+      all = all.where((p) => p.author.toLowerCase().contains(author.toLowerCase())).toList();
+    }
+    // 排序（客户端）：newest=下载量不变按原序 / hot=下载量降序 / name=名字
+    if (sort == 'hot') {
+      all.sort((a, b) => b.downloads.compareTo(a.downloads));
+    } else if (sort == 'name') {
+      all.sort((a, b) => a.name.compareTo(b.name));
+    }
+    final start = (page - 1) * pageSize;
+    final sliced = start >= all.length
+        ? <MarketPluginInfo>[]
+        : all.sublist(start, (start + pageSize).clamp(0, all.length));
     return MarketSearchResult(
-      list: _listOf(data),
-      total: _asInt(data['total']),
-      hasMore: data['has_more'] == true ||
-          data['has_more'] is int && (data['has_more'] as int) == 1,
+      list: sliced,
+      total: all.length,
+      hasMore: start + pageSize < all.length,
     );
   }
 
-  /// 详情。
+  /// 详情：从列表里按 id 找（后端 market_list 无单条详情端点）。
   Future<MarketPluginInfo> detail(int id) async {
-    final data = await _api._get(
-      '/api/plugins/detail',
-      query: {'id': '$id'},
+    final all = await plugins();
+    return all.firstWhere(
+      (p) => p.id == id,
+      orElse: () => throw ApiException(404, '应用不存在'),
     );
-    final raw = data['plugin'] ?? data['detail'] ?? data;
-    if (raw is! Map) throw ApiException(404, '插件不存在');
-    return MarketPluginInfo.fromJson(Map<String, dynamic>.from(raw));
   }
 
-  /// 我的插件（含已下架）。
+  /// 我发布的应用（含已下架）。
   Future<List<MarketPluginInfo>> mine() async {
-    final data = await _api._get('/api/plugins/mine', auth: true);
+    final data = await _api._get('/api/market_list.php',
+        query: {'scope': 'mine', 'token': _api.token});
     return _listOf(data);
   }
 
-  /// 下载直链（交给系统浏览器/下载器）。
+  /// 下载直链（真正的应用 APK，走 market_download.php）。
   String downloadUrl(int id) =>
-      '$kBackendBase/api/plugins/download?id=$id';
+      '$kBackendBase/api/market_download.php?id=$id';
 
-  /// 上传插件（multipart，字段名 plugin_name/description/plugin，token 双通道）。
+  /// 【应用市场上传 APK】← 老的插件上传方法保留别名但走 market_submit。
+  /// 服务端校验 APK 内 assets/agentpad_build.json 构建凭证 + 应用内 token。
   Future<void> upload({
     required String name,
     required String description,
     required String filePath,
   }) async {
-    final f = File(filePath);
-    if (!await f.exists()) throw ApiException(400, '插件包不存在');
-    if (await f.length() > 20971520) {
-      throw ApiException(400, '插件包不能超过 20MB');
-    }
-    final req = http.MultipartRequest(
-      'POST',
-      _api._uri('/api/plugins/upload'),
-    )
-      ..fields.addAll({
-        'plugin_name': name.trim(),
-        'description': description.trim(),
-        'token': _api.token,
-      })
-      ..headers.addAll(_api._headers(auth: true));
-    req.files.add(
-      await http.MultipartFile.fromPath('plugin', f.path),
-    );
-    final streamed = await _api._http.send(req).timeout(
-          const Duration(minutes: 5),
-        );
-    _api._parse(await http.Response.fromStream(streamed));
+    await uploadApp(name: name, description: description, apkPath: filePath);
   }
 
   /// 【2026-12-12】发布 AI 构建的软件到应用市场（scope=market/kind=app）。

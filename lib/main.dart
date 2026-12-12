@@ -723,6 +723,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     //   token 是全局的，早点恢复好，任何页面进来都已是正确登录态。
     //   失败静默（_loadAccount 内部已 try/catch），不阻塞启动。
     await _loadAccount();
+    // 【2026-12-13】官方模型用 @@USER_TOKEN@@ 占位：运行时替换为登录 token，
+    // 后端校验后用共享 key 转发（谁用谁付费，共享 key 不下发客户端）。
+    AiClient.officialTokenProvider = () => _api.token;
 
     // 会话索引（可能为空：第一次启动 / 用户删光了）
     List<SessionMeta> sessions = const [];

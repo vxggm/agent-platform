@@ -105,49 +105,9 @@ class _OfficialModelsPageState extends State<OfficialModelsPage> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          // ---------------- 统一机制说明 ----------------
-          QCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.auto_awesome, size: 18, color: AColors.accent),
-                    const SizedBox(width: 8),
-                    Text('AI 开放平台（Miaoda）',
-                        style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: AColors.ink)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '一套密钥 + 一份余额，调用全部文本模型。'
-                  '价格按 token 用量实时扣减，无新用户赠送额度。',
-                  style: TextStyle(fontSize: 12, color: AColors.muted, height: 1.5),
-                ),
-                const SizedBox(height: 10),
-                _config == null
-                    ? const SizedBox(height: 12)
-                    : Row(
-                        children: [
-                          Expanded(
-                            child: _priceChip(
-                                '输入', '¥${_config!.inputPrice}/百万'),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _priceChip(
-                                '输出', '¥${_config!.outputPrice}/百万'),
-                          ),
-                        ],
-                      ),
-              ],
-            ),
-          ),
+          const SizedBox(height: 4),
 
-          const SizedBox(height: 18),
+          const SizedBox(height: 10),
           QSectionTitle('模型价格',
               trailing: _loading
                   ? const SizedBox(

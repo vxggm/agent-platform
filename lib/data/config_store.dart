@@ -18,28 +18,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ai/ai_client.dart';
 
-// 【内置官方模型配置（2026-12-12 彻底换代：kami → miaoda）】
+// 【内置官方模型配置（2026-12-13 安全重构：共享 key 绝不下发客户端）】
 //
-//   二代官方模型 = miaoda AI 开放平台（一套密钥 / 一份余额 / 多模型）：
-//     URL = https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/openai-compatible/v1
-//     key = sk-miaoda-jm2n26r5vqs9vi0ywu（官方公共渠道，非用户私有凭据）
-//     账户接口（余额/兑换/充值）= .../functions/v1/account-api
-//   旧的 kami apihub（agentpad.ddns.ge/kami/api/hub/v1 + @@USER_TOKEN@@）
-//   整套废弃：不再是单模型/单密钥/单网址，设置里的「显示一代官方模型」开关也删除。
-//
-//   官方模型不做成「开关注入」，而是常驻为一条名为「官方模型」的方案：
-//   打开模型选择列表 / 方案管理就能看到，受统一 URL + key 机制约束。
+//   二代官方模型走**我们自己的后端代理**：
+//     URL = https://app.agentpad.ddns.ge/official/api
+//     key = @@USER_TOKEN@@（运行时替换为当前用户登录 token）
+//   后端校验用户 token 后用共享 key 转发 miaoda，实现「谁用谁付费」。
+//   共享 key 只存在服务端环境变量 OFFICIAL_KEY，客户端/APK 里绝无此值。
+//   直连 miaoda + 写死共享 key 的旧方案已废弃（会让所有人白嫖同一个 key）。
 
-/// 二代官方 OpenAI 兼容网关（miaoda）。
-const String kOfficialBaseUrl =
-    'https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/openai-compatible/v1';
+/// 官方后端代理根（Apache 反代 /official/ → 127.0.0.1:8105）。
+const String kOfficialBaseUrl = 'https://app.agentpad.ddns.ge/official/api';
 
-/// 二代官方账户接口（余额 / 兑换 / 充值指引）。
+/// 二代官方账户接口（余额 / 兑换 / 充值指引）——服务端代理。
 const String kOfficialAccountBase =
-    'https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/account-api';
+    'https://app.agentpad.ddns.ge/official/api';
 
-/// 二代官方统一密钥（公用渠道 key，按真实账号扣费）。
-const String kOfficialApiKey = 'sk-miaoda-jm2n26r5vqs9vi0ywu';
+/// 官方模型的 key 用登录 token 占位符，运行时由 AiClient 替换。
+/// 绝不再写死共享 key。
+const String kOfficialApiKey = '@@USER_TOKEN@@';
 
 /// 官方充值页（来自 account-api /v1/balance 的 recharge_url）。
 const String kOfficialRechargeUrl = 'https://shop.luadec.com/links/40991A36';

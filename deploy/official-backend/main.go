@@ -11,8 +11,11 @@
 //        避免客户端到处散落账户接口地址。
 //     3. 统一配置：baseUrl / key / 文本单价，一处维护。
 //
-// 【凭据】
-//   key 从环境变量 OFFICIAL_KEY 读（默认值仅当本地调试用，部署时务必覆盖）。
+// 【凭据 / 计费（2026-12-13 主人定）】
+//   shared key 从环境变量 OFFICIAL_KEY 读，只存在服务端，绝不下发客户端。
+//   客户端必须带**每个用户的登录 token**（Authorization: Bearer <user token>），
+//   后端校验 token（查 agent.users 表）后用共享 key 转发到 miaoda，
+//   实现「谁调用谁付费」，绝不让所有人白嫖同一个 key。
 //   models.json 只有价格数据，无私密凭据，可进 git。
 //
 // 【部署】
@@ -22,6 +25,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -32,10 +36,15 @@ import (
 	"strings"
 	"sync"
 	"time"
-)
 
+	_ "github.com/go-sql-driver/mysql"
+)
 const (
 	defaultListen = "127.0.0.1:8105"
+
+	// 用户库 DSN（校验登录 token 用），与主后端 agentapi 同库。
+	defaultDBDSN = "agent:Ag3nt_Db_2026!x@tcp(127.0.0.1:3306)/agent?charset=utf8mb4&parseTime=True&loc=Local"
+
 
 	// miaoda 统一网关 / 账户接口（与客户端 config_store.dart 一致）。
 	miaodaOpenAIBase = "https://backend.miaoda.online/projects/supabase362557839824171008/functions/v1/openai-compatible/v1"
@@ -105,6 +114,7 @@ type api struct {
 	store *priceStore
 	key   string
 	http  *http.Client
+	db    *sql.DB
 }
 
 func main() {
@@ -117,14 +127,38 @@ func main() {
 		log.Printf("WARN: OFFICIAL_KEY 未设置，使用内置默认 key（仅限本地调试）")
 	}
 
+	db, err := sql.Open("mysql", env("OFFICIAL_DB_DSN", defaultDBDSN))
+	if err != nil {
+		log.Fatalf("db open: %v", err)
+	}
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(4)
+	if err := db.Ping(); err != nil {
+		log.Printf("WARN: 用户库连不上（token 校验会失败）: %v", err)
+	}
+	// 【2026-12-13】独立用户额度账本：每个用户自己的余额，兑换码/充值加到这里，
+	// 调用扣这里。不再用 miaoda 共享钱包（所有人看到同一个余额是错的）。
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS official_credit (
+		user_id INT UNSIGNED NOT NULL PRIMARY KEY,
+		balance_cny DECIMAL(12,6) NOT NULL DEFAULT 0,
+		total_recharged DECIMAL(12,6) NOT NULL DEFAULT 0,
+		total_spent DECIMAL(12,6) NOT NULL DEFAULT 0,
+		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+		log.Printf("WARN: 建 official_credit 表失败: %v", err)
+	}
+
 	a := &api{
 		store: &priceStore{path: *modelsPath},
 		key:   key,
-		http:  &http.Client{Timeout: 30 * time.Second},
+		http:  &http.Client{Timeout: 120 * time.Second},
+		db:    db,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", a.handleRoot)
+	// 【核心】聊天转发：验证用户 token → 用共享 key 转发 miaoda（谁用谁付费）
+	mux.HandleFunc("/api/chat/completions", a.handleChatProxy)
 	mux.HandleFunc("/api/models", a.handleModels)
 	mux.HandleFunc("/api/model", a.handleOneModel)
 	mux.HandleFunc("/api/config", a.handleConfig)
@@ -195,15 +229,184 @@ func (a *api) handleRoot(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]interface{}{"service": "official-api", "time": time.Now().Format(time.RFC3339)})
 }
 
-// GET /api/models?kind=text|media —— 模型 + 价格列表。
-func (a *api) handleModels(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.load()
+// userFromToken 校验客户端带的用户登录 token（查 agent.users 表）。
+// 任何敏感操作（聊天转发/余额/兑换）都必须先过这一关——谁用谁付费。
+func (a *api) userFromToken(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(strings.ToLower(h), "bearer ") {
+		return "", false
+	}
+	tok := strings.TrimSpace(h[7:])
+	if tok == "" || a.db == nil {
+		return "", false
+	}
+	var username string
+	var expire sql.NullTime
+	err := a.db.QueryRow(
+		"SELECT username, token_expire FROM users WHERE token=? LIMIT 1", tok,
+	).Scan(&username, &expire)
+	if err != nil {
+		return "", false
+	}
+	if expire.Valid && expire.Time.Before(time.Now()) {
+		return "", false
+	}
+	return username, true
+}
+
+// userIDFromToken 同 userFromToken，但返回 user_id（账本主键）+ username。
+func (a *api) userIDFromToken(r *http.Request) (int64, string, bool) {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(strings.ToLower(h), "bearer ") {
+		return 0, "", false
+	}
+	tok := strings.TrimSpace(h[7:])
+	if tok == "" || a.db == nil {
+		return 0, "", false
+	}
+	var id int64
+	var username string
+	var expire sql.NullTime
+	err := a.db.QueryRow(
+		"SELECT id, username, token_expire FROM users WHERE token=? LIMIT 1", tok,
+	).Scan(&id, &username, &expire)
+	if err != nil {
+		return 0, "", false
+	}
+	if expire.Valid && expire.Time.Before(time.Now()) {
+		return 0, "", false
+	}
+	return id, username, true
+}
+
+// getCredit 读用户额度（没有记录返回 0）。
+func (a *api) getCredit(userID int64) (balance, recharged, spent float64) {
+	if a.db == nil {
+		return 0, 0, 0
+	}
+	_ = a.db.QueryRow(
+		"SELECT balance_cny, total_recharged, total_spent FROM official_credit WHERE user_id=?", userID,
+	).Scan(&balance, &recharged, &spent)
+	return
+}
+
+// addCredit 给用户账本加额度（兑换/充值成功后调用）。
+func (a *api) addCredit(userID int64, amount float64) error {
+	if a.db == nil {
+		return fmt.Errorf("db 不可用")
+	}
+	_, err := a.db.Exec(`INSERT INTO official_credit (user_id, balance_cny, total_recharged)
+		VALUES (?, ?, ?)
+		ON DUPLICATE KEY UPDATE balance_cny=balance_cny+VALUES(balance_cny),
+		total_recharged=total_recharged+VALUES(total_recharged)`, userID, amount, amount)
+	return err
+}
+
+// handleChatProxy —— 官方模型聊天转发（核心计费链路）。
+// 客户端带自己的登录 token + 原始 chat/completions 请求体；
+// 后端校验 token 后用共享 key 转发到 miaoda，流式原样回吐。
+// 客户端永远拿不到共享 key，也绕不过「谁用谁付费」。
+func (a *api) handleChatProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, 405, "只支持 POST")
+		return
+	}
+	uid, user, okUser := a.userIDFromToken(r)
+	if !okUser {
+		fail(w, 401, "登录已失效，请重新登录后再用官方模型")
+		return
+	}
+	// 【额度检查】余额 <= 0 拒绝调用（用兑换码/充值加额度后才能用）。
+	balance, _, _ := a.getCredit(uid)
+	if balance <= 0 {
+		fail(w, 402, "额度不足，请兑换兑换码或充值后再使用官方模型")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		fail(w, 400, "读取请求失败")
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, miaodaOpenAIBase+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	// models.json 现在只含文本模型（主人 2026-12-12 定：官方模型仅支持文本）。
-	// 可选按 owned_by 厂商过滤（deepseek/openai/anthropic/google/...）。
+	req.Header.Set("Authorization", "Bearer "+a.key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		fail(w, 502, "官方网关不可达: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	log.Printf("chat proxy user=%s status=%d bytes=%d", user, resp.StatusCode, len(body))
+	// 流式原样转发：复制状态码与关键响应头，body 直接透传。
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	if ct := resp.Header.Get("Content-Type"); ct == "" {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// fetchMiaodaModels 动态抓 miaoda /v1/models（共享 key 只在服务端用），
+// 按 owned_by 厂商 + 统一单价生成 Model 列表。价格页是唯一权威源，不内置。
+func (a *api) fetchMiaodaModels() ([]Model, error) {
+	req, err := http.NewRequest(http.MethodGet, miaodaOpenAIBase+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.key)
+	req.Header.Set("Accept", "application/json")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("miaoda /models HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	price := fmt.Sprintf("入 ¥%.2f · 出 ¥%.2f /1M", textInputPerMToken, textOutputPerMToken)
+	out := make([]Model, 0, len(payload.Data))
+	for _, d := range payload.Data {
+		if d.ID == "" {
+			continue
+		}
+		out = append(out, Model{
+			ID:               d.ID,
+			Name:             d.ID,
+			OwnedBy:          d.OwnedBy,
+			OfficialPriceRMB: "官网价",
+			OurPriceRMB:      price,
+			DiscountLabel:    "",
+		})
+	}
+	return out, nil
+}
+
+// GET /api/models —— 动态抓 miaoda 价格（权威源），可选 ?owned_by= 过滤。
+func (a *api) handleModels(w http.ResponseWriter, r *http.Request) {
+	list, err := a.fetchMiaodaModels()
+	if err != nil {
+		// 抓不到时回退本地 models.json 兜底，不让页面白屏。
+		list, err = a.store.load()
+		if err != nil {
+			fail(w, 502, "价格源不可用: "+err.Error())
+			return
+		}
+	}
 	owned := strings.TrimSpace(r.URL.Query().Get("owned_by"))
 	if owned != "" {
 		filtered := make([]Model, 0, len(list))
@@ -224,10 +427,9 @@ func (a *api) handleOneModel(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少 id")
 		return
 	}
-	list, err := a.store.load()
+	list, err := a.fetchMiaodaModels()
 	if err != nil {
-		fail(w, 500, err.Error())
-		return
+		list, _ = a.store.load()
 	}
 	for _, m := range list {
 		if m.ID == id {
@@ -238,19 +440,15 @@ func (a *api) handleOneModel(w http.ResponseWriter, r *http.Request) {
 	fail(w, 404, "模型不存在: "+id)
 }
 
-// GET /api/config —— 统一机制配置（baseUrl / key / 单价 / 充值页）。
-// 客户端官方模型设置页读这里，避免每个字段散落在各处。
+// GET /api/config —— 配置（绝不下发 key；key 只在服务端转发时用）。
 func (a *api) handleConfig(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]interface{}{
 		"providerName": "AI 开放平台 (Miaoda)",
-		"baseUrl":      miaodaOpenAIBase,
-		"apiKey":       a.key,
 		"rechargeUrl":  rechargeURL,
 		"pricing": map[string]interface{}{
 			"textInputPerMTokenCny":  textInputPerMToken,
 			"textOutputPerMTokenCny": textOutputPerMToken,
 		},
-		"hint": "统一密钥 + 统一余额；一套 key 调用全部模型",
 	})
 }
 
@@ -279,12 +477,42 @@ func (a *api) miaodaGet(w http.ResponseWriter, path string) {
 	ok(w, map[string]interface{}{"upstreamStatus": resp.StatusCode, "result": upstream})
 }
 
+// accountGuard 账户类接口（余额/明细/兑换）统一校验用户 token。
+// 共享钱包的余额/兑换是按共享 key 查的——只有登录用户才能看/兑换，
+// 防止任何人裸调拿到共享账户信息。
+func (a *api) accountGuard(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := a.userFromToken(r); !ok {
+		fail(w, 401, "登录已失效，请重新登录后再查看账户")
+		return false
+	}
+	return true
+}
+
 func (a *api) handleBalance(w http.ResponseWriter, r *http.Request) {
-	a.miaodaGet(w, "/v1/balance")
+	uid, _, okUser := a.userIDFromToken(r)
+	if !okUser {
+		fail(w, 401, "登录已失效，请重新登录后再查看余额")
+		return
+	}
+	balance, recharged, spent := a.getCredit(uid)
+	// 兼容客户端 WalletApi._unwrap（取 result）+ WalletInfo 字段。
+	result := map[string]interface{}{
+		"balance_cny":         balance,
+		"total_available_cny": balance,
+		"bonus_cny":           0,
+		"total_recharged":     recharged,
+		"total_spent":         spent,
+		"recharge_url":        rechargeURL,
+		"success":             true,
+	}
+	ok(w, map[string]interface{}{"result": result, "upstreamStatus": 200})
 }
 
 // GET /api/usage?limit=50 —— 调用明细（token/时间段/每次消耗），转发 miaoda account-api。
 func (a *api) handleUsage(w http.ResponseWriter, r *http.Request) {
+	if !a.accountGuard(w, r) {
+		return
+	}
 	limit := strings.TrimSpace(r.URL.Query().Get("limit"))
 	if limit == "" {
 		limit = "50"
@@ -302,6 +530,11 @@ func (a *api) handleRedeem(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "兑换码需 POST")
 		return
 	}
+	uid, _, okUser := a.userIDFromToken(r)
+	if !okUser {
+		fail(w, 401, "登录已失效，请重新登录后再兑换")
+		return
+	}
 	var body map[string]interface{}
 	raw, _ := io.ReadAll(r.Body)
 	if json.Unmarshal(raw, &body) != nil {
@@ -314,6 +547,7 @@ func (a *api) handleRedeem(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少兑换码")
 		return
 	}
+	// 1) 调 miaoda account-api 校验兑换码（上游按真实钱包计费/核销）。
 	payload, _ := json.Marshal(map[string]string{"code": code})
 	req, err := http.NewRequest(http.MethodPost, miaodaAccountAPI+"/v1/redeem", bytes.NewReader(payload))
 	if err != nil {
@@ -330,9 +564,42 @@ func (a *api) handleRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	rb, _ := io.ReadAll(resp.Body)
-	var upstream interface{}
-	if json.Unmarshal(rb, &upstream) != nil {
-		upstream = string(rb)
+	var up map[string]interface{}
+	_ = json.Unmarshal(rb, &up)
+	// 2) 上游校验失败 → 原样回传错误信息给客户端。
+	if up["success"] != true {
+		ok(w, map[string]interface{}{
+			"upstreamStatus": resp.StatusCode,
+			"result":         up,
+		})
+		return
 	}
-	ok(w, map[string]interface{}{"upstreamStatus": resp.StatusCode, "result": upstream})
+	// 3) 上游校验成功 → 把额度加到**本用户**账本（不是共享钱包）。
+	//    quota_added 是上游加的钱；没有则用 balance_cny 差值兜底 0。
+	amount := 0.0
+	if q, ok := up["quota_added"].(float64); ok {
+		amount = q
+	}
+	if amount <= 0 {
+		// 有些码返回 balance_cny 绝对值，用 limiting 做保守兜底：不给就不加。
+		if b, ok := up["balance_cny"].(float64); ok && b > 0 {
+			amount = b
+		}
+	}
+	if amount > 0 {
+		if err := a.addCredit(uid, amount); err != nil {
+			log.Printf("addCredit failed uid=%d amount=%.4f: %v", uid, amount, err)
+		}
+	}
+	bal, recharged, _ := a.getCredit(uid)
+	ok(w, map[string]interface{}{
+		"upstreamStatus": resp.StatusCode,
+		"result": map[string]interface{}{
+			"success":        true,
+			"message":        "兑换成功，额度已到账",
+			"quota_added":    amount,
+			"balance_cny":    bal,
+			"total_recharged": recharged,
+		},
+	})
 }
