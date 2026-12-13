@@ -99,6 +99,11 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
     //   ON_PAUSE/STOP → pause，ON_RESUME → start。
     //   没有它，切后台再回来视频会停在最后一帧（这就是"无效"的一半）。
     WidgetsBinding.instance.addObserver(this);
+    // 【2026-12-13】初始化视频 controller 归位到这里。
+    //   原来靠 didChangeDependencies 做首次同步，但键盘起落触发的 resize
+    //   也会走 didChangeDependencies，导致视频被反复重建。现在首次初始化放 initState，
+    //   didChangeDependencies 只留 super，键盘起落不再重建视频。
+    _syncVideo();
   }
 
   @override
@@ -122,10 +127,15 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
     }
   }
 
+  // 【2026-12-13 修「键盘起落视频背景重新加载」】
+  //   原来这里无条件 _syncVideo()：键盘弹出/收起会触发视口 resize →
+  //   didChangeDependencies → _syncVideo → AndroidView 重建 → 视频重新 prepare。
+  //   initState 已经同步过一次，config 变化由 didUpdateWidget 处理，这里不需要再动。
+  //   super 仍要调，保持 InheritedWidget 依赖注册正常。
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncVideo();
+    // 不再调 _syncVideo()：键盘 resize 不该重建视频。
   }
 
   @override
@@ -198,7 +208,10 @@ class _ChatBackgroundViewState extends State<ChatBackgroundView>
     if (path.isEmpty) return const SizedBox.shrink();
     if (_useNativeVideo) {
       return SizedBox.expand(
+        // 【2026-12-13】固定 key：键盘起落 resize 时保持 PlatformView 身份稳定，
+        //   避免 AndroidView 被 dispose/重建导致视频重新 prepare。
         child: AndroidView(
+          key: const ValueKey('chat-bg-video'),
           viewType: 'videoBackground',
           creationParams: {
             'path': path,
