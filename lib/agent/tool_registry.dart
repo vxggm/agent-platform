@@ -79,7 +79,7 @@ class ToolRegistry {
     this.rootfsAlternatives = const [],
     this.cacheDirHint,
     this.toolchainDir = '',
-    this.onPublishPlugin,
+    this.onPublishMcp,
     this.onManageMarketApp,
     this.onPublishApp,
     this.chatManager,
@@ -98,10 +98,11 @@ class ToolRegistry {
   /// 【2026-12-09】浏览器自动化（JS 注入照二代 RuntimeBrowserAutomationController）。
   final BrowserAutomation _browser;
 
-  /// 【2026-12-07】AI 发布插件到市场：回调注入（不硬编码 token，
-  ///   由持有 MarketApi 的 main 提供）。args = {plugin_id, name, description}。
+  /// 【2026-12-13】AI 发布 MCP 服务到 MCP 市场（取代已弃用的 JS publish_plugin）。
+  ///   回调注入，token 由 McpMarketApi 从用户配置读，绝不硬编码。
+  ///   args = {slug, zip_path, name, description, version, binary_name, homepage}。
   ///   返回提示文本回灌给模型。
-  final Future<String> Function(Map<String, dynamic> args)? onPublishPlugin;
+  final Future<String> Function(Map<String, dynamic> args)? onPublishMcp;
 
   /// 【2026-12-07】AI 管理市场应用（unpublish/update）。
   final Future<String> Function(Map<String, dynamic> args)? onManageMarketApp;
@@ -234,7 +235,7 @@ class ToolRegistry {
       out.add(_specUpdateMemory);
       out.add(_specDeleteMemory);
       out.add(_specLinkMemories);
-      if (onPublishPlugin != null) out.add(_specPublishPlugin);
+      if (onPublishMcp != null) out.add(_specPublishMcp);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       if (onPublishApp != null) out.add(_specPublishApp);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
@@ -556,14 +557,21 @@ class ToolRegistry {
             );
           }
           return await sc.run(call);
-case 'publish_plugin':
-           return ToolResult(
-             id: call.id,
-             name: call.name,
-             content: onPublishPlugin != null
-                 ? await onPublishPlugin!(a)
-                 : '错误：publish_plugin 未启用（未登录或平台不支持）',
-           );
+case 'publish_mcp':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: onPublishMcp != null
+                  ? await onPublishMcp!(a)
+                  : '错误：publish_mcp 未启用（平台不支持）',
+            );
+          case 'publish_plugin':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: 'publish_plugin 已弃用：插件系统已全面转向 MCP，'
+                  '请用 publish_mcp 把 MCP 服务发布到 MCP 市场。',
+            );
          case 'publish_app':
            return ToolResult(
              id: call.id,
@@ -1401,13 +1409,18 @@ static const _specPlan = ToolSpec(
     platform: ToolPlatform.androidOnly,
   );
 
-  static const _specPublishPlugin = ToolSpec(
-    'publish_plugin',
-    'Publish a locally installed plugin to the app marketplace (no review). '
-        'Everyone can then one-click install it. Use manage_market_app to revoke.',
-    '{"type":"object","properties":{"plugin_id":{"type":"string"},'
-        '"name":{"type":"string"},"description":{"type":"string"}},'
-        '"required":["plugin_id","name"]}',
+  static const _specPublishMcp = ToolSpec(
+    'publish_mcp',
+    'Publish an MCP service package (a .zip containing the runnable binary and '
+    'a README) to the MCP plugin marketplace. Requires the user to have set a '
+    'publish token in MCP settings (never hardcoded). Everyone can then '
+    'one-click install it from the MCP market.',
+    '{"type":"object","properties":{"slug":{"type":"string"},'
+        '"zip_path":{"type":"string"},"name":{"type":"string"},'
+        '"description":{"type":"string"},"version":{"type":"string"},'
+        '"binary_name":{"type":"string"},"homepage":{"type":"string"}},'
+        '"required":["slug","zip_path"]}',
+    platform: ToolPlatform.androidOnly,
   );
 
   /// 【2026-12-12】AI 发布软件到应用市场：APK 必须本应用内 AI 构建（服务端验凭证），

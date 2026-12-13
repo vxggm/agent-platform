@@ -25,6 +25,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mcp_client.dart';
 import '../theme/theme_store.dart';
@@ -247,6 +248,58 @@ class McpMarketApi {
     if (actual.toLowerCase() != expected.toLowerCase()) {
       throw Exception('校验失败：期望 $expected，实际 $actual');
     }
+  }
+
+  /// 【2026-12-13】AI 发布 MCP 到市场：本机保存的发布令牌（用户自己填，绝不硬编码）。
+  static const _kPublishToken = 'mcp_market_publish_token_v1';
+
+  static Future<String?> loadPublishToken() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getString(_kPublishToken);
+  }
+
+  static Future<void> savePublishToken(String token) async {
+    final sp = await SharedPreferences.getInstance();
+    if (token.trim().isEmpty) {
+      await sp.remove(_kPublishToken);
+    } else {
+      await sp.setString(_kPublishToken, token.trim());
+    }
+  }
+
+  /// 上传一个 MCP zip 包到市场（multipart: file + query 元数据，Bearer token）。
+  /// 对应服务端 POST /api/upload。返回服务端回执文本。
+  Future<String> uploadZip({
+    required String token,
+    required String slug,
+    required String zipPath,
+    String name = '',
+    String description = '',
+    String version = '',
+    String binaryName = '',
+    String homepage = '',
+  }) async {
+    if (token.trim().isEmpty) throw Exception('发布令牌为空（去 MCP 插件页填「发布令牌」）');
+    if (slug.trim().isEmpty) throw Exception('slug 为空');
+    final file = File(zipPath);
+    if (!await file.exists()) throw Exception('zip 不存在：$zipPath');
+    final uri = Uri.parse('$_base/api/upload').replace(queryParameters: {
+      'slug': slug.trim(),
+      'name': name.trim(),
+      'description': description.trim(),
+      'version': version.trim(),
+      'binary_name': binaryName.trim(),
+      'homepage': homepage.trim(),
+    });
+    final req = http.MultipartRequest('POST', uri)
+      ..headers['Authorization'] = 'Bearer ${token.trim()}'
+      ..files.add(await http.MultipartFile.fromPath('file', file.path));
+    final streamed = await req.send().timeout(const Duration(seconds: 120));
+    final res = await http.Response.fromStream(streamed);
+    if (res.statusCode != 200) {
+      throw Exception('上传失败 ${res.statusCode}: ${utf8.decode(res.bodyBytes, allowMalformed: true)}');
+    }
+    return utf8.decode(res.bodyBytes, allowMalformed: true);
   }
 
   /// 安装计数 +1（失败静默，不影响安装本身）。

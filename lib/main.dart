@@ -771,22 +771,45 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     }
   }
 
+  /// MCP 市场 API（发布 MCP 用；令牌从本机配置读，绝不硬编码）。
+  late final McpMarketApi _mcpMarketApi = McpMarketApi();
+
   /// 【Agent 接线】部署 native（proot + pty so）→ 建工具注册表 → 注入。
   ///
-  /// 【2026-12-07】AI publish_plugin 回调：打包本地插件 → 上传市场（免审核）。
-  /// token 走 _marketApi 内部持有的 BackendApi，不硬编码。
-  Future<String> _aiPublishPlugin(Map<String, dynamic> args) async {
-    if (!_loggedIn) return '错误：发布插件需要先登录（让用户去「我的 → 登录」）';
-    final pluginId = '${args['plugin_id'] ?? ''}'.trim();
-    if (pluginId.isEmpty) return '错误：plugin_id 为空（先用 list_plugins 看已装插件）';
-    final zipPath = await PluginInstaller.instance.packToPath(pluginId);
-    if (zipPath == null) return '错误：插件 $pluginId 不存在，或打包失败';
-    final name = '${args['name'] ?? pluginId}'.trim();
+  /// 【2026-12-13】AI publish_mcp 回调：把打包好的 MCP zip 上传到 MCP 市场。
+  /// 取代已弃用的 JS publish_plugin。发布令牌由用户在「MCP 插件」页自己填，
+  /// 存本机 SharedPreferences，App 源码里绝不写死。
+  Future<String> _aiPublishMcp(Map<String, dynamic> args) async {
+    final slug = '${args['slug'] ?? ''}'.trim();
+    if (slug.isEmpty) return '错误：slug 为空（MCP 服务的唯一标识，如 my-weather）';
+    var zipPath = '${args['zip_path'] ?? ''}'.trim();
+    if (zipPath.isEmpty) return '错误：zip_path 为空（先打包出 MCP 的 zip 再发布）';
+    // 相对路径按当前会话工作区解析（与 publish_app 同款）
+    if (!zipPath.startsWith('/')) {
+      final ws = await _workspaceRoot(_chat?.sessionId ?? 'draft');
+      zipPath = '$ws/$zipPath';
+    }
+    final token = await McpMarketApi.loadPublishToken() ?? '';
+    if (token.isEmpty) {
+      return '错误：还没设置发布令牌。去「MCP 插件」页右上角填「发布令牌」（服务器 /etc/mcp-market.env 里 MCP_MARKET_TOKEN 的值）。';
+    }
+    final name = '${args['name'] ?? slug}'.trim();
     final desc = '${args['description'] ?? ''}'.trim();
+    final version = '${args['version'] ?? ''}'.trim();
+    final binaryName = '${args['binary_name'] ?? ''}'.trim();
+    final homepage = '${args['homepage'] ?? ''}'.trim();
     try {
-      await _marketApi.upload(name: name, description: desc, filePath: zipPath);
-      return '插件「$name」已发布到应用市场，所有人可在市场一键安装；'
-          '撤销用 manage_market_app(action=unpublish, id=市场插件id)';
+      final res = await _mcpMarketApi.uploadZip(
+        token: token,
+        slug: slug,
+        zipPath: zipPath,
+        name: name,
+        description: desc,
+        version: version,
+        binaryName: binaryName,
+        homepage: homepage,
+      );
+      return 'MCP「$name」已发布到 MCP 市场，所有人可在「MCP 插件 → 市场」一键安装。服务端回执：$res';
     } catch (e) {
       return '发布失败：$e';
     }
@@ -941,7 +964,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           ],
           cacheDirHint: cacheDir.isEmpty ? null : cacheDir,
           toolchainDir: toolchainDir,
-          onPublishPlugin: _aiPublishPlugin,
+          onPublishMcp: _aiPublishMcp,
           onManageMarketApp: _aiManageMarketApp,
           onPublishApp: _aiPublishApp,
           chatManager: this,
@@ -954,7 +977,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
         c.attachAgentRegistry(ToolRegistry(
           workspaceDir: workspaceRoot,
           toolchainDir: toolchainDir,
-          onPublishPlugin: _aiPublishPlugin,
+          onPublishMcp: _aiPublishMcp,
           onManageMarketApp: _aiManageMarketApp,
           onPublishApp: _aiPublishApp,
           chatManager: this,
