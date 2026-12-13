@@ -297,9 +297,35 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         val pkg = call.argument<String>("package_name") ?: ""
                         result.success(stopApp(pkg))
                     }
-                    "getNotifications" -> result.success(readNotifications())
-                    "getAppUsageTime" -> result.success(getUsageStats())
+                    "getNotifications" -> {
+                        val limit = call.argument<Int>("limit") ?: 10
+                        val includeOngoing = call.argument<Boolean>("include_ongoing") ?: false
+                        result.success(readNotifications(limit, includeOngoing))
+                    }
+                    "getAppUsageTime" -> {
+                        val pkg = call.argument<String>("package_name") ?: ""
+                        val hours = call.argument<Int>("since_hours") ?: 24
+                        val limit = call.argument<Int>("limit") ?: 20
+                        val includeSystem = call.argument<Boolean>("include_system_apps") ?: false
+                        result.success(getUsageStats(pkg, hours, limit, includeSystem))
+                    }
                     "getDeviceLocation" -> result.success(getLocation())
+                    "isIgnoringBatteryOptimizations" -> {
+                        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                        result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        try {
+                            val intent = Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:$packageName")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success("无法弹出电池优化豁免请求：${e.message}")
+                        }
+                    }
                     "deviceInfo" -> result.success(deviceInfo())
                     "captureScreenshot" -> captureScreenshot(result)
                     "requestLocationPermission" -> {
@@ -578,12 +604,60 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
         } catch (e: Exception) { "停止应用失败：${e.message}" }
     }
 
-    private fun readNotifications(): String {
-        return "错误：读取通知需要「通知使用权」（ Notification Listener）。请用 open_notification_access_settings 引导用户开启后，通过无障碍服务读取。"
+    private fun readNotifications(limit: Int, includeOngoing: Boolean): String {
+        return try {
+            CocoonNotificationListener.read(this, limit, includeOngoing)
+        } catch (e: Exception) {
+            "错误：读取通知失败：${e.message}（请用 open_notification_access_settings 授权通知使用权）"
+        }
     }
 
-    private fun getUsageStats(): String {
-        return "错误：读取应用使用时长需要「使用情况访问」权限（PACKAGE_USAGE_STATS）。请用 open_usage_access_settings 引导用户开启。"
+    private fun getUsageStats(
+        requestedPkg: String,
+        hours: Int,
+        limit: Int,
+        includeSystem: Boolean,
+    ): String {
+        return try {
+            val appOps = getSystemService(APP_OPS_SERVICE) as android.app.AppOpsManager
+            @Suppress("DEPRECATION")
+            val mode = appOps.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(), packageName)
+            if (mode != android.app.AppOpsManager.MODE_ALLOWED) {
+                return "错误：读取应用使用时长需要「使用情况访问」权限。请用 open_usage_access_settings 引导用户开启。"
+            }
+            val end = System.currentTimeMillis()
+            val start = end - hours.toLong() * 60L * 60L * 1000L
+            val manager = getSystemService(USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+            val requested = requestedPkg.trim().takeIf { it.isNotEmpty() }
+            val pm = packageManager
+            fun isSystem(info: android.content.pm.ApplicationInfo): Boolean =
+                (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            val entries = manager.queryAndAggregateUsageStats(start, end).values
+                .mapNotNull { stats ->
+                    if (requested != null && stats.packageName != requested) return@mapNotNull null
+                    val info = try {
+                        pm.getApplicationInfo(stats.packageName, 0)
+                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                        return@mapNotNull null
+                    }
+                    val sys = isSystem(info)
+                    if (!includeSystem && sys && requested == null) return@mapNotNull null
+                    Triple(stats.packageName, pm.getApplicationLabel(info).toString(),
+                        stats.totalTimeInForeground)
+                }
+                .sortedByDescending { it.third }
+                .take(limit)
+            val sb = StringBuilder("应用使用时长（最近 $hours 小时，${entries.size} 项）：\n")
+            for ((pkg, label, ms) in entries) {
+                val min = ms / 60000
+                sb.append("· $label ($pkg) | ${min} 分钟\n")
+            }
+            sb.toString()
+        } catch (e: Exception) {
+            "错误：读取使用时长失败：${e.message}"
+        }
     }
 
     private fun getLocation(): String {

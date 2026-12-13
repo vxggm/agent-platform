@@ -37,6 +37,7 @@ import 'think_panel.dart';
 import '../terminal/terminal_page.dart';
 import '../../agent/desktop_shell_executor.dart';
 import '../../agent/proot_terminal.dart';
+import '../../agent/battery_optimization.dart';
 import '../auto_model_logo.dart';
 import '../design/q_design.dart';
 import 'composer_popup.dart' show showAnchoredPopup, PopupSurface;
@@ -389,6 +390,10 @@ class _LiveChatPageState extends State<LiveChatPage> {
     final text = _inputCtrl.text;
     if (text.trim().isEmpty && _pendingImages.isEmpty) return;
     if (widget.controller.isBusy) return;
+
+    // 首次发送：检测电池优化豁免，未豁免弹一次系统请求。
+    await BatteryOptimization.checkAndRequestOnce();
+    if (!mounted) return;
 
     final images = List<String>.unmodifiable(_pendingImages);
     final sendingText = text;

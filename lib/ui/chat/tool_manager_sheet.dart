@@ -1,12 +1,3 @@
-// MCP工具管理浮层（2026-12-12 主人定）—— 加号面板「MCP工具」入口。
-//
-// 【功能】
-//   列出当前 App 全部可用工具（含已连 MCP 服务的工具），每个一个开关。
-//   关掉的工具不再发给模型（specs() 过滤），实现颗粒化调用。
-//   开关持久化（ToolEnableStore），下次请求生效，不打断飞行中的调用。
-//
-// 【复用】
-//   走 showAnchoredPopup（加号/模型选择同一套锚定浮层），不另造 UI。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,6 +7,63 @@ import '../../agent/tool_types.dart' show ToolSpec;
 import '../../theme/theme_store.dart';
 import 'composer_popup.dart' show showAnchoredPopup;
 import '../design/q_design.dart';
+
+const Map<String, (String, String)> _toolZh = {
+  'read_file': ('读取文件', '读取文本文件内容，可按行号截取大文件片段'),
+  'write_file': ('写入文件', '新建或完整覆盖一个文件，自动创建父目录'),
+  'edit_file': ('编辑文件', '局部修改文件：把第一处 old 替换为 new'),
+  'list_files': ('列出文件', '浏览目录、探索工作区结构'),
+  'grep_code': ('搜索代码', '在文件里按正则搜索内容'),
+  'plan': ('任务规划', '多步任务先列计划，逐步更新状态'),
+  'terminal': ('终端命令', '在主终端执行命令'),
+  'create_terminal_session': ('新建终端会话', '起一个独立 shell 会话'),
+  'close_terminal_session': ('关闭终端会话', '关闭已建的终端会话'),
+  'get_terminal_session_screen': ('查看终端屏幕', '读取终端当前屏幕内容'),
+  'terminal_observe': ('观察终端', '观察终端输出变化'),
+  'input_in_terminal_session': ('终端输入', '向终端会话输入文本/控制键'),
+  'execute_hidden_terminal_command': ('后台命令', '执行隐藏命令'),
+  'get_terminal_info': ('终端信息', '查看终端环境与可用性'),
+  'install_apk': ('安装应用', '调起系统安装器安装 APK'),
+  'toast': ('提示消息', '弹一条系统提示'),
+  'set_clipboard_text': ('设置剪贴板', '复制文本到剪贴板'),
+  'send_notification': ('发送通知', '发一条系统通知'),
+  'modify_system_setting': ('修改系统设置', '改 system/secure/global 设置项'),
+  'get_system_setting': ('读取系统设置', '读系统设置项'),
+  'uninstall_app': ('卸载应用', '调起系统卸载页'),
+  'list_installed_apps': ('列出应用', '列出已安装应用'),
+  'start_app': ('启动应用', '启动指定包名的应用'),
+  'stop_app': ('停止应用', '停止指定包名的应用'),
+  'get_notifications': ('读取通知', '读取系统通知栏内容'),
+  'get_app_usage_time': ('应用使用时长', '查询应用使用时长统计'),
+  'get_device_location': ('设备定位', '获取设备位置'),
+  'deviceInfo': ('设备信息', '获取设备型号/系统信息'),
+  'captureScreenshot': ('截图', '截取当前屏幕'),
+  'create_memory': ('保存记忆', '保存一条长期记忆'),
+  'query_memory': ('查询记忆', '按关键词搜索长期记忆'),
+  'get_memory_by_title': ('读取记忆', '按标题读取一条记忆'),
+  'update_memory': ('更新记忆', '修改已有记忆'),
+  'delete_memory': ('删除记忆', '删除一条长期记忆'),
+  'link_memories': ('关联记忆', '建立两条记忆的关联'),
+  'list_systems': ('列出系统', '列出终端系统'),
+  'add_system': ('添加系统', '注册一个新的 rootfs 系统'),
+  'remove_system': ('删除系统', '删除一个已注册系统'),
+  'set_default_system': ('设为默认系统', '设置默认终端系统'),
+  'mcp_list': ('列出 MCP', '列出已接入的 MCP 服务'),
+  'mcp_add': ('添加 MCP', '接入一个 MCP 服务'),
+  'mcp_remove': ('移除 MCP', '移除一个 MCP 服务'),
+  'mcp_enable': ('启停 MCP', '启用或停用 MCP 服务'),
+  'publish_plugin': ('发布插件', '把本地插件发布到市场'),
+  'publish_app': ('发布应用', '把 AI 构建的 APK 发布到应用市场'),
+  'manage_market_app': ('管理市场应用', '下架或修改已发布的应用'),
+  'publish_mcp': ('发布 MCP', '把 MCP 源码打包发布到市场'),
+};
+
+(String, String) _zhOf(ToolSpec t) {
+  final zh = _toolZh[t.name];
+  if (zh != null) return zh;
+  final name = t.name.contains('__') ? t.name.split('__').last : t.name;
+  return (name, t.description);
+}
 
 /// 打开工具管理浮层。返回是否有改动（供调用方决定是否提示）。
 Future<void> showToolManagerSheet(
@@ -63,9 +111,13 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
     final all = _all;
     if (q.isEmpty) return all;
     return all
-        .where((t) =>
-            t.name.toLowerCase().contains(q) ||
-            t.description.toLowerCase().contains(q))
+        .where((t) {
+          final zh = _zhOf(t);
+          return t.name.toLowerCase().contains(q) ||
+              t.description.toLowerCase().contains(q) ||
+              zh.$1.contains(q) ||
+              zh.$2.contains(q);
+        })
         .toList(growable: false);
   }
 
@@ -93,7 +145,7 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
               Icon(Icons.construction_outlined, size: 17, color: AColors.accent),
               const SizedBox(width: 8),
               Expanded(
-                child: Text('MCP工具',
+                child: Text('工具管理',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -198,7 +250,8 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
 
   Widget _toolRow(ToolSpec t) {
     final enabled = _store.isEnabled(t.name);
-    final isMcp = t.name.contains('__'); // MCP 限定名 server__tool
+    final isMcp = t.name.contains('__');
+    final zh = _zhOf(t);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
       child: Row(
@@ -213,24 +266,23 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  t.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: enabled ? AColors.ink : AColors.faint),
-                ),
-                Text(
-                  t.description,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style:
-                      TextStyle(fontSize: 10, color: AColors.muted),
-                ),
-              ],
+children: [
+                  Text(
+                    zh.$1,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: enabled ? AColors.ink : AColors.faint),
+                  ),
+                  Text(
+                    zh.$2,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10, color: AColors.muted),
+                  ),
+                ],
             ),
           ),
           const SizedBox(width: 6),

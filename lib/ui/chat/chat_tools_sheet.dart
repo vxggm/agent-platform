@@ -256,7 +256,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
           _menuRow(
             index: 6,
             icon: Icons.construction_outlined,
-            title: 'MCP工具',
+            title: '工具管理',
             subtitle: '管理 AI 可调用的工具 · 逐个开关',
             trailingChevron: a.onOpenToolManager != null,
             action: a.onOpenToolManager,

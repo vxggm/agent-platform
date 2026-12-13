@@ -412,6 +412,14 @@ def patch_manifests(root: pathlib.Path) -> None:
                 "android.permission.QUERY_ALL_PACKAGES",
                 "android.permission.REQUEST_INSTALL_PACKAGES",
                 "android.permission.REQUEST_DELETE_PACKAGES",
+                # 安卓设备管理与操控工具权限（照二代真源 AndroidManifest）。
+                "android.permission.PACKAGE_USAGE_STATS",       # get_app_usage_time
+                "android.permission.ACCESS_FINE_LOCATION",      # get_device_location
+                "android.permission.ACCESS_COARSE_LOCATION",
+                "android.permission.WRITE_SETTINGS",            # modify_system_setting
+                "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+                "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", # capture_screenshot
+                "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", # 电池优化豁免弹窗
                 # 【2026-12-08 修「拍照没用」】
                 #   加号里的「拍照」走 image_picker 的 ImageSource.camera。
                 #   image_picker 内部会发起 MediaStore.ACTION_IMAGE_CAPTURE，
@@ -559,6 +567,18 @@ FLOATING_MANIFEST_SERVICE = (
     '        </service>\n'
 )
 
+NOTIFICATION_LISTENER_MANIFEST = (
+    '        <service\n'
+    '            android:name="com.agentpad.workspace2.CocoonNotificationListener"\n'
+    '            android:label="Cocoon AI 通知读取"\n'
+    '            android:exported="true"\n'
+    '            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.service.notification.NotificationListenerService"/>\n'
+    '            </intent-filter>\n'
+    '        </service>\n'
+)
+
 # OperitOpenFileProvider —— 修 FileUriExposedException（照 Operit2 preview.49）。
 # authority = ${applicationId}.openfiles，exported=false，grantUriPermissions=true。
 FLOATING_MANIFEST_PROVIDER = (
@@ -659,6 +679,17 @@ def patch_floating(root: pathlib.Path) -> None:
         dst.write_text(text3, encoding="utf-8")
         print(f"  VideoBackgroundView.kt → {pkg_name3}")
 
+    # 1.67) 拷 CocoonNotificationListener（通知读取，照 Operit2 preview.49）
+    nl_src = root / "android/native_floating/CocoonNotificationListener.kt"
+    if nl_src.is_file() and fp_pkg.is_dir():
+        import re as _re4
+        dst = fp_pkg / "CocoonNotificationListener.kt"
+        pkg_name4 = ".".join(fp_pkg.relative_to(root / "android/app/src/main/kotlin").parts)
+        text4 = nl_src.read_text(encoding="utf-8")
+        text4 = _re4.sub(r'^package\s+[\w.]+', f'package {pkg_name4}', text4, count=1, flags=_re4.M)
+        dst.write_text(text4, encoding="utf-8")
+        print(f"  CocoonNotificationListener.kt → {pkg_name4}")
+
     # 1.7) 无障碍服务配置 XML + strings
     cfg_src = root / "android/native_floating/screen_control_config.xml"
     res_xml = root / "android/app/src/main/res/xml"
@@ -698,6 +729,15 @@ def patch_floating(root: pathlib.Path) -> None:
         print("  AndroidManifest: +AgentFloatingService")
     else:
         print("  WARN: 清单里没有 </application>，service 没声明")
+
+    # 2.4) 声明 CocoonNotificationListener（通知读取服务）
+    s = manifest.read_text(encoding="utf-8")
+    if "CocoonNotificationListener" in s:
+        print("  (CocoonNotificationListener 已声明，跳过)")
+    elif "</application>" in s:
+        s = s.replace("</application>", NOTIFICATION_LISTENER_MANIFEST + "    </application>")
+        manifest.write_text(s, encoding="utf-8")
+        print("  AndroidManifest: +CocoonNotificationListener")
 
     # 2.5) 声明 OperitOpenFileProvider（修 FileUriExposedException）
     s = manifest.read_text(encoding="utf-8")

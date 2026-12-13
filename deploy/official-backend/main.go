@@ -33,6 +33,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,6 +76,31 @@ type Model struct {
 	OurPriceRMB      string `json:"our_price_rmb"`
 	DiscountLabel    string `json:"discount_label"`
 	OwnedBy          string `json:"owned_by"`
+
+	// 从 our_price_rmb 解析出的数值单价（元/百万 token），扣费用。
+	// json:"-" 表示不序列化给客户端；加载时由 parseOurPrice 填充。
+	InputPerM  float64 `json:"-"`
+	OutputPerM float64 `json:"-"`
+}
+
+// parseOurPrice 从价格串里解析入/出单价，兼容多种写法：
+//   "入 ¥0.25 · 出 ¥0.50 /1M" / "入0.25 出0.50" / "¥0.25/1M"。
+// 解析不到时回退到全局默认单价。
+func parseOurPrice(s string) (in, out float64) {
+	in, out = textInputPerMToken, textOutputPerMToken
+	reIn := regexp.MustCompile(`入\s*[¥￥]?\s*([0-9.]+)`)
+	reOut := regexp.MustCompile(`出\s*[¥￥]?\s*([0-9.]+)`)
+	if m := reIn.FindStringSubmatch(s); len(m) == 2 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			in = v
+		}
+	}
+	if m := reOut.FindStringSubmatch(s); len(m) == 2 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			out = v
+		}
+	}
+	return
 }
 
 // priceStore 带 mtime 缓存：改 models.json 后下一次请求自动生效，不用重启。
@@ -102,6 +129,10 @@ func (p *priceStore) load() ([]Model, error) {
 	var list []Model
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, fmt.Errorf("models.json 解析失败: %v", err)
+	}
+	// 解析每个模型的价格串 → 数值单价（扣费用）。
+	for i := range list {
+		list[i].InputPerM, list[i].OutputPerM = parseOurPrice(list[i].OurPriceRMB)
 	}
 	p.cache = list
 	p.mtime = info.ModTime()
@@ -295,11 +326,86 @@ func (a *api) addCredit(userID int64, amount float64) error {
 	if a.db == nil {
 		return fmt.Errorf("db 不可用")
 	}
-	_, err := a.db.Exec(`INSERT INTO official_credit (user_id, balance_cny, total_recharged)
+_, err := a.db.Exec(`INSERT INTO official_credit (user_id, balance_cny, total_recharged)
 		VALUES (?, ?, ?)
 		ON DUPLICATE KEY UPDATE balance_cny=balance_cny+VALUES(balance_cny),
 		total_recharged=total_recharged+VALUES(total_recharged)`, userID, amount, amount)
 	return err
+}
+
+// spendCredit 扣本用户余额并累加已消费。
+func (a *api) spendCredit(userID int64, amount float64) error {
+	if a.db == nil {
+		return fmt.Errorf("db 不可用")
+	}
+	_, err := a.db.Exec(`UPDATE official_credit
+		SET balance_cny=balance_cny-?, total_spent=total_spent+?
+		WHERE user_id=? AND balance_cny>=?`, amount, amount, userID, amount)
+	return err
+}
+
+// chargeFromSSE 从流式响应缓冲里解析 usage 并按该模型实时单价扣本用户账本。
+// SSE 最后一个 data: chunk 形如 {"usage":{"prompt_tokens":N,"completion_tokens":M,...}}。
+func (a *api) chargeFromSSE(userID int64, model string, capture []byte) float64 {
+	// 按本次请求的模型查实时单价（改 models.json 即生效）。
+	inRate, outRate := textInputPerMToken, textOutputPerMToken
+	if list, err := a.store.load(); err == nil {
+		for _, m := range list {
+			if m.ID == model {
+				inRate, outRate = m.InputPerM, m.OutputPerM
+				break
+			}
+		}
+	}
+	text := string(capture)
+	// 从后往前找最后一个 usage 对象（SSE 可能多行 data:）。
+	idx := strings.LastIndex(text, "\"usage\"")
+	if idx < 0 {
+		return 0
+	}
+	var u struct {
+		PromptTokens     float64 `json:"prompt_tokens"`
+		CompletionTokens float64 `json:"completion_tokens"`
+	}
+	// 从 "usage" 后找它的值对象 {prompt_tokens...}，做括号配对取完整对象。
+	start := strings.IndexByte(text[idx:], '{')
+	if start < 0 {
+		return 0
+	}
+	start += idx
+	if start < 0 {
+		return 0
+	}
+	depth := 0
+	stop := -1
+	for i := start; i < len(text); i++ {
+		if text[i] == '{' {
+			depth++
+		} else if text[i] == '}' {
+			depth--
+			if depth == 0 {
+				stop = i + 1
+				break
+			}
+		}
+	}
+	if stop < 0 {
+		return 0
+	}
+	if err := json.Unmarshal([]byte(text[start:stop]), &u); err != nil {
+		log.Printf("charge parse usage failed: %v", err)
+		return 0
+	}
+	cost := u.PromptTokens/1e6*inRate + u.CompletionTokens/1e6*outRate
+	if cost <= 0 {
+		return 0
+	}
+	if err := a.spendCredit(userID, cost); err != nil {
+		log.Printf("spendCredit failed uid=%d cost=%.6f: %v", userID, cost, err)
+		return 0
+	}
+	log.Printf("charged uid=%d model=%s in=%.0f out=%.0f cost=%.6f", userID, model, u.PromptTokens, u.CompletionTokens, cost)
+	return cost
 }
 
 // handleChatProxy —— 官方模型聊天转发（核心计费链路）。
@@ -327,6 +433,11 @@ func (a *api) handleChatProxy(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "读取请求失败")
 		return
 	}
+	// 从请求体取模型名（扣费按该模型实时单价）。
+	var reqMeta struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &reqMeta)
 	req, err := http.NewRequest(http.MethodPost, miaodaOpenAIBase+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -342,14 +453,17 @@ func (a *api) handleChatProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	log.Printf("chat proxy user=%s status=%d bytes=%d", user, resp.StatusCode, len(body))
-	// 流式原样转发：复制状态码与关键响应头，body 直接透传。
+	// 流式原样转发 + Tee 捕获响应内容（转发完按 usage 扣费）。
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	if ct := resp.Header.Get("Content-Type"); ct == "" {
 		w.Header().Set("Content-Type", "text/event-stream")
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	var capture bytes.Buffer
+	_, _ = io.Copy(w, io.TeeReader(resp.Body, &capture))
+	// 转发完成 → 从捕获的 SSE 里解析 usage 扣本用户账本（不影响已发出的流）。
+	a.chargeFromSSE(uid, reqMeta.Model, capture.Bytes())
 }
 
 // fetchMiaodaModels 动态抓 miaoda /v1/models（共享 key 只在服务端用），
