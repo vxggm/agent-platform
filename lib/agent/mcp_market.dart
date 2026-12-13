@@ -25,7 +25,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mcp_client.dart';
 import '../theme/theme_store.dart';
@@ -250,25 +249,9 @@ class McpMarketApi {
     }
   }
 
-  /// 【2026-12-13】AI 发布 MCP 到市场：本机保存的发布令牌（用户自己填，绝不硬编码）。
-  static const _kPublishToken = 'mcp_market_publish_token_v1';
-
-  static Future<String?> loadPublishToken() async {
-    final sp = await SharedPreferences.getInstance();
-    return sp.getString(_kPublishToken);
-  }
-
-  static Future<void> savePublishToken(String token) async {
-    final sp = await SharedPreferences.getInstance();
-    if (token.trim().isEmpty) {
-      await sp.remove(_kPublishToken);
-    } else {
-      await sp.setString(_kPublishToken, token.trim());
-    }
-  }
-
-  /// 上传一个 MCP zip 包到市场（multipart: file + query 元数据，Bearer token）。
-  /// 对应服务端 POST /api/upload。返回服务端回执文本。
+  /// 上传一个 MCP zip 包到市场（multipart: file + query 元数据）。
+  /// 对应服务端 POST /api/upload，Bearer 传**用户登录 token**（服务端查 agent.users 校验）。
+  /// 返回服务端回执文本。
   Future<String> uploadZip({
     required String token,
     required String slug,
@@ -279,7 +262,7 @@ class McpMarketApi {
     String binaryName = '',
     String homepage = '',
   }) async {
-    if (token.trim().isEmpty) throw Exception('发布令牌为空（去 MCP 插件页填「发布令牌」）');
+    if (token.trim().isEmpty) throw Exception('未登录：发布 MCP 需要先登录（用你的登录 token）');
     if (slug.trim().isEmpty) throw Exception('slug 为空');
     final file = File(zipPath);
     if (!await file.exists()) throw Exception('zip 不存在：$zipPath');
@@ -298,6 +281,55 @@ class McpMarketApi {
     final res = await http.Response.fromStream(streamed);
     if (res.statusCode != 200) {
       throw Exception('上传失败 ${res.statusCode}: ${utf8.decode(res.bodyBytes, allowMalformed: true)}');
+    }
+    return utf8.decode(res.bodyBytes, allowMalformed: true);
+  }
+
+  /// 下架一个 MCP（对应服务端 DELETE /api/delete?slug=，需用户登录 token）。
+  Future<String> deletePackage({required String token, required String slug}) async {
+    if (token.trim().isEmpty) throw Exception('未登录：下架 MCP 需要先登录');
+    if (slug.trim().isEmpty) throw Exception('slug 为空');
+    final uri = Uri.parse('$_base/api/delete').replace(queryParameters: {'slug': slug.trim()});
+    final res = await _http
+        .delete(uri, headers: {'Authorization': 'Bearer ${token.trim()}'})
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) {
+      throw Exception('下架失败 ${res.statusCode}: ${utf8.decode(res.bodyBytes, allowMalformed: true)}');
+    }
+    return utf8.decode(res.bodyBytes, allowMalformed: true);
+  }
+
+  /// 更新一条 MCP 的元信息（对应服务端 POST /api/publish，需用户登录 token）。
+  Future<String> updateServer({
+    required String token,
+    required String slug,
+    String name = '',
+    String description = '',
+    String version = '',
+    String homepage = '',
+  }) async {
+    if (token.trim().isEmpty) throw Exception('未登录：更新 MCP 需要先登录');
+    if (slug.trim().isEmpty) throw Exception('slug 为空');
+    final body = <String, dynamic>{
+      'slug': slug.trim(),
+      'name': name.trim(),
+      'description': description.trim(),
+      'version': version.trim(),
+      'homepage': homepage.trim(),
+      // transport/command/binary_url 等不传，服务端按 slug 合并保留原值
+    };
+    final res = await _http
+        .post(
+          Uri.parse('$_base/api/publish'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${token.trim()}',
+          },
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) {
+      throw Exception('更新失败 ${res.statusCode}: ${utf8.decode(res.bodyBytes, allowMalformed: true)}');
     }
     return utf8.decode(res.bodyBytes, allowMalformed: true);
   }

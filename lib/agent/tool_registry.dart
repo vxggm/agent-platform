@@ -80,6 +80,7 @@ class ToolRegistry {
     this.cacheDirHint,
     this.toolchainDir = '',
     this.onPublishMcp,
+    this.onManageMcp,
     this.onManageMarketApp,
     this.onPublishApp,
     this.chatManager,
@@ -103,6 +104,10 @@ class ToolRegistry {
   ///   args = {slug, zip_path, name, description, version, binary_name, homepage}。
   ///   返回提示文本回灌给模型。
   final Future<String> Function(Map<String, dynamic> args)? onPublishMcp;
+
+  /// 【2026-12-13】AI 管理 MCP 市场条目：unpublish（下架）/ update（改元信息）。
+  /// args = {action, slug, name?, description?, version?, homepage?}。需登录 token。
+  final Future<String> Function(Map<String, dynamic> args)? onManageMcp;
 
   /// 【2026-12-07】AI 管理市场应用（unpublish/update）。
   final Future<String> Function(Map<String, dynamic> args)? onManageMarketApp;
@@ -236,6 +241,7 @@ class ToolRegistry {
       out.add(_specDeleteMemory);
       out.add(_specLinkMemories);
       if (onPublishMcp != null) out.add(_specPublishMcp);
+      if (onManageMcp != null) out.add(_specManageMcp);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       if (onPublishApp != null) out.add(_specPublishApp);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
@@ -580,14 +586,22 @@ case 'publish_mcp':
                  ? await onPublishApp!(a)
                  : '错误：publish_app 未启用（未登录或平台不支持）',
            );
+case 'manage_mcp':
+           return ToolResult(
+             id: call.id,
+             name: call.name,
+             content: onManageMcp != null
+                 ? await onManageMcp!(a)
+                 : '错误：manage_mcp 未启用（未登录或平台不支持）',
+           );
          case 'manage_market_app':
-          return ToolResult(
-            id: call.id,
-            name: call.name,
-            content: onManageMarketApp != null
-                ? await onManageMarketApp!(a)
-                : '错误：manage_market_app 未启用（未登录或平台不支持）',
-          );
+           return ToolResult(
+             id: call.id,
+             name: call.name,
+             content: onManageMarketApp != null
+                 ? await onManageMarketApp!(a)
+                 : '错误：manage_market_app 未启用（未登录或平台不支持）',
+           );
         case 'mcp_list':
           return ToolResult(id: call.id, name: call.name, content: _mcpList());
         case 'mcp_add':
@@ -1433,6 +1447,19 @@ static const _specPlan = ToolSpec(
     '{"type":"object","properties":{"apk_path":{"type":"string"},'
         '"name":{"type":"string"},"description":{"type":"string"}},'
         '"required":["apk_path","name"]}',
+    platform: ToolPlatform.androidOnly,
+  );
+
+  static const _specManageMcp = ToolSpec(
+    'manage_mcp',
+    'Manage your published MCP marketplace entries: unpublish (take down) or '
+    'update name/description/version/homepage. Requires login; you can only '
+    'manage entries you published.',
+    '{"type":"object","properties":{"action":{"type":"string",'
+        '"enum":["unpublish","update"]},"slug":{"type":"string"},'
+        '"name":{"type":"string"},"description":{"type":"string"},'
+        '"version":{"type":"string"},"homepage":{"type":"string"}},'
+        '"required":["action","slug"]}',
     platform: ToolPlatform.androidOnly,
   );
 

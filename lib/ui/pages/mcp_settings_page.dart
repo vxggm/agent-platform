@@ -42,51 +42,13 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
   List<McpServerConfig> _configs = const [];
   Map<String, Map<String, dynamic>> _status = const {};
 
-  /// 【2026-12-13】发布令牌（用户自填，存本机；发布 MCP 到市场用，绝不硬编码）。
-  String _publishToken = '';
-
   /// 正在探测的 id（一代 probingId）。
   String? _probing;
 
   @override
   void initState() {
     super.initState();
-    McpMarketApi.loadPublishToken().then((t) {
-      if (mounted) setState(() => _publishToken = t ?? '');
-    });
     _load();
-  }
-
-  /// 【2026-12-13】填/改 MCP 市场发布令牌（存本机 SharedPreferences）。
-  Future<void> _editPublishToken() async {
-    final ctrl = TextEditingController(text: _publishToken);
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => QDialog(
-        title: '发布令牌',
-        content: TextField(
-          controller: ctrl,
-          obscureText: true,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: '服务器 /etc/mcp-market.env 里 MCP_MARKET_TOKEN 的值',
-          ),
-        ),
-        confirmText: '保存',
-        onConfirm: () => Navigator.of(context).pop(true),
-        onCancel: () => Navigator.of(context).pop(false),
-      ),
-    );
-    final v = ctrl.text.trim();
-    ctrl.dispose();
-    if (saved != true) return;
-    await McpMarketApi.savePublishToken(v);
-    if (mounted) setState(() => _publishToken = v);
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(v.isEmpty ? '已清除发布令牌' : '发布令牌已保存到本机')),
-      );
-    }
   }
 
   Future<void> _load({bool reconnect = false}) async {
@@ -400,12 +362,6 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
       subtitle: '逛市场装插件，或接入别人的 MCP 服务',
       onBack: widget.onBack,
       actions: [
-        QIconButton(
-          icon: Icons.key_outlined,
-          tooltip: '发布令牌',
-          background: Colors.transparent,
-          onTap: _editPublishToken,
-        ),
         QIconButton(
           icon: Icons.terminal,
           tooltip: '加载会话',
