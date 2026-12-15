@@ -17,6 +17,7 @@ class CompressResult {
     required this.compressed,
     required this.savedTokens,
     this.checkpoint = '',
+    this.compressedCount = 0,
   });
 
   /// 处理后的 wire 消息数组（替换掉被压缩的旧消息）。
@@ -30,6 +31,9 @@ class CompressResult {
 
   /// 生成的摘要（可退回时用得上）。
   final String checkpoint;
+
+  /// 实际被合并成摘要的原消息条数（用于 UI 判断成功，不依赖节省 token 数）。
+  final int compressedCount;
 }
 
 /// 上下文压缩器。静态方法，无状态。
@@ -108,20 +112,37 @@ class ContextCompressor {
     required bool revertible,
     required Future<String?> Function(String historyText) summarize,
     int keepRecent = 6,
+    // 【2026-12-14】手动「立即压缩」强制模式：
+    //   跳过 shouldCompress 阈值 + 过短条数限制。用户想压就压，
+    //   阈值/太新这类限制只该管自动压缩，不该挡手动按钮。
+    bool force = false,
   }) async {
-    final should = shouldCompress(msgs: msgs, maxTokens: maxTokens, ratio: ratio);
-    if (!should) {
+    // 手动强制压缩不看阈值；自动压缩才看。
+    if (!force) {
+      final should =
+          shouldCompress(msgs: msgs, maxTokens: maxTokens, ratio: ratio);
+      if (!should) {
+        return CompressResult(
+            messages: msgs, compressed: false, savedTokens: 0);
+      }
+    }
+
+    // 至少要 2 条才有东西可压（压前面、留最后一条给当前对话）。
+    if (msgs.length < 2) {
       return CompressResult(
           messages: msgs, compressed: false, savedTokens: 0);
     }
 
     // 保留最近 N 条（可退回压缩），只压缩前面的老消息。
-    final keep = revertible ? keepRecent : 2;
-    if (msgs.length <= keep + 2) {
+    var keep = revertible ? keepRecent : 2;
+    // 强制压缩时动态收缩：保证 splitAt >= 1，即至少压 1 条、留 1 条。
+    if (keep > msgs.length - 1) keep = msgs.length - 1;
+    if (msgs.length <= keep) keep = msgs.length - 1;
+    final splitAt = msgs.length - keep;
+    if (splitAt < 1) {
       return CompressResult(
           messages: msgs, compressed: false, savedTokens: 0);
     }
-    final splitAt = msgs.length - keep;
     final toSummarize = msgs.sublist(0, splitAt);
     final recent = msgs.sublist(splitAt);
 
@@ -162,6 +183,7 @@ class ContextCompressor {
         compressed: true,
         savedTokens: before > after ? before - after : 0,
         checkpoint: summary,
+        compressedCount: toSummarize.length,
       );
     } catch (_) {
       // 压缩失败绝不破坏对话：原样返回。

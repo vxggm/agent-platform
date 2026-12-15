@@ -1307,8 +1307,8 @@ Rules:
   ///   模型弹层加的「立即压缩」按钮需要一个 controller 入口，主动压当前会话历史。
   /// 【语义】复用同一套 ContextCompressor + _summarizeForCompression：
   ///   老消息 → AI 摘要 → 一条 system 检查点消息 + 保留最近原文（可退回）。
-  ///   压缩失败 / 历史太短 → 返回 0，界面提示「无需压缩」，绝不破坏会话。
-  /// 返回：省下的 token 数（0 = 没压）。
+  ///   【2026-12-14】手动压缩不再用 savedTokens 判成败（摘要可能比原文长导致 0）：
+    ///   返回实际被合并的原消息条数（>0 = 压缩成功），0 才是没压/失败。
   Future<int> compressNow() async {
     if (isBusy || _messages.isEmpty) return 0;
     try {
@@ -1324,6 +1324,7 @@ Rules:
         ratio: ratio,
         revertible: revertible,
         summarize: _summarizeForCompression,
+        force: true, // 手动压缩：用户想压就压，绕过阈值/太新限制
       );
       if (!result.compressed) return 0;
 
@@ -1351,8 +1352,8 @@ Rules:
       _userPagedBack = false;
       notifyListeners();
       await flush();
-      appLog.i('context', '手动压缩上下文：省约 ${result.savedTokens} tokens');
-      return result.savedTokens;
+      appLog.i('context', '手动压缩上下文：合并 ${result.compressedCount} 条，省约 ${result.savedTokens} tokens');
+      return result.compressedCount; // >0 = 压缩成功（UI 据此提示，不再受 savedTokens=0 误判）
     } catch (e) {
       appLog.w('context', '手动压缩失败：$e');
       return 0;

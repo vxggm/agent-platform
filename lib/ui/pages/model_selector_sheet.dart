@@ -674,8 +674,8 @@ Future<void> _compressNow() async {
     _close(); // 压缩改了消息列表，弹层关掉让对话页重建
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(saved > 0
-          ? '已压缩上下文，省约 $saved tokens'
-          : '当前会话无需压缩（历史太短或已是最新）'),
+          ? '已压缩上下文：合并 $saved 条历史消息'
+          : '当前会话没有可压缩的历史（至少需要 2 条消息）'),
       duration: const Duration(seconds: 3),
     ));
   } catch (e) {
