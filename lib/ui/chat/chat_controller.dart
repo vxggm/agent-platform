@@ -1447,21 +1447,49 @@ Rules:
       final maxTokens = await ContextPrefs.loadMaxTokens();
       final ratio = await ContextPrefs.loadRatio();
       final revertible = await ContextPrefs.loadRevertible();
+      // 【2026-12-14】用服务端上一轮真实 promptTokens 判阈值，不用粗估兜底。
+      final realTokens = _lastUsage?.promptTokens;
+      appLog.i('context',
+          '自动压缩检查: realTokens=$realTokens / max=$maxTokens, ratio=$ratio, 阈值=${ratio == null ? "关闭" : (maxTokens * ratio).round()}');
       final result = await ContextCompressor.compress(
         msgs: history,
         maxTokens: maxTokens,
         ratio: ratio,
         revertible: revertible,
         summarize: _summarizeForCompression,
+        realPromptTokens: realTokens,
       );
       effectiveHistory = result.messages;
       if (result.compressed) {
         appLog.i('context',
-            '已压缩上下文：省约 ${result.savedTokens} tokens，保留最近原文');
+            '已压缩上下文：合并 ${result.compressedCount} 条，省约 ${result.savedTokens} tokens');
+        // 【对齐原版】把检查点写回消息历史并落盘，UI 可见、重启不丢。
+        final keptCount = result.messages.length - 1;
+        final cut = _messages.length - keptCount;
+        if (cut > 0) {
+          _messages.removeRange(0, cut);
+          _messages.insert(
+            0,
+            ChatMessage(
+              id: 'checkpoint-${DateTime.now().microsecondsSinceEpoch}',
+              isUser: false,
+              systemNotice: true,
+              message: UIMessage(
+                role: MessageRole.system,
+                parts: [
+                  TextPart('[上下文检查点 — 以下是被压缩的更早对话的摘要]\n${result.checkpoint}')
+                ],
+              ),
+            ),
+          );
+          _windowStart = -1;
+          _userPagedBack = false;
+          await flush();
+        }
       }
     } catch (e) {
-      // 压缩失败绝不影响正常对话
-      appLog.w('context', '压缩跳过：$e');
+      // 压缩失败绝不影响正常对话，但要打出来，不再被静默吃掉。
+      appLog.w('context', '压缩跳过/失败：$e');
     }
 
     final loop = AgentLoop(

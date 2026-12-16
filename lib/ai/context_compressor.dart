@@ -91,13 +91,20 @@ class ContextCompressor {
     required List<Map<String, dynamic>> msgs,
     required int maxTokens,
     required double? ratio,
+    // 【2026-12-14】服务端返回的上一轮真实 promptTokens（优先用它判断）。
+    // 原版 core 用实时 window 判断；我们本地 estimateTokens 粗估严重偏低
+    // （不算 system/工具定义/图片），导致真实上下文早超阈值却不触发。
+    int? realPromptTokens,
   }) {
     // 【总开关】ratio == null → 压缩彻底关闭（UI 上关掉压缩阈值就是这个）。
     if (ratio == null) return false;
     final budget = resolveBudget(maxTokens, ratio);
     if (!budget.hasLimit) return false;
-    final used = estimateTokens(msgs);
-    return used >= budget.effectiveLimit;
+    // 【2026-12-14 主人铁律】绝不用粗估兜底——它把 bug 全吃了，
+    // 表面"没触发"其实是被错误的低估值掩盖。拿不到服务端真实 promptTokens
+    // 就明确不压缩（第一轮还没 usage，本来也不该压），绝不猜。
+    if (realPromptTokens == null || realPromptTokens <= 0) return false;
+    return realPromptTokens >= budget.effectiveLimit;
   }
 
   /// 执行压缩：把 [msgs] 中较早的消息交给 [summarize] 回调总结，
@@ -112,6 +119,8 @@ class ContextCompressor {
     required bool revertible,
     required Future<String?> Function(String historyText) summarize,
     int keepRecent = 6,
+    // 服务端上一轮真实 promptTokens，自动压缩判阈值用（真实值优先）。
+    int? realPromptTokens,
     // 【2026-12-14】手动「立即压缩」强制模式：
     //   跳过 shouldCompress 阈值 + 过短条数限制。用户想压就压，
     //   阈值/太新这类限制只该管自动压缩，不该挡手动按钮。
@@ -119,8 +128,12 @@ class ContextCompressor {
   }) async {
     // 手动强制压缩不看阈值；自动压缩才看。
     if (!force) {
-      final should =
-          shouldCompress(msgs: msgs, maxTokens: maxTokens, ratio: ratio);
+      final should = shouldCompress(
+        msgs: msgs,
+        maxTokens: maxTokens,
+        ratio: ratio,
+        realPromptTokens: realPromptTokens,
+      );
       if (!should) {
         return CompressResult(
             messages: msgs, compressed: false, savedTokens: 0);
