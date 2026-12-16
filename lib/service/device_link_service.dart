@@ -18,7 +18,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'device_link_ffi.dart';
 import 'device_link_rpc.dart';
-import '../native/terminal_backend.dart' show TerminalBackend;
+import '../agent/tool_registry.dart' show TerminalExecutor;
 
 const int kLinkPort = 18899;
 const int _kBroadcastIntervalMs = 3000;
@@ -294,10 +294,10 @@ class DeviceLinkService extends ChangeNotifier {
     } catch (_) { return false; }
   }
 
-  TerminalBackend? _terminal;
+  TerminalExecutor? _terminal;
 
   /// 由 main 在 terminal 就绪后调用：把本机终端暴露成 RPC 方法。
-  void attachTerminal(TerminalBackend terminal) {
+  void attachTerminal(TerminalExecutor terminal) {
     _terminal = terminal;
     DeviceRpcServer.instance.register('terminal', (params) async {
       if (_terminal == null) return jsonEncode({'ok': false, 'error': '本机终端未就绪'});
@@ -305,11 +305,9 @@ class DeviceLinkService extends ChangeNotifier {
         final m = jsonDecode(params) as Map<String, dynamic>;
         final cmd = '${m['command'] ?? ''}';
         if (cmd.isEmpty) return jsonEncode({'ok': false, 'error': 'command 为空'});
-        final out = await _terminal!.exec(cmd);
-        return jsonEncode({
-          'ok': out.ok, 'exitCode': out.exitCode,
-          'stdout': out.stdout, 'stderr': out.stderr,
-        });
+        // TerminalExecutor.run 返回合并输出字符串（stdout+stderr）。
+        final out = await _terminal!.run(cmd, timeoutMs: 60000);
+        return jsonEncode({'ok': true, 'stdout': out, 'exitCode': 0});
       } catch (e) {
         return jsonEncode({'ok': false, 'error': '$e'});
       }
