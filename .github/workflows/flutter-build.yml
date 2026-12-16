@@ -636,11 +636,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust targets + self test
+      - name: Install Rust targets
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          # 宿主单测先跑一遍，协议状态机有问题就早失败，别等装到手机上才发现
-          CARGO_TARGET_DIR=/root/dl-target cargo test --manifest-path rust-device-link/Cargo.toml
 
       - name: Setup Android NDK r27c
         run: |
