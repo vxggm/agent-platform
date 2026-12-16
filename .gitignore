@@ -53,3 +53,7 @@ reference/
 deploy/go-backend/agentapi-linux-amd64
 rust-markdown/target/
 rust-markdown/out/
+# 设备互联 Rust 核心：编译产物 + 脚本生成的 NDK 链接器配置（含本地路径）不进库
+rust-device-link/target/
+rust-device-link/out/
+rust-device-link/.cargo/

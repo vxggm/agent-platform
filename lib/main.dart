@@ -65,6 +65,7 @@ import 'ui/pages/profile_picker.dart';
 import 'ui/pages/wallet_page.dart';
 import 'ui/pages/official_models_page.dart';
 import 'ui/pages/log_page.dart';
+import 'ui/pages/device_link_page.dart';
 import 'ui/pages/market_hub_page.dart';
 import 'ui/pages/about_page.dart';
 import 'ui/pages/files_page.dart';
@@ -1757,6 +1758,8 @@ onSaved: (cfg) {
               onOpenBuiltinService: () => _pushRoute(AppRoute.builtinService),
               // 【2026-12-11】系统管理：多 rootfs 切换/添加/删除
               onOpenSystemManage: () => _pushRoute(AppRoute.systemManage),
+              // 【2026-12-14】设备互联：局域网手机发现 + 配对（纯端对端）
+              onOpenDeviceLink: () => _pushRoute(AppRoute.deviceLink),
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
@@ -1786,6 +1789,12 @@ onSaved: (cfg) {
           // ---------------- 内置服务 ----------------
           case AppRoute.builtinService:
             return BuiltinServicePage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 设备互联 ----------------
+          case AppRoute.deviceLink:
+            return DeviceLinkPage(
               onBack: () => _shellKey.currentState?.pop(),
             );
 

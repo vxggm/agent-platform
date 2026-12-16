@@ -80,6 +80,21 @@ copy_md libmarkdown_parser-arm64-v8a.so   "$JL/arm64-v8a/libmarkdown_parser.so"
 copy_md libmarkdown_parser-armeabi-v7a.so "$JL/armeabi-v7a/libmarkdown_parser.so"
 copy_md libmarkdown_parser-x86_64.so      "$JL/x86_64/libmarkdown_parser.so"
 
+# 【2026-12-14 Rust 设备互联核心】
+#   rust_device_link job 编出的 libdevice_link-<abi>.so 改名进 jniLibs。
+#   artifact 缺失时跳过（Dart 侧 device_link_ffi 返回 null，UI 显示不可用）。
+copy_dl() { # srcFile dst
+  if [ -f "$PN_DIR/$1" ]; then
+    cp "$PN_DIR/$1" "$2"
+    echo "ok: $2 ($(stat -c%s "$2") B)"
+  else
+    echo "WARN: $PN_DIR/$1 不存在（设备互联 Rust 核心缺失）"
+  fi
+}
+copy_dl libdevice_link-arm64-v8a.so   "$JL/arm64-v8a/libdevice_link.so"
+copy_dl libdevice_link-armeabi-v7a.so "$JL/armeabi-v7a/libdevice_link.so"
+copy_dl libdevice_link-x86_64.so      "$JL/x86_64/libdevice_link.so"
+
 # 【硬断言】三架构 libproot.so 必须齐（入仓版兜底，artifact 缺失会保留仓库版本）
 for d in arm64-v8a armeabi-v7a x86_64; do
   if [ ! -f "$JL/$d/libproot.so" ]; then

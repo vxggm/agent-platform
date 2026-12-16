@@ -56,6 +56,7 @@ enum AppRoute {
   officialModels('官方模型'),
   downloadEnv('下载环境'),
   builtinService('内置服务'),
+  deviceLink('设备互联'),
   migration('数据迁移'),
   log('运行日志'),
   about('关于');

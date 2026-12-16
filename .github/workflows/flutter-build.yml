@@ -626,13 +626,52 @@ jobs:
           if-no-files-found: error
 
   # ============================================================
+  # Rust 设备互联核心（手机 ↔ 手机局域网发现/配对，3 ABI .so）
+  # ============================================================
+  #   零依赖 crate，编译快；产物入 artifact → build-android 装 jniLibs。
+  rust_device_link:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust targets + self test
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          # 宿主单测先跑一遍，协议状态机有问题就早失败，别等装到手机上才发现
+          CARGO_TARGET_DIR=/root/dl-target cargo test --manifest-path rust-device-link/Cargo.toml
+
+      - name: Setup Android NDK r27c
+        run: |
+          curl -sL -o /tmp/ndk-dl.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk-dl.zip -d /tmp/ndk-dl
+          echo "ANDROID_NDK_HOME=$(echo /tmp/ndk-dl/android-ndk-*)" >> "$GITHUB_ENV"
+
+      - name: Build device_link.so (3 ABI)
+        run: bash rust-device-link/build_android.sh
+
+      - name: Upload device link so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-link-so
+          path: |
+            rust-device-link/out/libdevice_link-arm64-v8a.so
+            rust-device-link/out/libdevice_link-armeabi-v7a.so
+            rust-device-link/out/libdevice_link-x86_64.so
+            rust-device-link/out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+
+  # ============================================================
   # Android APK
   # ============================================================
   #   build-android needs 它 → Android 包在这里排队，
   #   所以此 job 每慢一分钟，整个 run 就晚一分钟。
   # ============================================================
   build-android:
-    needs: [analyze, proot_native, rust_markdown]
+    needs: [analyze, proot_native, rust_markdown, rust_device_link]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -652,6 +691,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: markdown-so
+          path: /tmp/pn
+
+      # 【2026-12-14】Rust 设备互联 so 下到 /tmp/pn，fetch_native.sh 装进 jniLibs
+      - uses: actions/download-artifact@v4
+        with:
+          name: device-link-so
           path: /tmp/pn
 
       - uses: actions/setup-java@v4
@@ -809,43 +854,23 @@ jobs:
           #       armeabi-v7a  32 位老机 / 32 位 IoT 板
           #       x86_64       模拟器 / x86 平板 / Windows Android 子系统
           #
-          # 【2026-12-09 32 位单独放宽兼容下限】
-          #   主人实测：API30 编的 native so 在安卓7(API24)、安卓10(API29)都能硬跑，
-          #   minSdk 只决定「能不能装」，不决定 so 能不能跑。所以不重编 native，
-          #   只给 armeabi-v7a 分包单独降 minSdk 24→21（覆盖安卓5.0/5.1 老机）。
-          #   64 位 / x86_64 保持 24 不动。
-          #
-          #   ⚠ minSdk 是 application 级，不能按 ABI 区分 → 必须分两次 build：
-          #     build 1: arm64 + x86_64（minSdk=24，prepare_android 默认）
-          #     build 2: arm（先把 minSdk 改成 21）
-          #   两次产物文件名互斥，但 flutter build 可能清理输出目录，
-          #   所以 build 1 完成立刻拷到 /tmp/apk-stage 暂存，最后统一拷回。
+          # 【2026-12-14 三 ABI 一次构建】
+          #   主人定案：minSdk 全 ABI 统一（prepare_android.py 设的 24），
+          #   不再给 32 位单独降到 21 —— 少一次完整 flutter build，省一半时间。
+          #   minSdk 只决定「能不能装」，低到 24 已覆盖安卓 7+，再低的机子
+          #   即便能装 native so 也常因 API 缺失跑不起来，意义不大。
+          #   --split-per-abi 一条命令直接出三个互斥分包：
+          #     arm64-v8a / armeabi-v7a / x86_64
 
-          # 参数只认 android-arm / android-arm64 / android-x64（android-arm32 会 exit 64）
-          mkdir -p /tmp/apk-stage
-
-          # ---- build 1: arm64 + x86_64，minSdk=24 ----
-          flutter build apk --release \
-            --split-per-abi \
-            --target-platform android-arm64,android-x64 \
-            --dart-define=BUILD_CHANNEL=ci
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk /tmp/apk-stage/
-          cp build/app/outputs/flutter-apk/app-x86_64-release.apk /tmp/apk-stage/
-          echo "build1 staged: $(ls -l /tmp/apk-stage/)"
-
-          # ---- build 2: armeabi-v7a，minSdk=21 ----
           G=$(ls android/app/build.gradle.kts android/app/build.gradle 2>/dev/null | head -1)
-          sed -i -E 's/minSdk = 24/minSdk = 21/; s/minSdkVersion 24/minSdkVersion 21/' "$G"
-          echo '--- 32 位构建 minSdk 确认 ---'
+          echo '--- minSdk 确认（全 ABI 统一） ---'
           grep -nE 'minSdk' "$G" || true
+
           flutter build apk --release \
             --split-per-abi \
-            --target-platform android-arm \
+            --target-platform android-arm,android-arm64,android-x64 \
             --dart-define=BUILD_CHANNEL=ci
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk /tmp/apk-stage/
 
-          # ---- 三个分包统一拷回输出目录（给 Rename 步骤）----
-          cp /tmp/apk-stage/*.apk build/app/outputs/flutter-apk/
           echo '=== 全部分包就绪 ==='
           ls -l build/app/outputs/flutter-apk/app-*-release.apk
 

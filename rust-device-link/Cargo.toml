@@ -1,0 +1,22 @@
+[package]
+name = "device_link"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "device_link"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "abort"
+
+# 零外部依赖：配对协议/发现报文编解码/状态机全部手写。
+# 原因：这个 .so 要编 3 ABI 进 APK，依赖越少 CI 越稳、体积越小。
+# 网络 I/O（UDP 广播 / TCP 连接）交给 Dart（dart:io），Rust 只做纯计算：
+#   · 设备发现报文的编码/解码 + 去重/TTL 状态机
+#   · 配对码生成/校验（SPAKE2 太重，第一版用 HMAC 简化，见代码注释）
+#   · 设备列表持久化结构
+[dependencies]

@@ -37,6 +37,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenBuiltinService,
     this.onOpenBackground,
     this.onOpenSystemManage,
+    this.onOpenDeviceLink,
     this.version = '6.0.0',
   });
 
@@ -56,6 +57,7 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenBuiltinService;
   final VoidCallback? onOpenBackground;
   final VoidCallback? onOpenSystemManage;
+  final VoidCallback? onOpenDeviceLink;
   final String version;
 
   @override
@@ -81,6 +83,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenBuiltinService => widget.onOpenBuiltinService;
   VoidCallback? get onOpenBackground => widget.onOpenBackground;
   VoidCallback? get onOpenSystemManage => widget.onOpenSystemManage;
+  VoidCallback? get onOpenDeviceLink => widget.onOpenDeviceLink;
 
   @override
   Widget build(BuildContext context) {
@@ -262,6 +265,21 @@ children: [
                 iconColor: AColors.accent,
                 showArrow: true,
                 onTap: onOpenBuiltinService,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          QStaggeredIn(
+            index: 10,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: QSettingRow(
+                title: '设备互联',
+                subtitle: '同一 WiFi 下发现附近的手机 · 点对点不经过服务器',
+                icon: Icons.devices_other_outlined,
+                iconColor: AColors.teal,
+                showArrow: true,
+                onTap: onOpenDeviceLink,
               ),
             ),
           ),
