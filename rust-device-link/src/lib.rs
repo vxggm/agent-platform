@@ -211,6 +211,66 @@ fn pair_code(device_a: &str, device_b: &str, salt: &str) -> String {
     format!("{:06}", (h % 1_000_000) as u64)
 }
 
+// ---------------------------------------------------------------- 配对表（持久化的内存镜像）
+
+/// 已配对设备（Dart 负责落 SharedPreferences，Rust 管结构与查询）。
+#[derive(Clone, Debug)]
+struct PairedDevice {
+    id: String,
+    name: String,
+    ip: String,
+    port: i64,
+    paired_at: i64,
+}
+
+impl PairedDevice {
+    fn to_json(&self) -> String {
+        format!(
+            "{{\"id\":{},\"name\":{},\"ip\":{},\"port\":{},\"pairedAt\":{}}}",
+            json_str(&self.id), json_str(&self.name), json_str(&self.ip),
+            self.port, self.paired_at
+        )
+    }
+    fn from_json(json: &str) -> Option<PairedDevice> {
+        let id = json_get_str(json, "id");
+        if id.is_empty() { return None; }
+        Some(PairedDevice {
+            id,
+            name: {
+                let n = json_get_str(json, "name");
+                if n.is_empty() { "未命名".to_string() } else { n }
+            },
+            ip: json_get_str(json, "ip"),
+            port: { let p = json_get_i64(json, "port"); if p > 0 { p } else { 18900 } },
+            paired_at: json_get_i64(json, "pairedAt"),
+        })
+    }
+}
+
+static PAIRED: std::sync::Mutex<Option<HashMap<String, PairedDevice>>> = std::sync::Mutex::new(None);
+
+fn paired_with<T>(f: impl FnOnce(&mut HashMap<String, PairedDevice>) -> T) -> T {
+    let mut guard = PAIRED.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() { *guard = Some(HashMap::new()); }
+    f(guard.as_mut().unwrap())
+}
+
+// ---------------------------------------------------------------- 文件传输入境状态机
+
+/// 一次文件接收的进度：收到哪些块、总共几块。
+struct TransferState {
+    total: i64,
+    got: std::collections::HashSet<i64>,
+}
+
+static TRANSFERS: std::sync::Mutex<Option<HashMap<String, TransferState>>> = std::sync::Mutex::new(None);
+
+fn transfers_with<T>(f: impl FnOnce(&mut HashMap<String, TransferState>) -> T) -> T {
+    let mut guard = TRANSFERS.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() { *guard = Some(HashMap::new()); }
+    f(guard.as_mut().unwrap())
+}
+
 // ---------------------------------------------------------------- C ABI
 
 /// 造一条发现广播报文。ids: 本机 id；name: 本机名；ip: 本机局域网 IP；port: 监听端口；ts: 毫秒时间戳。
@@ -278,8 +338,256 @@ pub unsafe extern "C" fn dl_free(ptr: *mut c_char) {
     }
 }
 
+// ---- 配对表 C ABI ----
+
+/// 添加/更新一个已配对设备。返回 1=成功。
 #[no_mangle]
-pub extern "C" fn dl_version() -> c_int { 1 }
+pub unsafe extern "C" fn dl_pair_add(
+    id_ptr: *const c_char, name_ptr: *const c_char, ip_ptr: *const c_char,
+    port: c_int, paired_at: i64,
+) -> c_int {
+    if id_ptr.is_null() || name_ptr.is_null() || ip_ptr.is_null() { return 0; }
+    let id = std::ffi::CStr::from_ptr(id_ptr).to_string_lossy().to_string();
+    let d = PairedDevice {
+        id,
+        name: std::ffi::CStr::from_ptr(name_ptr).to_string_lossy().to_string(),
+        ip: std::ffi::CStr::from_ptr(ip_ptr).to_string_lossy().to_string(),
+        port: if port > 0 { port as i64 } else { 18900 },
+        paired_at,
+    };
+    paired_with(|m| { m.insert(d.id.clone(), d); });
+    1
+}
+
+/// 移除一个已配对设备。返回 1=确实移除了。
+#[no_mangle]
+pub unsafe extern "C" fn dl_pair_remove(id_ptr: *const c_char) -> c_int {
+    if id_ptr.is_null() { return 0; }
+    let id = std::ffi::CStr::from_ptr(id_ptr).to_string_lossy().to_string();
+    paired_with(|m| m.remove(&id).is_some()) as c_int
+}
+
+/// 是否已配对。
+#[no_mangle]
+pub unsafe extern "C" fn dl_pair_has(id_ptr: *const c_char) -> c_int {
+    if id_ptr.is_null() { return 0; }
+    let id = std::ffi::CStr::from_ptr(id_ptr).to_string_lossy().to_string();
+    paired_with(|m| m.contains_key(&id)) as c_int
+}
+
+/// 导出已配对设备 JSON 数组。
+#[no_mangle]
+pub unsafe extern "C" fn dl_pair_list() -> *mut c_char {
+    let json = paired_with(|m| {
+        let mut list: Vec<&PairedDevice> = m.values().collect();
+        list.sort_by(|a, b| a.paired_at.cmp(&b.paired_at));
+        format!("[{}]", list.iter().map(|d| d.to_json()).collect::<Vec<_>>().join(","))
+    });
+    CString::new(json).unwrap().into_raw()
+}
+
+// ---- RPC 报文（点对点调用：ping / terminal / file 等，长度前缀帧的 payload）
+
+/// 造一条 RPC 请求 JSON：{"kind":"req","id":"...","method":"...","params":"..."}
+#[no_mangle]
+pub unsafe extern "C" fn dl_rpc_request(
+    id_ptr: *const c_char, method_ptr: *const c_char, params_ptr: *const c_char,
+) -> *mut c_char {
+    if id_ptr.is_null() || method_ptr.is_null() || params_ptr.is_null() {
+        return CString::new("").unwrap().into_raw();
+    }
+    let id = std::ffi::CStr::from_ptr(id_ptr).to_string_lossy();
+    let method = std::ffi::CStr::from_ptr(method_ptr).to_string_lossy();
+    let params = std::ffi::CStr::from_ptr(params_ptr).to_string_lossy();
+    let json = format!(
+        "{{\"kind\":\"req\",\"id\":{},\"method\":{},\"params\":{}}}",
+        json_str(&id), json_str(&method), json_str(&params)
+    );
+    CString::new(json).unwrap().into_raw()
+}
+
+/// 造一条 RPC 响应 JSON：{"kind":"resp","id":"...","ok":true/false,"result":"..."}
+#[no_mangle]
+pub unsafe extern "C" fn dl_rpc_response(
+    id_ptr: *const c_char, ok: c_int, result_ptr: *const c_char,
+) -> *mut c_char {
+    if id_ptr.is_null() || result_ptr.is_null() {
+        return CString::new("").unwrap().into_raw();
+    }
+    let id = std::ffi::CStr::from_ptr(id_ptr).to_string_lossy();
+    let result = std::ffi::CStr::from_ptr(result_ptr).to_string_lossy();
+    let json = format!(
+        "{{\"kind\":\"resp\",\"id\":{},\"ok\":{},\"result\":{}}}",
+        json_str(&id), if ok != 0 { "true" } else { "false" }, json_str(&result)
+    );
+    CString::new(json).unwrap().into_raw()
+}
+
+/// 解析 RPC 报文，取出 id 字段（用于配对请求/响应对应）。
+#[no_mangle]
+pub unsafe extern "C" fn dl_rpc_id(json_ptr: *const c_char) -> *mut c_char {
+    if json_ptr.is_null() { return CString::new("").unwrap().into_raw(); }
+    let json = std::ffi::CStr::from_ptr(json_ptr).to_string_lossy();
+    CString::new(json_get_str(&json, "id")).unwrap().into_raw()
+}
+
+// ---- 文件分块状态机 C ABI
+
+/// 初始化一个文件接收：transferId → 总块数。
+#[no_mangle]
+pub unsafe extern "C" fn dl_transfer_begin(
+    tid_ptr: *const c_char, total: c_int,
+) -> c_int {
+    if tid_ptr.is_null() || total <= 0 { return 0; }
+    let tid = std::ffi::CStr::from_ptr(tid_ptr).to_string_lossy().to_string();
+    transfers_with(|m| {
+        m.insert(tid, TransferState { total: total as i64, got: std::collections::HashSet::new() });
+    });
+    1
+}
+
+/// 收到一块：返回 1=该块是新的，0=重复。
+#[no_mangle]
+pub unsafe extern "C" fn dl_transfer_got(
+    tid_ptr: *const c_char, chunk: c_int,
+) -> c_int {
+    if tid_ptr.is_null() || chunk < 0 { return 0; }
+    let tid = std::ffi::CStr::from_ptr(tid_ptr).to_string_lossy().to_string();
+    transfers_with(|m| {
+        match m.get_mut(&tid) {
+            Some(st) => st.got.insert(chunk as i64) as c_int,
+            None => 0,
+        }
+    })
+}
+
+/// 返回 1=全部块收齐。
+#[no_mangle]
+pub unsafe extern "C" fn dl_transfer_done(tid_ptr: *const c_char) -> c_int {
+    if tid_ptr.is_null() { return 0; }
+    let tid = std::ffi::CStr::from_ptr(tid_ptr).to_string_lossy().to_string();
+    transfers_with(|m| {
+        m.get(&tid).map(|st| st.got.len() as i64 >= st.total).unwrap_or(false) as c_int
+    })
+}
+
+/// 返回当前进度 JSON：{"got":N,"total":M}。
+#[no_mangle]
+pub unsafe extern "C" fn dl_transfer_progress(tid_ptr: *const c_char) -> *mut c_char {
+    if tid_ptr.is_null() { return CString::new("").unwrap().into_raw(); }
+    let tid = std::ffi::CStr::from_ptr(tid_ptr).to_string_lossy().to_string();
+    let json = transfers_with(|m| {
+        m.get(&tid).map(|st| format!("{{\"got\":{},\"total\":{}}}", st.got.len(), st.total))
+            .unwrap_or_else(|| "{\"got\":0,\"total\":0}".to_string())
+    });
+    CString::new(json).unwrap().into_raw()
+}
+
+// ---------------------------------------------------------------- TCP 帧编解码（Rust 负责，零依赖）
+//
+// 【帧格式】4 字节大端长度 + UTF-8 JSON payload。
+// 【为什么搬进 Rust】主人 2026-12-14 指令：长连拆帧/封帧/粘包是协议逻辑，归 Rust。
+//   crate 零依赖不引 tokio，socket I/O 留 Dart，但字节→帧全在这里：
+//     · dl_frame_push: Dart 喂收到的字节，Rust 处理粘包/半包
+//     · dl_frame_take: Dart 逐条取完整帧 JSON
+//     · dl_frame_wrap: Dart 给 payload，Rust 生成完整帧字节
+
+struct FrameDecoder {
+    buf: Vec<u8>,
+    frames: std::collections::VecDeque<String>,
+}
+
+impl FrameDecoder {
+    fn new() -> Self {
+        FrameDecoder { buf: Vec::new(), frames: std::collections::VecDeque::new() }
+    }
+    /// 喂入新字节，解析所有完整帧，返回待取帧数。
+    fn push(&mut self, data: &[u8]) -> usize {
+        self.buf.extend_from_slice(data);
+        loop {
+            if self.buf.len() < 4 { break; }
+            let len = ((self.buf[0] as usize) << 24)
+                | ((self.buf[1] as usize) << 16)
+                | ((self.buf[2] as usize) << 8)
+                | (self.buf[3] as usize);
+            if len > 8 * 1024 * 1024 { // 防呆：单帧超 8MB 视为坏帧，清缓冲
+                self.buf.clear();
+                break;
+            }
+            if self.buf.len() < 4 + len { break; } // 半包，等下次
+            let payload = String::from_utf8_lossy(&self.buf[4..4 + len]).to_string();
+            self.frames.push_back(payload);
+            self.buf.drain(0..4 + len);
+        }
+        self.frames.len()
+    }
+    fn take(&mut self) -> Option<String> { self.frames.pop_front() }
+}
+
+/// 每条连接一个解码器（key = 连接标识），避免 server/client 粘包状态串台。
+static FRAME_RX: std::sync::Mutex<Option<HashMap<String, FrameDecoder>>> = std::sync::Mutex::new(None);
+
+fn frame_rx<T>(key: &str, f: impl FnOnce(&mut FrameDecoder) -> T) -> T {
+    let mut guard = FRAME_RX.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() { *guard = Some(HashMap::new()); }
+    let map = guard.as_mut().unwrap();
+    if !map.contains_key(key) {
+        map.insert(key.to_string(), FrameDecoder::new());
+    }
+    f(map.get_mut(key).unwrap())
+}
+
+/// 喂入某条连接的 TCP 字节。key_ptr = 连接标识（如 "s:ip:port" / "c:id"）。
+/// 返回当前可取的完整帧数。
+#[no_mangle]
+pub unsafe extern "C" fn dl_frame_push(
+    key_ptr: *const c_char, ptr: *const u8, len: c_int,
+) -> c_int {
+    if key_ptr.is_null() || ptr.is_null() || len <= 0 { return 0; }
+    let key = std::ffi::CStr::from_ptr(key_ptr).to_string_lossy().to_string();
+    let data = std::slice::from_raw_parts(ptr, len as usize);
+    frame_rx(&key, |d| d.push(data)) as c_int
+}
+
+/// 取某条连接的一条完整帧 JSON。没有返回空串。调用方 dl_free。
+#[no_mangle]
+pub unsafe extern "C" fn dl_frame_take(key_ptr: *const c_char) -> *mut c_char {
+    if key_ptr.is_null() { return CString::new("").unwrap().into_raw(); }
+    let key = std::ffi::CStr::from_ptr(key_ptr).to_string_lossy().to_string();
+    let s = frame_rx(&key, |d| d.take().unwrap_or_default());
+    CString::new(s).unwrap_or_else(|_| CString::new("").unwrap()).into_raw()
+}
+
+/// 连接关闭时丢弃它的解码器状态。
+#[no_mangle]
+pub unsafe extern "C" fn dl_frame_close(key_ptr: *const c_char) {
+    if key_ptr.is_null() { return; }
+    let key = std::ffi::CStr::from_ptr(key_ptr).to_string_lossy().to_string();
+    let mut guard = FRAME_RX.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() { map.remove(&key); }
+}
+
+/// 封帧：payload → [4字节大端长度 + payload] 写入 out。返回字节数，out 太小返回 -1。
+#[no_mangle]
+pub unsafe extern "C" fn dl_frame_wrap(
+    payload_ptr: *const c_char, out_ptr: *mut u8, out_cap: c_int,
+) -> c_int {
+    if payload_ptr.is_null() || out_ptr.is_null() || out_cap < 0 { return -1; }
+    let payload = std::ffi::CStr::from_ptr(payload_ptr).to_bytes();
+    let total = 4 + payload.len();
+    if total > out_cap as usize { return -1; }
+    let out = std::slice::from_raw_parts_mut(out_ptr, total);
+    let n = payload.len();
+    out[0] = ((n >> 24) & 0xFF) as u8;
+    out[1] = ((n >> 16) & 0xFF) as u8;
+    out[2] = ((n >> 8) & 0xFF) as u8;
+    out[3] = (n & 0xFF) as u8;
+    out[4..].copy_from_slice(payload);
+    total as c_int
+}
+
+#[no_mangle]
+pub extern "C" fn dl_version() -> c_int { 3 }
 
 #[cfg(test)]
 mod tests {
@@ -320,5 +628,66 @@ mod tests {
         let ba = pair_code("B", "A", "salt");
         assert_eq!(ab, ba, "配对码必须与顺序无关");
         assert_eq!(ab.len(), 6);
+    }
+
+    #[test]
+    fn paired_device_roundtrip() {
+        let d = PairedDevice {
+            id: "dev-9".into(), name: "主人的备用机".into(), ip: "192.168.1.9".into(),
+            port: 18900, paired_at: 12345,
+        };
+        let json = d.to_json();
+        let back = PairedDevice::from_json(&json).unwrap();
+        assert_eq!(back.id, d.id);
+        assert_eq!(back.name, d.name);
+        assert_eq!(back.paired_at, d.paired_at);
+    }
+
+    #[test]
+    fn rpc_wire_shape() {
+        let req = format!(
+            "{{\"kind\":\"req\",\"id\":{},\"method\":{},\"params\":{}}}",
+            json_str("r1"), json_str("terminal"), json_str("{\"cmd\":\"ls\"}")
+        );
+        assert!(req.contains("\"kind\":\"req\""));
+        assert_eq!(json_get_str(&req, "method"), "terminal");
+        assert_eq!(json_get_str(&req, "id"), "r1");
+    }
+
+    #[test]
+    fn frame_decoder_half_and_sticky() {
+        let mut d = FrameDecoder::new();
+        // 手写两帧: "hi"(2) + "hey"(3)
+        let frame = |s: &str| -> Vec<u8> {
+            let mut v = vec![0, 0, 0, s.len() as u8];
+            v.extend_from_slice(s.as_bytes());
+            v
+        };
+        let f1 = frame("hi");
+        let f2 = frame("hey");
+        // 半包：先喂 3 字节（不足一帧）
+        assert_eq!(d.push(&f1[..3]), 0);
+        // 补齐 f1 + f2 粘在一起
+        let mut both = f1[3..].to_vec();
+        both.extend_from_slice(&f2);
+        assert_eq!(d.push(&both), 2);
+        assert_eq!(d.take().unwrap(), "hi");
+        assert_eq!(d.take().unwrap(), "hey");
+        assert!(d.take().is_none());
+    }
+
+    #[test]
+    fn transfer_state_machine() {
+        let mut m: HashMap<String, TransferState> = HashMap::new();
+        m.insert("t1".into(), TransferState {
+            total: 3, got: std::collections::HashSet::new(),
+        });
+        let st = m.get_mut("t1").unwrap();
+        assert!(st.got.insert(0));
+        assert!(st.got.insert(1));
+        assert!(!st.got.insert(1), "重复块应返回 false");
+        assert!((st.got.len() as i64) < st.total, "2 块还没收齐 3 块");
+        st.got.insert(2);
+        assert!((st.got.len() as i64) >= st.total, "3 块收齐");
     }
 }

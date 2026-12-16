@@ -66,6 +66,7 @@ import 'ui/pages/wallet_page.dart';
 import 'ui/pages/official_models_page.dart';
 import 'ui/pages/log_page.dart';
 import 'ui/pages/device_link_page.dart';
+import 'service/device_link_service.dart' show DeviceLinkService;
 import 'ui/pages/market_hub_page.dart';
 import 'ui/pages/about_page.dart';
 import 'ui/pages/files_page.dart';
@@ -980,6 +981,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           //   并自动给 java 设 LD_LIBRARY_PATH（修 libjli.so 找不到）。
           toolchainDir: toolchainDir,
         );
+
+        // 【2026-12-14 设备互联】把本机终端暴露成 RPC，供已配对设备远程执行。
+        DeviceLinkService.instance.attachTerminal(proot);
 
         // 【2026-12-08 MCP 本地加载】让 stdio MCP 在 proot 容器里起
         //   （宿主没有 python3/uvx/npx）。已配置的 MCP 用新工厂重连。
