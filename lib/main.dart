@@ -1739,8 +1739,8 @@ onSaved: (cfg) {
               onOpenTerminal: () => _pushRoute(AppRoute.terminal),
               onOpenReverse: () => _pushRoute(AppRoute.files),
               onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
-              // dsh 依赖 proot 沙箱，仅 Android arm64 有对应离线包；桌面/32位隐藏入口。
-              showDeploy: !kIsWeb && Abi.current() == Abi.androidArm64,
+              // 部署服务入口：所有 Android 显示（不依赖 Abi 判断，避免误隐藏）
+              showDeploy: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
               onOpenProfile: () => _pushRoute(AppRoute.profile),
               onOpenAllSessions: openSidebar,
             );
@@ -1772,9 +1772,9 @@ onSaved: (cfg) {
               onOpenSystemManage: () => _pushRoute(AppRoute.systemManage),
               // 【2026-12-14】设备互联：局域网手机发现 + 配对（纯端对端）
               onOpenDeviceLink: () => _pushRoute(AppRoute.deviceLink),
-              // 【2026-12-18】部署服务（dsh）：仅 Android arm64 显示入口
+              // 【2026-12-18】部署服务（dsh）：所有 Android 显示
               onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
-              showDeploy: !kIsWeb && Abi.current() == Abi.androidArm64,
+              showDeploy: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
