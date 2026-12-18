@@ -124,6 +124,61 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             "videoBackground", VideoBackgroundViewFactory()
         )
 
+        // ===== 2026-12-19 dsh store zip 流式解压（照一代 DshService.kt）=====
+        // 为什么不用 Dart 的 ZipDecoder.decodeBytes：它把 484MB/2.3万文件全解进内存
+        // → 手机 OOM 卡死。这里用 java.util.zip.ZipFile 逐条流式拷贝，零内存峰值。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/dsh_unzip")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "unzipStore" -> {
+                        val zipPath = call.argument<String>("zip") ?: ""
+                        val destPath = call.argument<String>("dest") ?: ""
+                        if (zipPath.isEmpty() || destPath.isEmpty()) {
+                            result.error("bad_arg", "zip/dest 为空", null); return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val zf = java.util.zip.ZipFile(zipPath)
+                                val entries = zf.entries()
+                                val dest = File(destPath)
+                                // Zip-Slip 防护：目标必须落在 dest 内
+                                val destCanon = dest.canonicalPath
+                                var done = 0
+                                val buf = ByteArray(1 shl 16)
+                                while (entries.hasMoreElements()) {
+                                    val e = entries.nextElement()
+                                    val out = File(dest, e.name)
+                                    val outCanon = out.canonicalPath
+                                    if (!outCanon.startsWith(destCanon + File.separator) && outCanon != destCanon) {
+                                        continue
+                                    }
+                                    if (e.isDirectory) {
+                                        out.mkdirs()
+                                    } else {
+                                        out.parentFile?.mkdirs()
+                                        zf.getInputStream(e).use { ins ->
+                                            out.outputStream().use { os ->
+                                                while (true) {
+                                                    val n = ins.read(buf)
+                                                    if (n < 0) break
+                                                    os.write(buf, 0, n)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    done++
+                                }
+                                zf.close()
+                                runOnUiThread { result.success("OK:$done") }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("unzip_fail", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         // 【nativeLibraryDir】jniLibs 迁移后 Dart 需要知道 so 的真实路径
         //   （/data/app/.../lib/<abi>/，系统保证可 exec，无需 chmod）。
         //   Dart 侧拿不到 applicationInfo，走这条通道拿。

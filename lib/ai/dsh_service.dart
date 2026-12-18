@@ -17,10 +17,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
-import 'package:path/path.dart' as p;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path_provider/path_provider.dart';
 
 import '../agent/distro_manager.dart';
@@ -49,6 +48,9 @@ class DshService {
 
   static const String host = '127.0.0.1';
   static const int defaultPort = 3080;
+
+  /// 原生流式解压通道（java.util.zip.ZipFile，零内存峰值；Dart ZipDecoder 会 OOM）
+  static const MethodChannel _unzipChannel = MethodChannel('workspace2/dsh_unzip');
 
   // 离线包（已上传实测：免登录直链、Content-Length 与本地一致）
   static const String shareUrl = 'https://share.feijipan.com/s/vkhZAzgS';
@@ -169,15 +171,15 @@ class DshService {
           _emit('[dsh] $label 下载为空');
           return false;
         }
-        final got = sha256.convert(file.readAsBytesSync()).toString();
+        final got = await _sha256File(file);
         if (got.toLowerCase() != sha.toLowerCase()) {
           _emit('[dsh] $label SHA256 失败\n  期望 $sha\n  实际 $got');
           return false;
         }
         _emit('[dsh] $label SHA256 通过（${file.lengthSync()} B）');
 
-        onProgress?.call(to + 1, '解压 $label…');
-        _emit('[dsh] 解压 $label → $root');
+        onProgress?.call(to + 1, '解压 $label（2.3万文件，约 1-2 分钟）…');
+        _emit('[dsh] 解压 $label → $root（原生流式解压，请稍候）');
         await _unzipStore(file, root);
       }
 
@@ -229,29 +231,29 @@ class DshService {
     }
   }
 
-  /// store zip 解压（package:archive），带 Zip-Slip 防护。
+  /// store zip 解压 —— 走原生 java.util.zip.ZipFile 流式解压。
+  /// 【2026-12-19】Dart ZipDecoder.decodeBytes 把 484MB/2.3万文件全解进内存 → OOM 卡死；
+  /// 原生 ZipFile 逐条拷贝零内存峰值，也不依赖目标目录预先存在。
   static Future<void> _unzipStore(File archive, String dest) async {
-    final bytes = await archive.readAsBytes();
-    final arc = ZipDecoder().decodeBytes(bytes);
-    // 【2026-12-19 修】不能用 Directory(dest).resolveSymbolicLinksSync()：
-    //   解压目标目录此时还不存在 → FileSystemException errno=2（真机实测）。
-    //   用纯路径规范化即可做 Zip-Slip 防护，不依赖目录存在。
-    final destCanon = p.normalize(p.absolute(dest));
-    for (final file in arc.files) {
-      final name = file.name;
-      final out = File('$dest/$name');
-      final canon = p.normalize(p.absolute(out.path));
-      if (!canon.startsWith(destCanon + p.separator) && canon != destCanon) {
-        _emit('[dsh] 跳过越界条目 $name');
-        continue;
-      }
-      if (file.isFile) {
-        await out.create(recursive: true);
-        await out.writeAsBytes(file.content as List<int>, flush: true);
-      } else {
-        await Directory('$dest/$name').create(recursive: true);
-      }
+    await Directory(dest).create(recursive: true);
+    final r = await _unzipChannel.invokeMethod<String>('unzipStore', {
+      'zip': archive.path,
+      'dest': dest,
+    });
+    _emit('[dsh] 解压完成 $r');
+  }
+
+  /// 流式 SHA-256：边读边算，不把 484MB 整读进内存（真机 OOM 根因之一）。
+  static Future<String> _sha256File(File f) async {
+    List<int>? digest;
+    final sink = sha256.startChunkedConversion(
+      ByteConversionSink.withCallback((bytes) => digest = bytes),
+    );
+    await for (final chunk in f.openRead()) {
+      sink.add(chunk);
     }
+    sink.close();
+    return digest!.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
   /// 启动 dsh（走 init-sandbox.sh 进 proot）。
