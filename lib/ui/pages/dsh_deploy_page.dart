@@ -10,6 +10,7 @@
 import 'package:browser_webview/browser_webview.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../ai/dsh_service.dart';
 import '../design/q_design.dart';
@@ -105,6 +106,27 @@ class _DshDeployPageState extends State<DshDeployPage> {
     );
   }
 
+  /// 外部浏览器打开：必须用带 token 的启动链接（系统浏览器是独立 cookie 容器，
+  /// 直接开干净 URL 会 401；带 token 走 303 自动下发 cookie）。
+  Future<void> _openExternal() async {
+    final url = DshService.tokenUrl() ?? _status.url;
+    if (url.isEmpty) return;
+    final uri = Uri.parse(url);
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('没有可用浏览器')));
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开失败：$e')));
+      }
+    }
+  }
+
   Future<void> _stop() async {
     DshService.stop();
     await _refresh();
@@ -162,21 +184,19 @@ class _DshDeployPageState extends State<DshDeployPage> {
             Text(_progressMsg, style: TextStyle(fontSize: 11, color: c.onSurfaceVariant)),
           ],
           const SizedBox(height: 16),
-          Row(children: [
+          Wrap(spacing: 10, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
             FilledButton(
               onPressed: _busy ? null : () async {
                 if (running) { await _openBrowser(); } else { await _action(); }
               },
               child: Text(btn),
             ),
-            const SizedBox(width: 10),
             if (running)
               OutlinedButton.icon(
                 onPressed: _stop,
                 icon: const Icon(Icons.stop_circle_outlined),
                 label: const Text('停止'),
               ),
-            const SizedBox(width: 10),
             if (running)
               TextButton.icon(
                 onPressed: () async {
@@ -185,6 +205,12 @@ class _DshDeployPageState extends State<DshDeployPage> {
                 },
                 icon: const Icon(Icons.copy),
                 label: const Text('复制链接'),
+              ),
+            if (running)
+              TextButton.icon(
+                onPressed: _openExternal,
+                icon: const Icon(Icons.open_in_browser),
+                label: const Text('外部'),
               ),
           ]),
         ]),
