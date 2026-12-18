@@ -1252,6 +1252,20 @@ jobs:
         shell: pwsh
         run: bash tools/scaffold.sh windows
 
+      # 【2026-12-18】browser_webview→flutter_inappwebview_windows 用了
+      #   <experimental/coroutine>，VS18/MSVC 14.52 起 STL1011 直接 static_assert 挂
+      #   （报错自己说 define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS 可压）。
+      #   用 MSVC 的 CL 环境变量全局注入 /D 宏：对所有 cl.exe 生效，插件也吃到，
+      #   比改 CMakeLists 目录作用域可靠（插件是 add_subdirectory 引入的）。
+      - name: Patch coroutine deprecation macro (MSVC 14.52+)
+        shell: pwsh
+        run: |
+          $macro = "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+          $prev = $env:CL
+          if ($prev) { $macro = "$prev $macro" }
+          Add-Content -Path $env:GITHUB_ENV -Value "CL=$macro"
+          Write-Host "CL env set: $macro"
+
       - name: Pub get
         shell: pwsh
         run: flutter pub get
