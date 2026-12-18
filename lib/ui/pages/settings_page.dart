@@ -90,6 +90,8 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenBackground => widget.onOpenBackground;
   VoidCallback? get onOpenSystemManage => widget.onOpenSystemManage;
   VoidCallback? get onOpenDeviceLink => widget.onOpenDeviceLink;
+  VoidCallback? get onOpenDeploy => widget.onOpenDeploy;
+  bool get showDeploy => widget.showDeploy;
 
   @override
   Widget build(BuildContext context) {
