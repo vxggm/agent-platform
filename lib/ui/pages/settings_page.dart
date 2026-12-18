@@ -38,6 +38,8 @@ class SettingsPage extends StatefulWidget {
     this.onOpenBackground,
     this.onOpenSystemManage,
     this.onOpenDeviceLink,
+    this.onOpenDeploy,
+    this.showDeploy = false,
     this.version = '6.0.0',
   });
 
@@ -58,6 +60,10 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenBackground;
   final VoidCallback? onOpenSystemManage;
   final VoidCallback? onOpenDeviceLink;
+  final VoidCallback? onOpenDeploy;
+
+  /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
+  final bool showDeploy;
   final String version;
 
   @override
@@ -283,6 +289,23 @@ children: [
               ),
             ),
           ),
+          if (showDeploy) ...[
+            const SizedBox(height: 12),
+            QStaggeredIn(
+              index: 11,
+              child: QCard(
+                padding: EdgeInsets.zero,
+                child: QSettingRow(
+                  title: '部署服务',
+                  subtitle: 'DeepSeek Harness · 常驻 Web 服务（仅 arm64）',
+                  icon: Icons.cloud_upload_outlined,
+                  iconColor: AColors.amber,
+                  showArrow: true,
+                  onTap: onOpenDeploy,
+                ),
+              ),
+            ),
+          ],
 
           // ---------------- 终端与沙箱 ----------------
           const QSectionTitle('终端与沙箱'),

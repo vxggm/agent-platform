@@ -1772,6 +1772,9 @@ onSaved: (cfg) {
               onOpenSystemManage: () => _pushRoute(AppRoute.systemManage),
               // 【2026-12-14】设备互联：局域网手机发现 + 配对（纯端对端）
               onOpenDeviceLink: () => _pushRoute(AppRoute.deviceLink),
+              // 【2026-12-18】部署服务（dsh）：仅 Android arm64 显示入口
+              onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
+              showDeploy: !kIsWeb && Abi.current() == Abi.androidArm64,
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
