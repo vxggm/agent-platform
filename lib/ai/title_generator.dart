@@ -71,8 +71,13 @@ class TitleGenerator {
     // ⚠ 关键：思考必须显式关闭。
     //   一代注释写得很清楚：不关的话模型会把思考过程当正文返回，
     //   标题就变成「我们需要回答标题。需要为对话起标题。」那种垃圾。
+    // 【2026-12-18 照一代修】一代 ChatActivity.kt:2319 传 reasoning_effort:"none"
+    // + thinking:{type:disabled} 显式关思考。二代 ProviderConfig 没有 thinking 字段，
+    // 但 reasoningEffort 传字符串 "none" 会让 _completeOpenAi 写出 reasoning_effort:"none"，
+    // 官方 hub 渠道据此关闭思考，避免 max_tokens=64 被思考吃光导致 content 空 → 标题静默失败。
+    // ⚠ 不能传 null（那会让 _completeOpenAi 不写该字段，渠道默认开思考）。
     final titleConfig = config.copyWith(
-      reasoningEffort: null,
+      reasoningEffort: 'none',
       maxTokens: 64,
       temperature: 0.3,
     );

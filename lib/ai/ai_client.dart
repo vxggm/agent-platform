@@ -354,6 +354,8 @@ class AiClient {
 
   int _claudeThinkingBudget(String effort) {
     switch (effort) {
+      case 'none':
+        return 0;
       case 'low':
         return 1024;
       case 'high':
@@ -452,6 +454,8 @@ class AiClient {
 
   int _geminiThinkingBudget(String effort) {
     switch (effort) {
+      case 'none':
+        return 0;
       case 'low':
         return 1024;
       case 'high':

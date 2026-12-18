@@ -1091,6 +1091,10 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     setState(() {});
     _goChat();
     _reloadSessions();
+    // 【2026-12-18 照一代 ChatActivity:792】打开已有会话时，若它还没被 AI 命名过，
+    // 立即补一次自动命名（"Existing conversations can obtain a subject title on open"）。
+    // 一代靠这个让老会话也能拿到标题；二代之前只在 send 收尾触发，老会话永远没标题。
+    if (!next.isBusy) unawaited(next.maybeAutoTitle());
   }
 
   /// 新建会话：当前会话先落盘，再开一个全新 id 的。
