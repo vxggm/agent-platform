@@ -934,6 +934,7 @@ class _LiveChatPageState extends State<LiveChatPage>
                           },
                         ),
                       ),
+                ),
               ),
               AgentComposer(
                 controller: _inputCtrl,
