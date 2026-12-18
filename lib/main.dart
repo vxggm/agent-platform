@@ -31,6 +31,7 @@ import 'ui/pages/terminal_settings_page.dart';
 import 'ui/pages/background_settings_page.dart';
 import 'ui/pages/system_manage_page.dart';
 import 'ui/pages/character_card_page.dart';
+import 'ui/pages/dsh_deploy_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -1736,7 +1737,7 @@ onSaved: (cfg) {
               },
               onOpenTerminal: () => _pushRoute(AppRoute.terminal),
               onOpenReverse: () => _pushRoute(AppRoute.files),
-              onOpenDeploy: () => _pushRoute(AppRoute.settings),
+              onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
               onOpenProfile: () => _pushRoute(AppRoute.profile),
               onOpenAllSessions: openSidebar,
             );
@@ -1803,6 +1804,12 @@ onSaved: (cfg) {
           // ---------------- 设备互联 ----------------
           case AppRoute.deviceLink:
             return DeviceLinkPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 部署服务（dsh 0.3.0）----------------
+          case AppRoute.dshDeploy:
+            return DshDeployPage(
               onBack: () => _shellKey.currentState?.pop(),
             );
 

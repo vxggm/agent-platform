@@ -1,7 +1,7 @@
 name: workspace2
 description: Workspace2 全平台客户端（Flutter：Android/iOS/桌面/Web）
 publish_to: 'none'
-version: 1.0.0+101
+version: 1.0.0+102
 
 environment:
   # Flutter 3.50.1 自带 Dart 3.14。
@@ -121,6 +121,13 @@ dependencies:
   # ---- 会话迁移包 + MCP zip 解析（zip 导入导出，照一代 MigrationExporter）----
   archive: ^4.0.2
   crypto: ^3.0.3 # MCP 包 sha256 校验
+
+  # ---- 浏览器内核/可见浏览器套件（2026-12-18 dsh 部署服务）----
+  # browser_webview 0.0.3：封装 flutter_inappwebview 6.1.5 的成品浏览器 UI，
+  #   EnhancedInAppBrowser.open(context, url) 打开带 token 的 dsh Web UI ——
+  #   内核自动跟随 303 下发 Set-Cookie，无需手动注入。
+  #   dart sdk ^3.11.4（二代 Dart 3.14 满足）。
+  browser_webview: ^0.0.3
 
   # ---- JS 插件引擎（AI use_skill 技能，纯 Dart 全平台通用）----
   # 演进：flutter_js（Kotlin JVM target 编译失败）→ jsf（Windows arm64 无 DLL）

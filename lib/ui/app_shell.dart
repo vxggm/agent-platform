@@ -57,6 +57,7 @@ enum AppRoute {
   downloadEnv('下载环境'),
   builtinService('内置服务'),
   deviceLink('设备互联'),
+  dshDeploy('部署服务'),
   migration('数据迁移'),
   log('运行日志'),
   about('关于');
