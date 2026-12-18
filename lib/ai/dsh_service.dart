@@ -20,6 +20,7 @@ import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../agent/distro_manager.dart';
@@ -232,12 +233,15 @@ class DshService {
   static Future<void> _unzipStore(File archive, String dest) async {
     final bytes = await archive.readAsBytes();
     final arc = ZipDecoder().decodeBytes(bytes);
-    final destCanon = Directory(dest).resolveSymbolicLinksSync();
+    // 【2026-12-19 修】不能用 Directory(dest).resolveSymbolicLinksSync()：
+    //   解压目标目录此时还不存在 → FileSystemException errno=2（真机实测）。
+    //   用纯路径规范化即可做 Zip-Slip 防护，不依赖目录存在。
+    final destCanon = p.normalize(p.absolute(dest));
     for (final file in arc.files) {
       final name = file.name;
       final out = File('$dest/$name');
-      final canon = out.absolute.path;
-      if (!canon.startsWith(destCanon)) {
+      final canon = p.normalize(p.absolute(out.path));
+      if (!canon.startsWith(destCanon + p.separator) && canon != destCanon) {
         _emit('[dsh] 跳过越界条目 $name');
         continue;
       }
