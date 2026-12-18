@@ -5,6 +5,7 @@
 //   · AI 配置页可填 key（绝不硬编码）
 //   · 首次启动若没配 key，对话页提示去配置
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io' show Directory;
 import 'dart:ui';
 import 'package:flutter/foundation.dart'
@@ -1738,6 +1739,8 @@ onSaved: (cfg) {
               onOpenTerminal: () => _pushRoute(AppRoute.terminal),
               onOpenReverse: () => _pushRoute(AppRoute.files),
               onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
+              // dsh 依赖 proot 沙箱，仅 Android arm64 有对应离线包；桌面/32位隐藏入口。
+              showDeploy: !kIsWeb && Abi.current() == Abi.androidArm64,
               onOpenProfile: () => _pushRoute(AppRoute.profile),
               onOpenAllSessions: openSidebar,
             );

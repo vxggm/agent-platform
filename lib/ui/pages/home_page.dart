@@ -32,6 +32,7 @@ class HomePage extends StatefulWidget {
     this.onOpenDeploy,
     this.onOpenProfile,
     this.onOpenAllSessions,
+    this.showDeploy = true,
   });
 
   final String userName;
@@ -47,6 +48,9 @@ class HomePage extends StatefulWidget {
   final VoidCallback? onOpenTerminal;
   final VoidCallback? onOpenReverse;
   final VoidCallback? onOpenDeploy;
+
+  /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
+  final bool showDeploy;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onOpenAllSessions;
 
@@ -282,15 +286,17 @@ class _HomePageState extends State<HomePage> {
             onTap: widget.onOpenReverse,
           ),
         ),
-        const SizedBox(width: QSpace.md),
-        Expanded(
-          child: _actionTile(
-            icon: Icons.cloud_upload_outlined,
-            label: '部署',
-            color: AColors.amber,
-            onTap: widget.onOpenDeploy,
+        if (widget.showDeploy) ...[
+          const SizedBox(width: QSpace.md),
+          Expanded(
+            child: _actionTile(
+              icon: Icons.cloud_upload_outlined,
+              label: '部署',
+              color: AColors.amber,
+              onTap: widget.onOpenDeploy,
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
