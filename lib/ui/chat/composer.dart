@@ -104,11 +104,30 @@ class AgentComposer extends StatefulWidget {
   State<AgentComposer> createState() => _AgentComposerState();
 }
 
-class _AgentComposerState extends State<AgentComposer> {
+class _AgentComposerState extends State<AgentComposer> with WidgetsBindingObserver {
   final _focusNode = FocusNode();
   final _modelPillKey = GlobalKey();
   final _attachKey = GlobalKey();
   bool _focused = false;
+
+  /// 供外部（消息列表点击）调用：取消输入焦点、收起键盘。
+  void unfocusInput() {
+    if (_focusNode.hasFocus) _focusNode.unfocus();
+    FocusScope.of(context).unfocus();
+  }
+
+  /// 【2026-12-18】进后台自动取消焦点：
+  ///   打开 apk 时输入框还留着光标 → 系统立刻拉起输入法。
+  ///   监听 lifecycle，paused/hidden/inactive（切后台、锁屏、切 app）时
+  ///   unfocus，回到前台就不会自动弹键盘。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive) {
+      unfocusInput();
+    }
+  }
 
   Rect _anchorOf(GlobalKey key) {
     final ro = key.currentContext?.findRenderObject();
@@ -145,6 +164,7 @@ class _AgentComposerState extends State<AgentComposer> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _focusNode.addListener(() {
       if (_focused != _focusNode.hasFocus) {
         setState(() => _focused = _focusNode.hasFocus);
@@ -163,6 +183,7 @@ class _AgentComposerState extends State<AgentComposer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _focusNode.dispose();
     super.dispose();
   }

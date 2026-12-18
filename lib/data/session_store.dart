@@ -605,24 +605,93 @@ class SessionStore {
   // ---------------- 索引 ----------------
 
   /// 读会话索引。按 updatedAt 倒序（最近的在前）。
+  ///
+  /// 【2026-12-18 修复：侧栏漏对话】
+  ///   旧实现只读 index.json 一个文件。但会话真正落盘在 sessions/<id>/meta.json，
+  ///   index.json 靠 upsertMeta 维护——只要哪条写入路径漏了 upsert、或并发写把索引
+  ///   覆盖回旧值，磁盘上 meta.json 还在，侧栏却读不到（重新打开也一样），而工作区
+  ///   管理页的 _sessionTitleOf 直接读 meta.json 所以还看得见。
+  ///   现在改为「索引 + 磁盘 meta.json」双源合并：扫描 sessions/*/meta.json，
+  ///   同一 id 以磁盘 meta.json 为准（它是落盘事实），索引里独有的条目也保留。
+  ///   这样任何漏写索引的会话都会自动回到侧栏，且顺手把合并结果写回索引自愈。
   static Future<List<SessionMeta>> list() async {
+    // id -> meta。先放索引里的（保留 preview/messageCount/customWorkspace 等富字段）。
+    final byId = <String, SessionMeta>{};
     try {
       final f = await _indexFile();
-      if (!await f.exists()) return const [];
-      final raw = await f.readAsString();
-      if (raw.trim().isEmpty) return const [];
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      final out = <SessionMeta>[];
-      for (final e in decoded) {
-        if (e is Map) out.add(SessionMeta.fromJson(Map<String, dynamic>.from(e)));
+      if (await f.exists()) {
+        final raw = await f.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) {
+            for (final e in decoded) {
+              if (e is Map) {
+                final m = SessionMeta.fromJson(Map<String, dynamic>.from(e));
+                if (m.id.isNotEmpty) byId[m.id] = m;
+              }
+            }
+          }
+        }
       }
-      out.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      return out;
     } catch (_) {
-      // 索引坏了就当空，绝不让启动失败
-      return const [];
+      // 索引坏了不影响：下面还会扫磁盘
     }
+
+    // 再扫磁盘 sessions/*/meta.json —— 索引漏写的会话在这里捞回来。
+    // 磁盘 meta.json 是落盘事实，同名 id 用它覆盖（至少更新标题/时间/id）。
+    // 保留索引里已有的 preview/messageCount/customWorkspace（meta.json 没有这些字段）。
+    var diskChanged = false;
+    try {
+      final dir = await _dir();
+      await for (final e in dir.list(followLinks: false)) {
+        if (e is! Directory) continue;
+        final metaFile = File('${e.path}/meta.json');
+        if (!await metaFile.exists()) continue;
+        try {
+          final raw = await metaFile.readAsString();
+          if (raw.trim().isEmpty) continue;
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map) continue;
+          final diskId = (decoded['id'] as String?) ?? e.path.split('/').last;
+          if (diskId.isEmpty) continue;
+          final updateMs = decoded['updateAt'];
+          final diskUpdated = updateMs is int
+              ? DateTime.fromMillisecondsSinceEpoch(updateMs)
+              : (byId[diskId]?.updatedAt ?? DateTime.now());
+          final existing = byId[diskId];
+          final title = (decoded['title'] as String?) ?? existing?.title ?? '新对话';
+          if (existing == null) {
+            byId[diskId] = SessionMeta(
+              id: diskId,
+              title: title,
+              updatedAt: diskUpdated,
+              preview: '',
+              customWorkspace: existing?.customWorkspace ?? '',
+            );
+            diskChanged = true;
+          } else if (existing.title != title || existing.updatedAt != diskUpdated) {
+            // 磁盘才是事实：标题/时间以 meta.json 为准，富字段不变
+            byId[diskId] = existing.copyWith(title: title, updatedAt: diskUpdated);
+            diskChanged = true;
+          }
+        } catch (_) {
+          // 单个 meta.json 坏了跳过，不影响其它会话
+        }
+      }
+    } catch (_) {
+      // 目录扫描失败就退回索引结果
+    }
+
+    final out = byId.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+    // 发现磁盘有索引没有的会话：写回索引自愈（下次启动也一致）。
+    if (diskChanged) {
+      try {
+        await saveIndex(out);
+      } catch (_) {}
+    }
+    return out;
   }
 
   /// 写回整份索引。

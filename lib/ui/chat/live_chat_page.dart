@@ -105,8 +105,25 @@ class LiveChatPage extends StatefulWidget {
   State<LiveChatPage> createState() => _LiveChatPageState();
 }
 
-class _LiveChatPageState extends State<LiveChatPage> {
+class _LiveChatPageState extends State<LiveChatPage>
+    with WidgetsBindingObserver {
   final _inputCtrl = TextEditingController();
+
+  /// 点击输入框以外（消息列表/空白区）时取消焦点、收起键盘。
+  void _unfocusInput() {
+    final scope = FocusScope.of(context);
+    if (scope.hasFocus) scope.unfocus();
+  }
+
+  /// 进后台时同样取消焦点，避免回到前台自动弹输入法。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive) {
+      _unfocusInput();
+    }
+  }
 
   /// 是否在气泡下方显示消息时间戳。
   ///
@@ -158,6 +175,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
       }
     });
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
     _lastCount = widget.controller.messages.length;
@@ -207,6 +225,7 @@ class _LiveChatPageState extends State<LiveChatPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onChanged);
     _scroll.removeListener(_onScroll);
     _inputCtrl.dispose();
@@ -800,8 +819,13 @@ class _LiveChatPageState extends State<LiveChatPage> {
             Positioned.fill(child: widget.background!),
           Column(
             children: [
+              // 【2026-12-18】点击消息列表/空白区取消输入框焦点、收起键盘。
+              //   Listener 只监听 pointer down，不拦截子 Widget 的点击/滚动。
               Expanded(
-                child: messages.isEmpty
+                child: Listener(
+                  onPointerDown: (_) => _unfocusInput(),
+                  behavior: HitTestBehavior.translucent,
+                  child: messages.isEmpty
                     ? _emptyState()
                     // ============================================================
                     // 顶部渐隐（抄袭原版 AgentChatMessages.kt:110-128 的规格）

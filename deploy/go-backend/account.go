@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,17 @@ import (
 
 var reUsername = regexp.MustCompile(`^[\p{Han}A-Za-z0-9_]{3,16}$`)
 var reEmail = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+// parseDBTime 兼容两种格式：
+//   1) parseTime=True 时 Scan 到 string 得到 RFC3339 "2026-12-17T14:45:13Z"
+//   2) 旧格式 "2026-12-17 14:45:13"
+// 解析失败返回零值，调用方需据此判定。
+func parseDBTime(s string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Parse("2006-01-02 15:04:05", s)
+}
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -112,8 +124,8 @@ func handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, "请先获取邮箱验证码", nil)
 		return
 	}
-	exp, _ := time.Parse("2006-01-02 15:04:05", expireAt)
-	if exp.Before(time.Now()) {
+	exp, perr := parseDBTime(expireAt)
+	if perr != nil || exp.Before(time.Now()) {
 		writeJSON(w, 400, "验证码已过期，请重新发送", nil)
 		return
 	}
@@ -200,7 +212,7 @@ func handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, "成功", map[string]interface{}{"active_count": c})
 }
 
-// sendMail 用 net/smtp 标准库发 QQ 邮箱（STARTTLS 587）
+// sendMail 用 net/smtp 标准库发 163 邮箱（隐式 SSL 465）
 func sendMail(to, subject, html, alt string) error {
 	addr := fmt.Sprintf("%s:%d", smtpHost, smtpPort)
 	msg := "From: " + smtpUser + "\r\n" +
@@ -210,14 +222,17 @@ func sendMail(to, subject, html, alt string) error {
 		"Content-Type: text/html; charset=UTF-8\r\n" +
 		"\r\n" + html
 	auth := smtp.PlainAuth("", smtpUser, smtpPass, smtpHost)
-	c, err := smtp.Dial(addr)
+	// 163 用 465 隐式 SSL：直接 tls.Dial，不走 STARTTLS
+	conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: smtpHost, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	if err = c.StartTLS(nil); err != nil {
+	c, err := smtp.NewClient(conn, smtpHost)
+	if err != nil {
+		conn.Close()
 		return err
 	}
+	defer c.Close()
 	if err = c.Auth(auth); err != nil {
 		return err
 	}
@@ -339,8 +354,8 @@ func handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		var id int
 		var realCode, expireAt string
 		err := db.QueryRow("SELECT id,code,expire_at FROM verify_codes WHERE email=? ORDER BY id DESC LIMIT 1", email).Scan(&id, &realCode, &expireAt)
-		exp, _ := time.Parse("2006-01-02 15:04:05", expireAt)
-		if err != nil || exp.Before(time.Now()) || !strings.EqualFold(code, realCode) {
+		exp, perr := parseDBTime(expireAt)
+		if err != nil || perr != nil || exp.Before(time.Now()) || !strings.EqualFold(code, realCode) {
 			writeJSON(w, 400, "验证码错误或已过期", nil)
 			return
 		}

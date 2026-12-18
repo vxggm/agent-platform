@@ -36,10 +36,10 @@ const (
 	tokenTTLDays = 30
 	codeTTL      = 600
 	codeCooldown = 60
-	smtpHost     = "smtp.qq.com"
-	smtpPort     = 587
-	smtpUser     = "3946143126@qq.com"
-	smtpPass     = "vxezczhhquzycbfb"
+	smtpHost     = "smtp.163.com"
+	smtpPort     = 465
+	smtpUser     = "nb6661145145666nb@163.com"
+	smtpPass     = "KAvHufxdDKFGzjVe"
 	senderName   = "Agent Workspace"
 	appName      = "Agent Workspace"
 	uploadRoot   = "/var/www/agent-backend/api/uploads"
