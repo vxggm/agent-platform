@@ -152,7 +152,16 @@ class DshService {
       if (File('${nested.path}/bin/node').existsSync()) {
         _emit('[dsh] 检测到嵌套目录 opt/dshenv/dshenv，就地迁移…');
         await for (final e in nested.list()) {
-          await e.rename('$root/${e.path.split('/').last}');
+          final name = e.path.split('/').last;
+          final target = '$root/$name';
+          if (FileSystemEntity.typeSync(target) != FileSystemEntityType.notFound) {
+            if (Directory(target).existsSync()) {
+              await Directory(target).delete(recursive: true);
+            } else {
+              await File(target).delete();
+            }
+          }
+          await e.rename(target);
         }
         nested.deleteSync(recursive: true);
         _emit('[dsh] 迁移完成');
@@ -193,7 +202,7 @@ class DshService {
 
         onProgress?.call(to + 1, '解压 $label（2.3万文件，约 1-2 分钟）…');
         // zip 内根是 dshenv/，解到 opt/ 下 → opt/dshenv/bin/node（不是 opt/dshenv/dshenv/）
-        final optDir = root.parent.path;
+        final optDir = Directory(root).parent.path;
         _emit('[dsh] 解压 $label → $optDir（原生流式解压，请稍候）');
         await _unzipStore(file, optDir);
       }
