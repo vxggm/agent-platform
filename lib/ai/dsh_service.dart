@@ -145,6 +145,19 @@ class DshService {
 
     try {
       final root = await _envRoot();
+
+      // 【就地迁移】zip 内根是 dshenv/，上一版误解到 root 里形成
+      //   opt/dshenv/dshenv/bin/node，这里上移一层，老用户不必重下 850MB。
+      final nested = Directory('$root/dshenv');
+      if (File('${nested.path}/bin/node').existsSync()) {
+        _emit('[dsh] 检测到嵌套目录 opt/dshenv/dshenv，就地迁移…');
+        await for (final e in nested.list()) {
+          await e.rename('$root/${e.path.split('/').last}');
+        }
+        nested.deleteSync(recursive: true);
+        _emit('[dsh] 迁移完成');
+      }
+
       final cache = await getTemporaryDirectory();
       final p1 = File('${cache.path}/dshenv-part1.zip');
       final p2 = File('${cache.path}/dshenv-part2.zip');
@@ -179,8 +192,10 @@ class DshService {
         _emit('[dsh] $label SHA256 通过（${file.lengthSync()} B）');
 
         onProgress?.call(to + 1, '解压 $label（2.3万文件，约 1-2 分钟）…');
-        _emit('[dsh] 解压 $label → $root（原生流式解压，请稍候）');
-        await _unzipStore(file, root);
+        // zip 内根是 dshenv/，解到 opt/ 下 → opt/dshenv/bin/node（不是 opt/dshenv/dshenv/）
+        final optDir = root.parent.path;
+        _emit('[dsh] 解压 $label → $optDir（原生流式解压，请稍候）');
+        await _unzipStore(file, optDir);
       }
 
       // 补执行位（解压常丢 x 位；Dart 没有 setPermissionsSync，走 /system/bin/chmod）
