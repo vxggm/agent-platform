@@ -245,17 +245,9 @@ class DshService {
 
   /// 流式 SHA-256：边读边算，不把 484MB 整读进内存（真机 OOM 根因之一）。
   static Future<String> _sha256File(File f) async {
-    // crypto 的 sha256.convert 只吃完整 List<int>；这里用 Digest 逐个 chunk 累加：
-    // 每块转成 Digest 再合并不现实，改用 crypto 的 startChunkedConversion + Sink<Digest>。
-    final sink = _DigestSink();
-    final converter = sha256.startChunkedConversion(sink);
-    await for (final chunk in f.openRead()) {
-      converter.add(chunk);
-    }
-    converter.close();
-    return sink.digest!
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
+    // sha256.bind(stream) 直接流式算完返回 Digest，一行搞定，零整读。
+    final digest = await sha256.bind(f.openRead()).first;
+    return digest.toString(); // crypto Digest.toString() = 小写 hex
   }
 
   /// 启动 dsh（走 init-sandbox.sh 进 proot）。
@@ -349,13 +341,4 @@ class DshService {
     _startupUrl = null;
     return true;
   }
-}
-
-/// 接收 sha256.startChunkedConversion 的最终 Digest（crypto 的接口要求 Sink<Digest>）。
-class _DigestSink implements Sink<Digest> {
-  Digest? digest;
-  @override
-  void add(Digest data) => digest = data;
-  @override
-  void close() {}
 }
