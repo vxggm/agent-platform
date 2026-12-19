@@ -13,7 +13,8 @@ class BrowserPage extends StatefulWidget {
   /// 可选初始 URL（dsh 带 token 链接也走这里；为空则显示默认首页）。
   final String? initialUrl;
 
-  static const String defaultHome = 'https://www.baidu.com';
+  /// 默认首页 = 内置应用名 + 搜索框（必应搜索），来自汉化浏览器包。
+  static String get defaultHome => homeDataUrl();
 
   @override
   State<BrowserPage> createState() => _BrowserPageState();

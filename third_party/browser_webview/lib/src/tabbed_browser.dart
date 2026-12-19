@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'enhanced_browser.dart' show homeDataUrl;
 
 class WebTab {
   final String id;
@@ -19,9 +20,9 @@ class WebTab {
 class TabbedBrowser extends StatefulWidget {
   final String initialUrl;
 
-  const TabbedBrowser({super.key, this.initialUrl = 'https://google.com'});
+  const TabbedBrowser({super.key, this.initialUrl = ''});
 
-  static Future<void> open(BuildContext context, {String initialUrl = 'https://google.com'}) async {
+  static Future<void> open(BuildContext context, {String initialUrl = ''}) async {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (context) => TabbedBrowser(initialUrl: initialUrl)),
     );
@@ -42,11 +43,12 @@ class _TabbedBrowserState extends State<TabbedBrowser> {
   }
 
   void _addNewTab(String url) {
+    final actual = url.isEmpty ? homeDataUrl() : url;
     setState(() {
       final newTab = WebTab(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
-        initialUrl: url,
-        currentUrl: url,
+        initialUrl: actual,
+        currentUrl: actual,
       );
       _tabs.add(newTab);
       _activeTabIndex = _tabs.length - 1;
@@ -99,7 +101,7 @@ class _TabbedBrowserState extends State<TabbedBrowser> {
           ),
           IconButton(
             icon: const Icon(Icons.add),
-            onPressed: () => _addNewTab('https://google.com'),
+            onPressed: () => _addNewTab(homeDataUrl()),
           ),
         ],
       ),
@@ -140,7 +142,7 @@ class _TabbedBrowserState extends State<TabbedBrowser> {
                   const Text('标签页', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   TextButton(
                     onPressed: () {
-                      _addNewTab('https://google.com');
+                      _addNewTab(homeDataUrl());
                       Navigator.pop(context);
                     },
                     child: const Text('新建标签'),

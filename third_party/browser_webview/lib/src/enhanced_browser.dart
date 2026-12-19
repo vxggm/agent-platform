@@ -3,6 +3,39 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
+import 'dart:convert' show base64Encode, utf8;
+
+/// 内置首页：应用名 + 搜索框，搜索走必应（data URL，零网络依赖）。
+const String kBingSearchPrefix = 'https://www.bing.com/search?q=';
+const String kHomeUrl = 'data:text/html;base64,';
+final String kHomePageHtml = '''
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cocoon 浏览器</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:linear-gradient(160deg,#f7f9fc,#eef2f8);color:#1f2430}
+.brand{font-size:30px;font-weight:700;letter-spacing:.5px;margin-bottom:6px}
+.brand small{display:block;font-size:12px;font-weight:500;color:#8b94a7;letter-spacing:2px;margin-top:4px}
+form{width:86%;max-width:520px;margin-top:26px;display:flex;box-shadow:0 6px 22px rgba(30,50,90,.12);border-radius:26px;overflow:hidden;background:#fff;border:1px solid #e3e8f0}
+input{flex:1;border:0;outline:0;padding:14px 18px;font-size:15px;background:transparent}
+button{border:0;background:#4f7cff;color:#fff;font-size:15px;padding:0 20px;cursor:pointer}
+.hint{margin-top:16px;font-size:12px;color:#98a2b5}
+</style></head><body>
+<div class="brand">Cocoon<small>AI BROWSER</small></div>
+<form onSubmit="go(event)">
+<input id="q" type="search" placeholder="搜索或输入网址" autocomplete="off" autofocus>
+<button type="submit">搜索</button>
+</form>
+<div class="hint">搜索由 必应 Bing 提供 · 支持直接输入网址</div>
+<script>
+function go(e){e.preventDefault();var v=document.getElementById('q').value.trim();if(!v)return;
+if(v.indexOf('://')>=0||v.indexOf('.')>=0&&v.indexOf(' ') < 0){location.href=(v.indexOf('://')>=0?v:'https://'+v);}
+else{location.href='$kBingSearchPrefix'+encodeURIComponent(v);}}
+</script></body></html>
+''';
+String homeDataUrl() =>
+    kHomeUrl + base64Encode(utf8.encode(kHomePageHtml));
 
 /// Enhanced In-App Browser with real browser-like features
 class EnhancedInAppBrowser {
@@ -731,10 +764,10 @@ class _EnhancedBrowserScreenState extends State<_EnhancedBrowserScreen>
             isDark: isDark,
           ),
 
-          // Home button
+          // Home button（自定义首页：应用名 + 搜索框，必应搜索）
           _buildNavButton(
             icon: Icons.home_outlined,
-            onPressed: () => _navigateToUrl('https://www.google.com'),
+            onPressed: () => _navigateToUrl(homeDataUrl()),
             isDark: isDark,
           ),
 
@@ -861,8 +894,8 @@ class _EnhancedBrowserScreenState extends State<_EnhancedBrowserScreen>
       if (url.contains('.') && !url.contains(' ')) {
         url = 'https://$url';
       } else {
-        // Treat as search query
-        url = 'https://www.google.com/search?q=${Uri.encodeComponent(url)}';
+        // Treat as search query（必应）
+        url = '$kBingSearchPrefix${Uri.encodeComponent(url)}';
       }
     }
 
@@ -932,9 +965,11 @@ class _EnhancedBrowserScreenState extends State<_EnhancedBrowserScreen>
   }
 
   String _extractDomainFromUrl(String url) {
+    // 内置首页（data URL）显示友好名，不露 base64 长串。
+    if (url.startsWith('data:')) return 'Cocoon 首页';
     try {
       final uri = Uri.parse(url);
-      return uri.host;
+      return uri.host.isEmpty ? url : uri.host;
     } catch (e) {
       return url;
     }
