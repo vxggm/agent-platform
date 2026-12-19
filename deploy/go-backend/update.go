@@ -44,7 +44,7 @@ func ensureUpdateSchema() {
 			sha256 VARCHAR(80) NOT NULL DEFAULT '',
 			size BIGINT NOT NULL DEFAULT 0,
 			notes TEXT NOT NULL,
-			force TINYINT NOT NULL DEFAULT 0,
+			force_update TINYINT NOT NULL DEFAULT 0,
 			published TINYINT NOT NULL DEFAULT 1,
 			published_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE KEY uk_platform_code (platform, version_code)
@@ -71,7 +71,7 @@ func handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 		platform = "android"
 	}
 	var rel Release
-	err := db.QueryRow(`SELECT id, platform, version, version_code, url, sha256, size, notes, force, published, published_at
+	err := db.QueryRow(`SELECT id, platform, version, version_code, url, sha256, size, notes, force_update, published, published_at
 		FROM app_release WHERE platform=? AND published=1 ORDER BY version_code DESC LIMIT 1`, platform).
 		Scan(&rel.ID, &rel.Platform, &rel.Version, &rel.VersionCode, &rel.URL, &rel.SHA256,
 			&rel.Size, &rel.Notes, &rel.Force, &rel.Published, &rel.PublishedAt)
