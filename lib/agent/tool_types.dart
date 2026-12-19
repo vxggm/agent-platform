@@ -95,15 +95,28 @@ class ToolResult {
     required this.id,
     required this.name,
     required this.content,
+    this.imageDataUrl,
   });
 
   final String id;
   final String name;
   final String content;
 
+  /// 【2026-12-19】可选：工具返回图片（view_image），OpenAI 回灌成多模态 content。
+  /// 形如 data:image/png;base64,xxx
+  final String? imageDataUrl;
+
   Map<String, dynamic> toOpenAiJson() => {
         'role': 'tool',
         'tool_call_id': id,
-        'content': content,
+        'content': imageDataUrl == null
+            ? content
+            : [
+                {'type': 'text', 'text': content},
+                {
+                  'type': 'image_url',
+                  'image_url': {'url': imageDataUrl},
+                },
+              ],
       };
 }

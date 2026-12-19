@@ -27,7 +27,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../ai/models.dart';
+import '../../ai/agent_attachment.dart';
 import '../../theme/theme_store.dart';
+import 'agent_attachment_strip.dart';
+import 'ask_user_sheet.dart';
 import 'chain_of_thought.dart';
 import 'chat_image_cache.dart';
 import 'tool_call_step.dart';
@@ -182,6 +185,19 @@ class _LiveChatPageState extends State<LiveChatPage>
     // 【2026-12-19】桌面快捷方式「拍照问 AI」：走加号相机同一链路。
     widget.controller.onTakePhotoRequested = () =>
         _pickImage(source: ImageSource.camera);
+    // 【2026-12-19】ask_user：AI 弹选项卡片，用户选完回灌 tool result。
+    widget.controller.onAskUser = (args) async {
+      final q = '${args['question'] ?? '请选择'}';
+      final rawOpts = args['options'];
+      final opts = (rawOpts is List)
+          ? rawOpts.map((e) => '$e').toList()
+          : <String>[];
+      final multiple = args['multiple'] == true;
+      if (opts.isEmpty) return '{"answer":"（AI 未提供选项）"}';
+      if (!mounted) return '{"answer":"（界面已关闭）"}';
+      return showAskUserSheet(context,
+          question: q, options: opts, multiple: multiple);
+    };
     _scroll.addListener(_onScroll);
     _lastCount = widget.controller.messages.length;
     // 【照一代 didInitialScroll 一次性贴底】
@@ -1230,6 +1246,12 @@ class _MsgBlockImage extends _MsgBlock {
   final ImagePart part;
 }
 
+/// AI 发的宿主附件（图片缩略图 / 文件芯片，在对话结尾）。
+class _MsgBlockAttachment extends _MsgBlock {
+  const _MsgBlockAttachment(this.attachments);
+  final List<AgentAttachment> attachments;
+}
+
 /// 系统提示条两侧的细横线（居中提示条的装饰件）。
 ///
 /// 用 Container 画一条 1px 的半透明线，而不是 Divider：
@@ -1341,13 +1363,18 @@ class _MessageRow extends StatelessWidget {
         // 图片独立成块（一代 Media 瓦片）
         out.add(_MsgBlockImage(part));
       } else if (part is TextPart) {
-        // 文本：单独成块（一代 else 分支）
-        final cleaned = stripProtocolWrappers(part.text);
-        if (cleaned.trim().isEmpty) continue;
-        out.add(_MsgBlockText(cleaned));
+        // 文本：剥掉 AI 附件标记（标记在结尾显示成附件卡）
+        final cleaned = stripProtocolWrappers(AgentAttachments.strip(part.text));
+        if (cleaned.trim().isNotEmpty) out.add(_MsgBlockText(cleaned));
       }
       // 其它 part（DocumentPart 等）暂不渲染，保持与旧行为一致
     }
+    // 【AI 附件】从所有 TextPart 里汇总 <attachment> 标记，放对话结尾统一渲染
+    final atts = <AgentAttachment>[];
+    for (final p in parts) {
+      if (p is TextPart) atts.addAll(AgentAttachments.parse(p.text));
+    }
+    if (atts.isNotEmpty) out.add(_MsgBlockAttachment(atts));
     return out;
   }
 
@@ -1538,6 +1565,10 @@ class _MessageRow extends StatelessWidget {
                   imageProvider: ChatImageCache.provider(part.url),
                   onTap: () {},
                 ),
+              ),
+            _MsgBlockAttachment(:final attachments) => Padding(
+                padding: const EdgeInsets.only(bottom: 4, top: 2),
+                child: AgentAttachmentStrip(attachments: attachments),
               ),
             _MsgBlockText(:final text) => Padding(
                 padding: const EdgeInsets.only(bottom: 4),

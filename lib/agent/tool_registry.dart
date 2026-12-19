@@ -22,6 +22,7 @@
 //   Web 端 = 纯对话客户端（浏览对话/论坛/账号），Agent 工具层
 //   全部关闭：无终端、无文件系统写、无 proot。不硬凑假实现。
 import 'package:flutter/services.dart';
+import 'dart:convert' show base64Encode;
 import 'dart:io' show File, Directory, Platform;
 
 import 'package:flutter/foundation.dart';
@@ -84,10 +85,16 @@ class ToolRegistry {
     this.onManageMarketApp,
     this.onPublishApp,
     this.chatManager,
+    this.onAskUser,
     SystemOps? systemOps,
     BrowserDriver? browserDriver,
   })  : _systemOps = systemOps ?? SystemOps.instance,
         _browser = BrowserAutomation(browserDriver ?? createBrowserDriver());
+
+  /// 【2026-12-19】AI 向用户发起选项询问：args={question, options:[...], multiple?}
+  ///   返回用户选择的 JSON 字符串（作为 tool result 回灌给模型）。
+  ///   由 LiveChatPage 注入 UI 实现，null 时返回错误提示。
+  Future<String> Function(Map<String, dynamic> args)? onAskUser;
 
   /// 【2026-12-09】聊天管理桥（main.dart 注入）。
   ///   null = 不暴露聊天管理工具（Web / 未注入时）。
@@ -191,6 +198,8 @@ class ToolRegistry {
       _specListFiles,
       _specGrepCode,
       _specPlan,
+      _specAskUser,
+      _specViewImage,
       // 【2026-12-11】多系统管理：AI 可列/加/删系统、设默认系统。
       _specListSystems,
       _specAddSystem,
@@ -309,6 +318,17 @@ class ToolRegistry {
             name: call.name,
             content: _planOp(a),
           );
+        case 'ask_user':
+          final cb = onAskUser;
+          return ToolResult(
+            id: call.id,
+            name: call.name,
+            content: cb == null
+                ? '错误：当前客户端不支持 ask_user 交互'
+                : await cb(a),
+          );
+        case 'view_image':
+          return await _viewImage(a, call);
         // 【2026-12-11】多系统管理工具
         case 'list_systems':
           return ToolResult(
@@ -1365,7 +1385,27 @@ case 'manage_mcp':
         'Use it to explore the workspace before reading files.',
     '{"type":"object","properties":{"path":{"type":"string"}}}',
   );
-static const _specPlan = ToolSpec(
+/// 【2026-12-19】AI 向用户发起选项询问（像一代 ask_user）。
+  /// 【2026-12-19】AI 主动识图：用宿主绝对路径指定图片，客户端以用户发图逻辑发给 AI。
+  static const _specViewImage = ToolSpec(
+    'view_image',
+    'View/analyze an image at a HOST absolute path. The image is sent to you '
+    'exactly like a user-uploaded image so you can see it. Only /storage/emulated/0/ paths are accepted.',
+    '{"type":"object","properties":{"path":{"type":"string"}},'
+    '"required":["path"]}',
+  );
+
+  static const _specAskUser = ToolSpec(
+    'ask_user',
+    'Ask the user a multiple-choice question and WAIT for their answer. '
+    'Use when you need the user to pick an option before proceeding. '
+    'Returns the selected option(s) as JSON.',
+    '{"type":"object","properties":{"question":{"type":"string"},'
+    '"options":{"type":"array","items":{"type":"string"}},'
+    '"multiple":{"type":"boolean"}},"required":["question","options"]}',
+  );
+
+ static const _specPlan = ToolSpec(
     'plan',
     'Optional task planning tool. Use it WHENEVER you take on a multi-step '
         'task: 1) BEFORE starting, call action=set with 3-7 concise items; '
@@ -1750,4 +1790,47 @@ static const _specPlan = ToolSpec(
     ToolSpec('browser_network_requests', 'Get captured network requests.',
         '{"type":"object","properties":{}}'),
   ];
+
+  /// 【2026-12-19】AI 主动识图：读宿主绝对路径图片 → base64 data URL，
+  /// 通过 ToolResult.imageDataUrl 回灌，让模型像看用户上传图一样看到它。
+  Future<ToolResult> _viewImage(Map<String, dynamic> a, ToolCall call) async {
+    final p = '${a['path'] ?? ''}'.trim();
+    if (p.isEmpty) {
+      return ToolResult(id: call.id, name: call.name,
+          content: '错误：缺少 path 参数');
+    }
+    if (!(p.startsWith('/storage/emulated/0/') || p.startsWith('/sdcard/'))) {
+      return ToolResult(id: call.id, name: call.name,
+          content: '错误：只支持宿主层路径（/storage/emulated/0/...），收到 $p');
+    }
+    final file = File(p);
+    if (!await file.exists()) {
+      return ToolResult(id: call.id, name: call.name,
+          content: '错误：图片不存在 $p');
+    }
+    try {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 20 * 1048576) {
+        return ToolResult(id: call.id, name: call.name,
+            content: '错误：图片超过 20MB，无法发给模型');
+      }
+      final lower = p.toLowerCase();
+      String mime = 'image/jpeg';
+      if (lower.endsWith('.png')) mime = 'image/png';
+      else if (lower.endsWith('.gif')) mime = 'image/gif';
+      else if (lower.endsWith('.webp')) mime = 'image/webp';
+      else if (lower.endsWith('.bmp')) mime = 'image/bmp';
+      else if (lower.endsWith('.heic')) mime = 'image/heic';
+      final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      return ToolResult(
+        id: call.id,
+        name: call.name,
+        content: 'Image loaded from $p (${bytes.length} bytes). Analyze the attached image.',
+        imageDataUrl: dataUrl,
+      );
+    } catch (e) {
+      return ToolResult(id: call.id, name: call.name,
+          content: '读取图片失败：$e');
+    }
+  }
 }

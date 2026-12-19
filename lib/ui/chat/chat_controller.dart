@@ -22,6 +22,7 @@ import '../../agent/memory_store.dart';
 import '../../agent/tool_protocol.dart';
 import '../../agent/tool_registry.dart';
 import '../../ai/ai_client.dart';
+import '../../ai/agent_attachment.dart';
 import '../../ai/message_accumulator.dart';
 import '../../ai/context_compressor.dart';
 import '../../ai/title_generator.dart';
@@ -201,10 +202,13 @@ Future<void> bindWorkspace(String path) async {
   ///   现在只放全局恒定的工具链段（所有会话都一样），工作区信息改走
   ///   [_workspaceContextMessage] 补充消息。systemPrompt 稳定 → 缓存命中。
   ProviderConfig buildConfigWithWorkspace() {
+    final sections = <String>[];
     final toolchainSection = _toolchainPromptSection();
-    if (toolchainSection.isEmpty) return config;
+    if (toolchainSection.isNotEmpty) sections.add(toolchainSection);
+    sections.add(AgentAttachments.promptHint);
     final base = config.systemPrompt ?? '';
-    final merged = base.isEmpty ? toolchainSection : '$base\n\n$toolchainSection';
+    final extra = sections.join('\n\n');
+    final merged = base.isEmpty ? extra : '$base\n\n$extra';
     return config.copyWith(systemPrompt: merged);
   }
 
@@ -621,6 +625,10 @@ Rules:
     _agentRegistry = registry;
     // AI 调 plan 工具时刷新 UI（加号面板计划条数随之更新）。
     registry.onPlanChanged ??= notifyListeners;
+    // 【2026-12-19】ask_user：ToolRegistry 通过 controller 的回调弹 UI。
+    //   onAskUser 由 LiveChatPage 注册（有 context 才能弹 sheet）。
+    registry.onAskUser ??= (args) =>
+        onAskUser?.call(args) ?? Future.value('{"answer":"当前界面不支持询问"}');
   }
 
   /// 当前流式消息的累加器（用于中断时保留已收到的内容）。
@@ -702,6 +710,10 @@ Rules:
   /// 【2026-12-19】桌面快捷方式「拍照问 AI」：LiveChatPage 注册相机触发，
   /// main 收到 shortcut 后调用，走和加号相机完全一样的拍照链路。
   VoidCallback? onTakePhotoRequested;
+
+  /// 【2026-12-19】ask_user 工具 UI：LiveChatPage 注册，ToolRegistry 调用。
+  /// 返回用户选择的 JSON 字符串。
+  Future<String> Function(Map<String, dynamic> args)? onAskUser;
 
   /// 标记「标题已被用户手动设置」，之后 AI 不再覆盖。
   void lockTitle(String title) {
