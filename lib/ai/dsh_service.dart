@@ -165,6 +165,13 @@ class DshService {
         }
         nested.deleteSync(recursive: true);
         _emit('[dsh] 迁移完成');
+        // 【2026-12-19】迁移已把文件上移一层，重新检查：完整就跳过下载，
+        // 否则明明装好了还白下 850MB（真机实测踩坑）。
+        if (await installed()) {
+          _emit('[dsh] 迁移后运行环境已完整，跳过下载');
+          onProgress?.call(100, '迁移完成');
+          return true;
+        }
       }
 
       final cache = await getTemporaryDirectory();
