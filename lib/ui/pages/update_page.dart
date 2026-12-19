@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../data/app_log.dart';
 import '../../data/app_update_api.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class UpdatePage extends StatefulWidget {
