@@ -172,7 +172,7 @@ class _AskUserSheetState extends State<_AskUserSheet> {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => Navigator.pop(ctx, null),
+                      onPressed: () => Navigator.of(context).pop(null),
                       child: const Text('取消'),
                     ),
                   ),
@@ -181,7 +181,7 @@ class _AskUserSheetState extends State<_AskUserSheet> {
                     child: FilledButton(
                       onPressed: _sel.isEmpty
                           ? null
-                          : () => Navigator.pop(ctx, _sel.toList()),
+                          : () => Navigator.of(context).pop(_sel.toList()),
                       child: const Text('确定'),
                     ),
                   ),

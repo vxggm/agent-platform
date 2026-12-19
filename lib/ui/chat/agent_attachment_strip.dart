@@ -66,7 +66,7 @@ class _ImageThumb extends StatelessWidget {
                   fit: BoxFit.cover,
                   errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
                 )
-              : const Icon(Icons.broken_image_outlined, color: AColors.muted),
+              : Icon(Icons.broken_image_outlined, color: AColors.muted),
         ),
       ),
     );
