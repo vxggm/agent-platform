@@ -40,6 +40,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenDeviceLink,
     this.onOpenDeploy,
     this.showDeploy = false,
+    this.onOpenBrowser,
     this.version = '6.0.0',
   });
 
@@ -64,6 +65,7 @@ class SettingsPage extends StatefulWidget {
 
   /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
   final bool showDeploy;
+  final VoidCallback? onOpenBrowser;
   final String version;
 
   @override
@@ -92,6 +94,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenDeviceLink => widget.onOpenDeviceLink;
   VoidCallback? get onOpenDeploy => widget.onOpenDeploy;
   bool get showDeploy => widget.showDeploy;
+  VoidCallback? get onOpenBrowser => widget.onOpenBrowser;
 
   @override
   Widget build(BuildContext context) {
@@ -308,6 +311,21 @@ children: [
               ),
             ),
           ],
+          const SizedBox(height: 12),
+          QStaggeredIn(
+            index: 12,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: QSettingRow(
+                title: '浏览器',
+                subtitle: 'App 内网页浏览 · 多标签 · 全量汉化',
+                icon: Icons.public,
+                iconColor: AColors.accent,
+                showArrow: true,
+                onTap: onOpenBrowser,
+              ),
+            ),
+          ),
 
           // ---------------- 终端与沙箱 ----------------
           const QSectionTitle('终端与沙箱'),

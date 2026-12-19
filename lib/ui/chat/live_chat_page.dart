@@ -79,6 +79,7 @@ class LiveChatPage extends StatefulWidget {
     this.onOpenFiles,
     this.onOpenMemory,
     this.onOpenCharacterCards,
+    this.onOpenSharedBrowser,
     this.reasoningLabel = '中等',
     this.background,
   });
@@ -98,6 +99,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
+  final VoidCallback? onOpenSharedBrowser;
   final String reasoningLabel;
   final Widget? background;
 
@@ -500,6 +502,11 @@ class _LiveChatPageState extends State<LiveChatPage>
         onOpenCharacterCards: () {
           _closeTools();
           widget.onOpenCharacterCards?.call();
+        },
+        // 【2026-12-19】AI 浏览中：查看 AI 自动化共享的同一 WebView
+        onOpenSharedBrowser: () {
+          _closeTools();
+          widget.onOpenSharedBrowser?.call();
         },
         // 【2026-12-12】MCP工具：管理 AI 可调用的工具（颗粒化开关）。
         onOpenToolManager: () {

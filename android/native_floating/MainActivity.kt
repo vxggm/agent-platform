@@ -124,6 +124,13 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             "videoBackground", VideoBackgroundViewFactory()
         )
 
+        // 【2026-12-19】共享浏览器视图：把 AI 自动化的离屏 WebView reparent 到可见容器。
+        //   getter 里 ensureBrowser() 保证实例存在（AI 没渲染过也能打开空白页）。
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "sharedBrowser",
+            SharedBrowserViewFactory { ensureBrowser() },
+        )
+
         // ===== 2026-12-19 dsh store zip 流式解压（照一代 DshService.kt）=====
         // 为什么不用 Dart 的 ZipDecoder.decodeBytes：它把 484MB/2.3万文件全解进内存
         // → 手机 OOM 卡死。这里用 java.util.zip.ZipFile 逐条流式拷贝，零内存峰值。
@@ -417,6 +424,14 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/browser")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "currentUrl" -> browserMainThread.post {
+                        result.success(browserWebView?.url ?: "")
+                    }
+                    "hasPage" -> browserMainThread.post {
+                        val wv = browserWebView
+                        result.success(wv != null && wv.url != null &&
+                            wv.url !in listOf("", "about:blank"))
+                    }
                     "runJavaScript" -> {
                         val script = call.argument<String>("script") ?: ""
                         val returning = call.argument<Boolean>("returningResult") ?: false

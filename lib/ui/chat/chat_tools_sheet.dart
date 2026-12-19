@@ -40,6 +40,7 @@ class ChatToolsActions {
     this.onClearChat,
     this.onSearchMessages,
     this.onOpenFilesPage,
+    this.onOpenSharedBrowser,
     this.showTimestamp,
     this.onShowTimestampChanged,
   });
@@ -55,6 +56,7 @@ class ChatToolsActions {
   final String? workspaceLabel;
   final VoidCallback? onSearchMessages;
   final VoidCallback? onOpenFilesPage;
+  final VoidCallback? onOpenSharedBrowser;
   final bool? showTimestamp;
   final ValueChanged<bool>? onShowTimestampChanged;
   final VoidCallback? onClearChat;
@@ -237,6 +239,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
             action: a.onOpenPlan,
           ),
           // 【2026-12-09】终端控制入口已移到顶栏快捷按钮，加号面板不再重复。
+          _menuRow(
+            index: 3,
+            icon: Icons.public,
+            title: 'AI 浏览中',
+            subtitle: '查看 AI 自动化正在渲染的页面 · 与 AI 共享同一画面',
+            trailingChevron: a.onOpenSharedBrowser != null,
+            action: a.onOpenSharedBrowser,
+          ),
           _menuRow(
             index: 4,
             icon: Icons.psychology_outlined,

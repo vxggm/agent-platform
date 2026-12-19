@@ -679,6 +679,17 @@ def patch_floating(root: pathlib.Path) -> None:
         dst.write_text(text3, encoding="utf-8")
         print(f"  VideoBackgroundView.kt → {pkg_name3}")
 
+    # 1.665) 拷 SharedBrowserView（共享浏览器 PlatformView：AI 离屏 WebView reparent 到可见容器）
+    sb_src = root / "android/native_floating/SharedBrowserView.kt"
+    if sb_src.is_file() and fp_pkg.is_dir():
+        import re as _reSb
+        dst = fp_pkg / "SharedBrowserView.kt"
+        pkg_name_sb = ".".join(fp_pkg.relative_to(root / "android/app/src/main/kotlin").parts)
+        text_sb = sb_src.read_text(encoding="utf-8")
+        text_sb = _reSb.sub(r'^package\s+[\w.]+', f'package {pkg_name_sb}', text_sb, count=1, flags=_reSb.M)
+        dst.write_text(text_sb, encoding="utf-8")
+        print(f"  SharedBrowserView.kt → {pkg_name_sb}")
+
     # 1.67) 拷 CocoonNotificationListener（通知读取，照 Operit2 preview.49）
     nl_src = root / "android/native_floating/CocoonNotificationListener.kt"
     if nl_src.is_file() and fp_pkg.is_dir():

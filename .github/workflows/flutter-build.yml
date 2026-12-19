@@ -793,6 +793,8 @@ jobs:
           print('PATCHED' if hit else 'NO_PATTERN_FOUND (plugin 可能已修，跳过)')
           PY
 
+      # 【2026-12-19】browser_webview 已改本地依赖 third_party/browser_webview（源码已汉化），
+      #   不再需要 pub-cache patch；flutter_inappwebview 的 proguard patch 上面仍保留。
       - name: Assert signing is wired (fail fast)
         run: |
           # 【为什么要有这一步】

@@ -58,6 +58,8 @@ enum AppRoute {
   builtinService('内置服务'),
   deviceLink('设备互联'),
   dshDeploy('部署服务'),
+  browser('浏览器'),
+  sharedBrowser('AI 浏览中'),
   migration('数据迁移'),
   log('运行日志'),
   about('关于');

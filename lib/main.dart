@@ -11,7 +11,8 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemChrome, DeviceOrientation;
+import 'package:flutter/services.dart'
+    show SystemChrome, DeviceOrientation, MethodChannel;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -33,6 +34,8 @@ import 'ui/pages/background_settings_page.dart';
 import 'ui/pages/system_manage_page.dart';
 import 'ui/pages/character_card_page.dart';
 import 'ui/pages/dsh_deploy_page.dart';
+import 'ui/pages/browser_page.dart';
+import 'ui/pages/shared_browser_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -297,6 +300,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   ///   而 ChatController 是「一个会话一个」，放进去会被会话切换清掉。
   ///   它是发送参数的一部分，会随 ProviderConfig.reasoningEffort 传给 AiClient。
   ReasoningLevel _reasoning = ReasoningLevel.medium;
+
+  /// 【2026-12-19】共享浏览器页显示用的当前 URL（加号入口查询后填入）。
+  String _sharedBrowserUrl = '';
 
   /// 对话控制器。配置变更时重建。
   ChatController? _chat;
@@ -1520,6 +1526,19 @@ onReasoningChanged: _applyReasoning,
     _shellKey.currentState?.push(r);
   }
 
+  /// 【2026-12-19】加号「AI 浏览中」：查询原生离屏 WebView 的当前 URL，
+  /// 存进 State 后推共享浏览器页（原生 PlatformView reparent 同一实例，不重载）。
+  Future<void> _openSharedBrowser() async {
+    try {
+      const ch = MethodChannel('workspace2/browser');
+      final url = await ch.invokeMethod<String>('currentUrl') ?? '';
+      if (mounted) setState(() => _sharedBrowserUrl = url);
+    } catch (_) {
+      if (mounted) setState(() => _sharedBrowserUrl = '');
+    }
+    _pushRoute(AppRoute.sharedBrowser);
+  }
+
   /// 回到对话页并把中间栈清干净。
   ///
   /// 【为什么要 resetTo 而不是 push】
@@ -1687,6 +1706,7 @@ onSaved: (cfg) {
               onOpenFiles: () => _pushRoute(AppRoute.files),
               onOpenMemory: () => _pushRoute(AppRoute.memory),
               onOpenCharacterCards: () => _pushRoute(AppRoute.characterCards),
+              onOpenSharedBrowser: _openSharedBrowser,
               onNewChat: _newSession,
               // 【2026-12-10】对话动态/图片/视频背景：监听 store，设置后立即生效。
               background: AnimatedBuilder(
@@ -1775,6 +1795,8 @@ onSaved: (cfg) {
               // 【2026-12-18】部署服务（dsh）：所有 Android 显示
               onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
               showDeploy: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+              // 【2026-12-19】浏览器独立入口（全量汉化）
+              onOpenBrowser: () => _pushRoute(AppRoute.browser),
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
@@ -1817,6 +1839,19 @@ onSaved: (cfg) {
           case AppRoute.dshDeploy:
             return DshDeployPage(
               onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 浏览器（独立入口，汉化 UI）----------------
+          case AppRoute.browser:
+            return BrowserPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- AI 共享浏览器（加号入口，同一 WebView 实例）----------------
+          case AppRoute.sharedBrowser:
+            return SharedBrowserPage(
+              onBack: () => _shellKey.currentState?.pop(),
+              currentUrl: _sharedBrowserUrl,
             );
 
           // ---------------- 系统管理 ----------------

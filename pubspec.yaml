@@ -123,13 +123,13 @@ dependencies:
   crypto: ^3.0.3 # MCP 包 sha256 校验
 
   # ---- 浏览器内核/可见浏览器套件（2026-12-18 dsh 部署服务）----
-  # browser_webview 0.0.1（锁定，不能用 ^）：封装 flutter_inappwebview 6.1.5 的成品浏览器 UI。
-  #   ⚠ 0.0.2/0.0.3 依赖 share_plus ^13 → mime ^2.0.0，与二代 mime ^1.0.4 冲突；
-  #     0.0.1 依赖 share_plus ^10.1.4 → mime ^1.x，不冲突。
+  # browser_webview 本地依赖（2026-12-19 改）：从 pub.dev 0.0.1 源码拉到
+  #   third_party/browser_webview/，全量汉化 UI（菜单/设置/历史/下载对话框全中文）。
+  #   0.0.2/0.0.3 依赖 share_plus ^13 → mime ^2.0.0，与二代 mime ^1.0.4 冲突，故锁 0.0.1 源码。
   #   EnhancedInAppBrowser.open(context, url) 打开带 token 的 dsh Web UI ——
   #   内核自动跟随 303 下发 Set-Cookie，无需手动注入。
-  #   dart sdk ^3.11.4（二代 Dart 3.14 满足）。
-  browser_webview: 0.0.1
+  browser_webview:
+    path: third_party/browser_webview
 
   # ---- JS 插件引擎（AI use_skill 技能，纯 Dart 全平台通用）----
   # 演进：flutter_js（Kotlin JVM target 编译失败）→ jsf（Windows arm64 无 DLL）
