@@ -7,7 +7,7 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, base64Encode;
 import 'dart:ffi' show Abi;
-import 'dart:io' show Directory;
+import 'dart:io' show Directory, File;
 import 'dart:ui';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
