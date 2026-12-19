@@ -59,6 +59,7 @@ func main() {
 		log.Fatal("db ping:", err)
 	}
 	ensureSchema()
+	ensureUpdateSchema()
 
 	mux := http.NewServeMux()
 	// ---- 账号 ----
@@ -81,6 +82,9 @@ func main() {
 	mux.HandleFunc("/api/market_submit.php", handleMarketSubmit)
 	mux.HandleFunc("/api/market_manage.php", handleMarketManage)
 	mux.HandleFunc("/api/market_download.php", handleMarketDownload)
+	// ---- 版本检测 / 更新公告（2026-12-19 二代 2.0）----
+	mux.HandleFunc("/api/app_update.php", handleAppUpdate)
+	mux.HandleFunc("/api/app_notice.php", handleAppNotice)
 	// ---- 静态上传文件（头像 / 论坛附件 / 市场包）----
 	mux.Handle("/api/uploads/", http.StripPrefix("/api/", http.FileServer(http.Dir("/var/www/agent-backend/api"))))
 

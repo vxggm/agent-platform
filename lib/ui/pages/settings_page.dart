@@ -41,6 +41,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenDeploy,
     this.showDeploy = false,
     this.onOpenBrowser,
+    this.onOpenUpdate,
     this.version = '6.0.0',
   });
 
@@ -66,6 +67,7 @@ class SettingsPage extends StatefulWidget {
   /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
   final bool showDeploy;
   final VoidCallback? onOpenBrowser;
+  final VoidCallback? onOpenUpdate;
   final String version;
 
   @override
@@ -95,6 +97,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenDeploy => widget.onOpenDeploy;
   bool get showDeploy => widget.showDeploy;
   VoidCallback? get onOpenBrowser => widget.onOpenBrowser;
+  VoidCallback? get onOpenUpdate => widget.onOpenUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -403,6 +406,15 @@ children: [
               padding: EdgeInsets.zero,
               child: Column(
                 children: [
+                  QSettingRow(
+                    title: '检查更新',
+                    subtitle: '当前版本 $version · 检查新版本',
+                    icon: Icons.system_update_alt,
+                    iconColor: AColors.accent,
+                    showArrow: true,
+                    onTap: onOpenUpdate,
+                  ),
+                  _divider(),
                   QSettingRow(
                     title: '关于 Cocoon AI',
                     subtitle: '版本 $version',

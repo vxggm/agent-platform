@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面长按 App 图标弹出的快捷方式（Android App Shortcuts）。
+     三个入口：部署服务 / 拍照问 AI / 浏览器。shortcut_id 由 MainActivity 读取后转给 Dart。 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="dsh"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_dsh"
+        android:shortcutLongLabel="@string/shortcut_dsh"
+        android:shortcutDisabledMessage="@string/shortcut_dsh">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.agentpad.workspace2"
+            android:targetClass="com.agentpad.workspace2.MainActivity">
+            <extra android:name="shortcut_id" android:value="dsh" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="camera"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_camera"
+        android:shortcutLongLabel="@string/shortcut_camera"
+        android:shortcutDisabledMessage="@string/shortcut_camera">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.agentpad.workspace2"
+            android:targetClass="com.agentpad.workspace2.MainActivity">
+            <extra android:name="shortcut_id" android:value="camera" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="browser"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_browser"
+        android:shortcutLongLabel="@string/shortcut_browser"
+        android:shortcutDisabledMessage="@string/shortcut_browser">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.agentpad.workspace2"
+            android:targetClass="com.agentpad.workspace2.MainActivity">
+            <extra android:name="shortcut_id" android:value="browser" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -36,6 +36,7 @@ import 'ui/pages/character_card_page.dart';
 import 'ui/pages/dsh_deploy_page.dart';
 import 'ui/pages/browser_page.dart';
 import 'ui/pages/shared_browser_page.dart';
+import 'ui/pages/update_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -778,6 +779,31 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     if (_chat != null && latest != null) {
       await _chat!.restore();
       if (mounted) setState(() {});
+    }
+
+    // 【2026-12-19】桌面长按快捷方式：启动后跳转到对应页面（dsh/camera/browser）。
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final shortcut = await const MethodChannel('workspace2/system')
+            .invokeMethod<String>('consumeShortcut') ?? '';
+        if (shortcut.isNotEmpty && mounted) {
+          switch (shortcut) {
+            case 'dsh':
+              _pushRoute(AppRoute.dshDeploy);
+              break;
+            case 'browser':
+              _pushRoute(AppRoute.browser);
+              break;
+            case 'camera':
+              // 拍照问 AI：回对话页后等一帧（LiveChatPage 注册好钩子）再触发相机。
+              _goChat();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                _chat?.onTakePhotoRequested?.call();
+              });
+              break;
+          }
+        }
+      } catch (_) {}
     }
   }
 
@@ -1772,7 +1798,7 @@ onSaved: (cfg) {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '1.0.0',
+              version: '2.0.0',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
@@ -1797,6 +1823,8 @@ onSaved: (cfg) {
               showDeploy: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
               // 【2026-12-19】浏览器独立入口（全量汉化）
               onOpenBrowser: () => _pushRoute(AppRoute.browser),
+              // 【2026-12-19】检查更新（2.0）
+              onOpenUpdate: () => _pushRoute(AppRoute.update),
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
@@ -1924,9 +1952,15 @@ onSaved: (cfg) {
               onBack: () => _shellKey.currentState?.pop(),
             );
 
+          // ---------------- 检查更新（2.0）----------------
+          case AppRoute.update:
+            return UpdatePage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
           case AppRoute.about:
             return AboutPage(
-              version: '1.0.0',
+              version: '2.0.0',
               onBack: () => _shellKey.currentState?.pop(),
             );
 

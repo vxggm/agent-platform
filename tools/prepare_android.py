@@ -595,6 +595,9 @@ FLOATING_STRINGS = (
     '<resources>\n'
     '    <string name="screen_control_summary">允许 AI 读取屏幕元素并代你点击、滑动、输入</string>\n'
     '    <string name="screen_control_desc">开启后 AI 可以观察屏幕内容并执行点击、滑动、输入等操作（支付与银行类应用已排除）。可随时在通知栏停止。</string>\n'
+    '    <string name="shortcut_dsh">部署服务</string>\n'
+    '    <string name="shortcut_camera">拍照问 AI</string>\n'
+    '    <string name="shortcut_browser">浏览器</string>\n'
     '</resources>\n'
 )
 
@@ -709,6 +712,12 @@ def patch_floating(root: pathlib.Path) -> None:
         res_xml.mkdir(parents=True, exist_ok=True)
         (res_xml / "screen_control_config.xml").write_bytes(cfg_src.read_bytes())
         print("  res/xml/screen_control_config.xml 就位")
+    # 桌面长按图标快捷方式（App Shortcuts）
+    shortcuts_src = root / "android/native_floating/shortcuts.xml"
+    if shortcuts_src.is_file():
+        res_xml.mkdir(parents=True, exist_ok=True)
+        (res_xml / "shortcuts.xml").write_bytes(shortcuts_src.read_bytes())
+        print("  res/xml/shortcuts.xml 就位")
     res_vals.mkdir(parents=True, exist_ok=True)
     strings = res_vals / "strings.xml"
     if not strings.exists():
@@ -725,6 +734,17 @@ def patch_floating(root: pathlib.Path) -> None:
             )
             strings.write_text(s, encoding="utf-8")
             print("  strings.xml +screen_control 描述")
+        # 桌面快捷方式文案（长按图标弹出）
+        if "shortcut_dsh" not in s:
+            s = s.replace(
+                "</resources>",
+                '    <string name="shortcut_dsh">部署服务</string>\n'
+                '    <string name="shortcut_camera">拍照问 AI</string>\n'
+                '    <string name="shortcut_browser">浏览器</string>\n'
+                "</resources>",
+            )
+            strings.write_text(s, encoding="utf-8")
+            print("  strings.xml +shortcut 文案")
 
     # 2) 清单声明 service（仅 src/main）
     manifest = root / "android/app/src/main/AndroidManifest.xml"
@@ -758,6 +778,21 @@ def patch_floating(root: pathlib.Path) -> None:
         s = s.replace("</application>", FLOATING_MANIFEST_PROVIDER + "    </application>")
         manifest.write_text(s, encoding="utf-8")
         print("  AndroidManifest: +OperitOpenFileProvider")
+
+    # 2.6) 桌面长按快捷方式：在 MainActivity 的 <activity> 里加 shortcuts meta-data
+    s = manifest.read_text(encoding="utf-8")
+    if "android.app.shortcuts" not in s:
+        # Flutter 模板主 activity 通常是 .MainActivity；在它的闭合标签前插入 meta-data
+        meta = ('\n            <meta-data android:name="android.app.shortcuts" '
+                'android:resource="@xml/shortcuts" />')
+        # 找 <activity ... android:name=".MainActivity" ...>...</activity>
+        m = re.search(r'(<activity\b[^>]*android:name="\.MainActivity"[^>]*>)(.*?)(</activity>)', s, re.S)
+        if m:
+            s = s[:m.start(2)] + m.group(2) + meta + s[m.end(2):]
+            manifest.write_text(s, encoding="utf-8")
+            print("  AndroidManifest: +shortcuts meta-data")
+        else:
+            print("  WARN: 没找到 .MainActivity 标签，shortcuts 未注入")
 
 
 # 把 android 工程的 AGP 版本升到 9.3.2。

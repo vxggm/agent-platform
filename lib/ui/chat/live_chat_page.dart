@@ -179,6 +179,9 @@ class _LiveChatPageState extends State<LiveChatPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onChanged);
+    // 【2026-12-19】桌面快捷方式「拍照问 AI」：走加号相机同一链路。
+    widget.controller.onTakePhotoRequested = () =>
+        _pickImage(source: ImageSource.camera);
     _scroll.addListener(_onScroll);
     _lastCount = widget.controller.messages.length;
     // 【照一代 didInitialScroll 一次性贴底】

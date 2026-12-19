@@ -43,6 +43,14 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     private var browserWebView: WebView? = null
     private val browserMainThread = Handler(Looper.getMainLooper())
 
+    // ===== 2026-12-19 桌面长按快捷方式：缓存启动 route，Dart 启动后拉取 =====
+    @Volatile private var pendingShortcut: String? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingShortcut = intent?.getStringExtra("shortcut_id")
+    }
+
     // ===== 2026-12-12 卸载确认（照 Operit2 preview.49 AndroidAppUninstaller）=====
     private class PendingUninstall(val code: Int) {
         val done = java.util.concurrent.CompletableFuture<Int>()
@@ -193,6 +201,12 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
+                    "consumeShortcut" -> {
+                        // 桌面长按快捷方式：一次性返回启动 route，随后清空避免重复跳转。
+                        val s = pendingShortcut
+                        pendingShortcut = null
+                        result.success(s ?: "")
+                    }
                     "isManageStorageGranted" -> {
                         // Android 11+（R+）：Environment.isExternalStorageManager()
                         // Android 10-：WRITE_EXTERNAL_STORAGE runtime 权限由 Dart 侧处理

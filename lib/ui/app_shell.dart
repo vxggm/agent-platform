@@ -62,6 +62,7 @@ enum AppRoute {
   sharedBrowser('AI 浏览中'),
   migration('数据迁移'),
   log('运行日志'),
+  update('检查更新'),
   about('关于');
 
   const AppRoute(this.label);

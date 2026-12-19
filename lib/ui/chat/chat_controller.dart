@@ -699,6 +699,10 @@ Rules:
   /// 侧栏 _sessions / 顶栏 title 都是旧值，主人以为"标题没生成"。
   VoidCallback? onTitleChanged;
 
+  /// 【2026-12-19】桌面快捷方式「拍照问 AI」：LiveChatPage 注册相机触发，
+  /// main 收到 shortcut 后调用，走和加号相机完全一样的拍照链路。
+  VoidCallback? onTakePhotoRequested;
+
   /// 标记「标题已被用户手动设置」，之后 AI 不再覆盖。
   void lockTitle(String title) {
     sessionTitle = title;
