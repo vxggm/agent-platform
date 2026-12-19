@@ -5,6 +5,7 @@
 //   · AI 配置页可填 key（绝不硬编码）
 //   · 首次启动若没配 key，对话页提示去配置
 import 'dart:async';
+import 'dart:convert' show jsonDecode, base64Encode;
 import 'dart:ffi' show Abi;
 import 'dart:io' show Directory;
 import 'dart:ui';
@@ -805,6 +806,8 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
         }
       } catch (_) {}
     }
+    // 【2026-12-19】外部 App 分享文件给 AI：图片走发图、其它走文件附件。
+    await _consumeSharedFiles();
   }
 
   /// MCP 市场 API（发布/管理 MCP 用；鉴权走用户登录 token，绝不硬编码）。
@@ -1564,6 +1567,43 @@ onReasoningChanged: _applyReasoning,
     }
     _pushRoute(AppRoute.sharedBrowser);
   }
+
+  /// 【2026-12-19】外部 App 分享文件给 AI：读原生缓存的路径，
+/// 图片走 sendWithImages（像用户发图），其它文件走文本附件。
+Future<void> _consumeSharedFiles() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+  try {
+    final raw = await const MethodChannel('workspace2/system')
+        .invokeMethod<String>('consumeSharedFiles') ?? '[]';
+    final list = (jsonDecode(raw) as List?)?.cast<String>() ?? const <String>[];
+    if (list.isEmpty) return;
+    final images = <String>[];
+    final texts = <String>[];
+    for (final path in list) {
+      final lower = path.toLowerCase();
+      final isImg = lower.endsWith('.png') || lower.endsWith('.jpg') ||
+          lower.endsWith('.jpeg') || lower.endsWith('.gif') ||
+          lower.endsWith('.webp') || lower.endsWith('.bmp') || lower.endsWith('.heic');
+      if (isImg) {
+        final bytes = await File(path).readAsBytes();
+        final mime = lower.endsWith('.png') ? 'image/png'
+            : lower.endsWith('.gif') ? 'image/gif'
+            : lower.endsWith('.webp') ? 'image/webp'
+            : 'image/jpeg';
+        images.add('data:$mime;base64,${base64Encode(bytes)}');
+      } else {
+        final name = path.split('/').last;
+        texts.add('[分享文件 $name] $path');
+      }
+    }
+    final chat = _chat;
+    if (chat == null) return;
+    _goChat();
+    await chat.sendWithImages(texts.join('\n'), images);
+  } catch (e) {
+    appLog.w('share', '处理分享文件失败：$e');
+  }
+}
 
   /// 回到对话页并把中间栈清干净。
   ///

@@ -46,9 +46,35 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
     // ===== 2026-12-19 桌面长按快捷方式：缓存启动 route，Dart 启动后拉取 =====
     @Volatile private var pendingShortcut: String? = null
 
+    // ===== 2026-12-19 外部分享文件给 AI：缓存 intent 里的 content:// URI =====
+    @Volatile private var pendingSharedUris: java.util.ArrayList<String> = java.util.ArrayList()
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         pendingShortcut = intent?.getStringExtra("shortcut_id")
+        // ACTION_SEND / ACTION_SEND_MULTIPLE：别的 App 分享文件给我们
+        val action = intent?.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            pendingSharedUris.clear()
+            try {
+                if (action == Intent.ACTION_SEND) {
+                    intent?.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)?.let {
+                        pendingSharedUris.add(it.toString())
+                    }
+                } else {
+                    intent?.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM)?.let { list ->
+                        pendingSharedUris.addAll(list.map { it.toString() })
+                    }
+                }
+                // 保留读取授权（临时）
+                pendingSharedUris.forEach { u ->
+                    try {
+                        val uri = android.net.Uri.parse(u)
+                        grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     // ===== 2026-12-12 卸载确认（照 Operit2 preview.49 AndroidAppUninstaller）=====
@@ -206,6 +232,35 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                         val s = pendingShortcut
                         pendingShortcut = null
                         result.success(s ?: "")
+                    }
+                    "consumeSharedFiles" -> {
+                        // 外部分享文件：把 content:// URI 复制到 App 私有目录，返回路径 JSON。
+                        val outDir = java.io.File(cacheDir, "shared-in")
+                        outDir.mkdirs()
+                        val paths = java.util.ArrayList<String>()
+                        for (u in pendingSharedUris) {
+                            try {
+                                val uri = android.net.Uri.parse(u)
+                                val display = try {
+                                    val cursor = contentResolver.query(uri, null, null, null, null)
+                                    var n: String? = null
+                                    if (cursor != null && cursor.moveToFirst()) {
+                                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                        if (idx >= 0) n = cursor.getString(idx)
+                                    }
+                                    cursor?.close()
+                                    n
+                                } catch (_: Exception) { null }
+                                val name = display ?: ("shared_" + System.currentTimeMillis() + "_" + paths.size)
+                                val dst = java.io.File(outDir, name)
+                                contentResolver.openInputStream(uri)?.use { ins ->
+                                    dst.outputStream().use { os -> ins.copyTo(os, 1 shl 16) }
+                                }
+                                if (dst.exists()) paths.add(dst.absolutePath)
+                            } catch (_: Exception) {}
+                        }
+                        pendingSharedUris.clear()
+                        result.success(org.json.JSONArray(paths).toString())
                     }
                     "isManageStorageGranted" -> {
                         // Android 11+（R+）：Environment.isExternalStorageManager()

@@ -794,6 +794,32 @@ def patch_floating(root: pathlib.Path) -> None:
         else:
             print("  WARN: 没找到 .MainActivity 标签，shortcuts 未注入")
 
+    # 2.7) 外部分享文件给 AI：MainActivity 加 ACTION_SEND intent-filter
+    s = manifest.read_text(encoding="utf-8")
+    if "android.intent.action.SEND" not in s:
+        send_filters = (
+            '\n            <intent-filter android:label="发送给 AI">\n'
+            '                <action android:name="android.intent.action.SEND" />\n'
+            '                <category android:name="android.intent.category.DEFAULT" />\n'
+            '                <data android:mimeType="image/*" />\n'
+            '                <data android:mimeType="text/*" />\n'
+            '                <data android:mimeType="application/*" />\n'
+            '            </intent-filter>\n'
+            '            <intent-filter android:label="发送给 AI">\n'
+            '                <action android:name="android.intent.action.SEND_MULTIPLE" />\n'
+            '                <category android:name="android.intent.category.DEFAULT" />\n'
+            '                <data android:mimeType="image/*" />\n'
+            '                <data android:mimeType="application/*" />\n'
+            '            </intent-filter>'
+        )
+        m = re.search(r'(<activity\b[^>]*android:name="\.MainActivity"[^>]*>)(.*?)(</activity>)', s, re.S)
+        if m:
+            s = s[:m.start(2)] + m.group(2) + send_filters + s[m.end(2):]
+            manifest.write_text(s, encoding="utf-8")
+            print("  AndroidManifest: +ACTION_SEND intent-filter (发送给 AI)")
+        else:
+            print("  WARN: 没找到 .MainActivity 标签，ACTION_SEND 未注入")
+
 
 # 把 android 工程的 AGP 版本升到 9.3.2。
 #
