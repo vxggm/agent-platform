@@ -30,6 +30,7 @@ import 'md/md_view.dart';
 import 'scroll/chained_scroll.dart';
 import 'tool_call_step.dart';
 import 'tool_activity_row.dart' show ToolDisclosure;
+import 'thinking_preview_ticker.dart';
 
 // 动画时长（49 版常量，一个不改）
 const Duration _kGroupFade = Duration(milliseconds: 800);
@@ -461,14 +462,18 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
 
   String get _preview {
     final text = widget.part.reasoning.trim();
-    for (final line in text.split(RegExp(r'\r?\n'))) {
-      var l = line.trim();
-      if (l.isEmpty) continue;
-      l = l.replaceFirst(RegExp(r'^[#*\->\s]+'), '');
-      if (l.isEmpty) continue;
-      return l.length > 50 ? '${l.substring(0, 50)}…' : l;
-    }
-    return '';
+    if (text.isEmpty) return '';
+    const capacity = 1000;
+    final tail = text.length > capacity
+        ? '…${text.substring(text.length - capacity)}'
+        : text;
+    final lines = tail.split(RegExp(r'\r?\n')).map((l) {
+      var s = l.trim().replaceFirst(RegExp(r'^[#*\->\s]+'), '');
+      return s;
+    }).where((s) => s.isNotEmpty).toList();
+    if (lines.isEmpty) return '';
+    final recent = lines.length > 8 ? lines.sublist(lines.length - 8) : lines;
+    return recent.join('\n');
   }
 
   @override
@@ -507,14 +512,10 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
                 if (!_expanded && _preview.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      physics: const NeverScrollableScrollPhysics(),
-                      child: Text(
-                        '· $_preview',
-                        maxLines: 1,
-                        style: TextStyle(fontSize: 11.5, color: AColors.faint),
-                      ),
+                    child: ThinkingPreviewTicker(
+                      text: '· $_preview',
+                      isStreaming: false,
+                      lines: 2,
                     ),
                   ),
                 ],
@@ -569,7 +570,18 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
                                 setState(() => _fullHeight = !_fullHeight),
                             child: SizedBox(
                               width: double.infinity,
-                              child: AnimatedSize(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 4),
+                                    child: ThinkingPreviewTicker(
+                                      text: content.replaceAll(RegExp(r'\s+'), ' '),
+                                      isStreaming: false,
+                                      lines: 1,
+                                    ),
+                                  ),
+                                  AnimatedSize(
                                 alignment: Alignment.topCenter,
                                 duration: const Duration(milliseconds: 240),
                                 curve: Curves.easeOutCubic,
@@ -580,14 +592,16 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
                                     physics: _fullHeight
                                         ? const NeverScrollableScrollPhysics()
                                         : null,
-                                    child:
+child:
                                         MdView(data: content, streaming: false),
-                                  ),
+                                   ),
+                                 ),
+                               ),
+                                  ],
                                 ),
-                              ),
-                            ),
-                          ),
-                        ),
+                             ),
+                           ),
+                         ),
                       ],
                     ),
                   )

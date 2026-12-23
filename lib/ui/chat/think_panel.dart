@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
 import 'md/md_view.dart';
+import 'thinking_preview_ticker.dart';
 
 class ThinkPanel extends StatefulWidget {
   const ThinkPanel({
@@ -177,7 +178,7 @@ child: Row(
                          child: Text('·', style: TextStyle(color: AColors.faint)),
                        ),
                        Expanded(
-                         child: _PreviewTicker(
+                         child: ThinkingPreviewTicker(
                            text: preview,
                            isStreaming: widget.isStreaming,
                            lines: 2,
@@ -225,7 +226,7 @@ child: Row(
                                   // 展开态横向滚动预览条（思考全文单行流向，可手动横滑）
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 6),
-                                    child: _PreviewTicker(
+                                    child: ThinkingPreviewTicker(
                                       text: content.replaceAll(RegExp(r'\s+'), ' '),
                                       isStreaming: widget.isStreaming,
                                       lines: 1,
@@ -376,91 +377,6 @@ class _ThinkingTitleState extends State<_ThinkingTitle>
 ///
 /// · 横向：不换行、ClampingScrollPhysics 可手动横滑，流式跟随尾部，右缘渐隐
 /// · 竖向：多行预览（\n 分行，限高 2 行），可上下滚，流式跟随底部
-class _PreviewTicker extends StatefulWidget {
-  const _PreviewTicker({required this.text, required this.isStreaming, this.lines = 2});
-  final String text;
-  final bool isStreaming;
-  final int lines;
-
-  @override
-  State<_PreviewTicker> createState() => _PreviewTickerState();
-}
-
-class _PreviewTickerState extends State<_PreviewTicker> {
-  final ScrollController _hCtrl = ScrollController();
-  final ScrollController _vCtrl = ScrollController();
-  bool _scheduled = false;
-
-  @override
-  void didUpdateWidget(covariant _PreviewTicker old) {
-    super.didUpdateWidget(old);
-    if (widget.isStreaming && widget.text != old.text) _scrollToEnd();
-  }
-
-  void _scrollToEnd() {
-    if (_scheduled) return;
-    _scheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scheduled = false;
-      if (!mounted) return;
-      for (final c in [_hCtrl, _vCtrl]) {
-        if (!c.hasClients) continue;
-        final p = c.position;
-        if (!p.hasContentDimensions || p.pixels == p.maxScrollExtent) continue;
-        p.animateTo(
-          p.maxScrollExtent,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _hCtrl.dispose();
-    _vCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final style = TextStyle(
-        fontSize: 12, color: AColors.muted.withValues(alpha: 0.7), height: 1.35);
-    return ShaderMask(
-      shaderCallback: (bounds) => LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: const [Colors.white, Colors.white, Colors.transparent],
-        stops: const [0.0, 0.92, 1.0],
-      ).createShader(bounds),
-      blendMode: BlendMode.dstIn,
-      child: SizedBox(
-        height: widget.lines * 16.5,
-        child: SingleChildScrollView(
-          controller: _vCtrl,
-          scrollDirection: Axis.vertical,
-          physics: const ClampingScrollPhysics(),
-          child: SingleChildScrollView(
-            controller: _hCtrl,
-            scrollDirection: Axis.horizontal,
-            physics: const ClampingScrollPhysics(),
-            child: Text(
-              widget.text,
-              softWrap: false,
-              style: style,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 【展开/折叠动画（49 版 ChatActivityDisclosure 原样移植）】
-///
-/// AnimatedSwitcher + SizeTransition + FadeTransition：插入和移除都有
-/// 220ms 动画，避免内容「啪」地出现/消失。anchored 在 header 边缘。
 class _Disclosure extends StatelessWidget {
   const _Disclosure({this.child});
 
