@@ -70,6 +70,35 @@ class StoragePermission {
     }
   }
 
+  /// 【2026-12-24】是否已就「使用情况访问」提示过老用户（避免跳过时无限重弹）。
+  static const _keyUsagePrompted = 'usage_stats_prompted_v1';
+  static Future<bool> isUsagePrompted() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_keyUsagePrompted) ?? false;
+  }
+  static Future<void> markUsagePrompted() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_keyUsagePrompted, true);
+  }
+
+  /// 【2026-12-24】是否已授予「使用情况访问」权限（get_usage_stats 依赖）。
+  static Future<bool> isUsageStatsGranted() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      return await _system.invokeMethod<bool>('hasUsageStatsPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 跳系统「使用情况访问」授权页。
+  static Future<void> requestUsageStats() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _system.invokeMethod<void>('openUsageAccessSettings');
+    } catch (_) {}
+  }
+
   /// 启动即申请（fire-and-forget，绝不 await 阻塞 _boot）。
   static void requestOnBoot() {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;

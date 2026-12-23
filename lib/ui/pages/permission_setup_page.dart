@@ -23,6 +23,7 @@ class PermissionSetupPage extends StatefulWidget {
 class _PermissionSetupPageState extends State<PermissionSetupPage> {
   bool _checking = true;
   bool _granted = false;
+  bool _usageGranted = false;
 
   @override
   void initState() {
@@ -32,9 +33,11 @@ class _PermissionSetupPageState extends State<PermissionSetupPage> {
 
   Future<void> _check() async {
     final g = await StoragePermission.isGranted();
+    final u = await StoragePermission.isUsageStatsGranted();
     if (!mounted) return;
     setState(() {
       _granted = g;
+      _usageGranted = u;
       _checking = false;
     });
   }
@@ -42,6 +45,11 @@ class _PermissionSetupPageState extends State<PermissionSetupPage> {
   Future<void> _request() async {
     await StoragePermission.request();
     // 授权页返回后复查（用户可能已授权）
+    await _check();
+  }
+
+  Future<void> _requestUsage() async {
+    await StoragePermission.requestUsageStats();
     await _check();
   }
 
@@ -94,31 +102,50 @@ class _PermissionSetupPageState extends State<PermissionSetupPage> {
                     '未授权时 App 私有目录仍可用，但外部目录不可写。',
                 ok: _granted,
               ),
+              const SizedBox(height: 10),
+              _permRow(
+                icon: Icons.schedule,
+                title: '使用情况访问',
+                desc: '让 AI 能查询各应用的使用时长（get_usage_stats）。'
+                    '不授权则应用时长工具不可用。',
+                ok: _usageGranted,
+              ),
               const Spacer(),
               if (_checking)
                 const Center(
                     child: CircularProgressIndicator(strokeWidth: 2))
-              else if (!_granted)
-                QButton(
-                  label: '授予权限',
-                  icon: Icons.lock_open_outlined,
-                  expand: true,
-                  onTap: _request,
-                )
-              else
-                QButton(
-                  label: '已授权，继续',
-                  icon: Icons.check_circle_outlined,
-                  expand: true,
-                  onTap: _continue,
-                ),
-              const SizedBox(height: 10),
-              if (!_granted)
+              else ...[
+                if (!_granted)
+                  QButton(
+                    label: '授予所有文件访问',
+                    icon: Icons.lock_open_outlined,
+                    expand: true,
+                    onTap: _request,
+                  ),
+                if (!_usageGranted) ...[
+                  if (!_granted) const SizedBox(height: 10),
+                  QButton(
+                    label: '授予使用情况访问',
+                    icon: Icons.schedule,
+                    expand: true,
+                    onTap: _requestUsage,
+                  ),
+                ],
+                if (_granted && _usageGranted) ...[
+                  QButton(
+                    label: '已授权，继续',
+                    icon: Icons.check_circle_outlined,
+                    expand: true,
+                    onTap: _continue,
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 TextButton(
                   onPressed: _continue,
                   child: Text('暂时跳过（部分功能不可用）',
                       style: TextStyle(fontSize: 12, color: AColors.faint)),
                 ),
+              ],
             ],
           ),
         ),

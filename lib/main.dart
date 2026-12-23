@@ -726,7 +726,18 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
     // 【权限引导】Android 首次启动先走权限授权页（存储/终端/沙箱），
     //   授权完再进 API 配置/对话。非 Android 恒 onboarded=true 直接跳过。
     //   用户点「已授权，继续」后 markOnboarded，下次不再弹。
-    final permissionsDone = await StoragePermission.isOnboarded();
+    var permissionsDone = await StoragePermission.isOnboarded();
+    // 【2026-12-24】老用户已 onboarded 但没授「使用情况访问」→ 重走一次权限页
+    //   （仅当权限页升级后未补齐时弹一次，补完不再弹）。
+    if (permissionsDone &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !(await StoragePermission.isUsageStatsGranted()) &&
+        !(await StoragePermission.isUsagePrompted())) {
+      await StoragePermission.markUsagePrompted();
+      await StoragePermission.resetOnboarded();
+      permissionsDone = false;
+    }
     if (!mounted) return;
     setState(() => _permissionsDone = permissionsDone);
 

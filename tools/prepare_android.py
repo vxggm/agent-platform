@@ -437,9 +437,11 @@ def patch_manifests(root: pathlib.Path) -> None:
             ]
             for perm in agent_perms:
                 if perm not in s and "</manifest>" in s:
+                    # PACKAGE_USAGE_STATS 是受保护权限，lint 需要 ignore（照 rc.2 AndroidManifest）
+                    ignore = ' tools:ignore="ProtectedPermissions"' if perm.endswith("PACKAGE_USAGE_STATS") else ''
                     s = s.replace(
                         "</manifest>",
-                        f'    <uses-permission android:name="{perm}"/>\n'
+                        f'    <uses-permission android:name="{perm}"{ignore}/>\n'
                         "</manifest>",
                     )
                     print(f"  {p.name}: +{perm.split('.')[-1]}")

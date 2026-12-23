@@ -227,6 +227,21 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
+                    "hasUsageStatsPermission" -> {
+                        // 【2026-12-24】照 rc.2 AndroidPlatformChannel.hasUsageStatsPermission
+                        val appOps = getSystemService(APP_OPS_SERVICE) as android.app.AppOpsManager
+                        @Suppress("DEPRECATION")
+                        val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            appOps.unsafeCheckOpNoThrow(
+                                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                android.os.Process.myUid(), packageName)
+                        } else {
+                            appOps.checkOpNoThrow(
+                                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                android.os.Process.myUid(), packageName)
+                        }
+                        result.success(mode == android.app.AppOpsManager.MODE_ALLOWED)
+                    }
                     "consumeShortcut" -> {
                         // 桌面长按快捷方式：一次性返回启动 route，随后清空避免重复跳转。
                         val s = pendingShortcut
@@ -772,7 +787,8 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
             val requested = requestedPkg.trim().takeIf { it.isNotEmpty() }
             val pm = packageManager
             fun isSystem(info: android.content.pm.ApplicationInfo): Boolean =
-                (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                (info.flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                    android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
             val entries = manager.queryAndAggregateUsageStats(start, end).values
                 .mapNotNull { stats ->
                     if (requested != null && stats.packageName != requested) return@mapNotNull null
