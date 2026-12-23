@@ -126,6 +126,7 @@ class McpConnection {
 
   McpStatus status = McpStatus.disconnected;
   String lastError = '';
+  String _lastStderr = ''; // 仅用于连接真失败时的诊断，不直接显示
   List<McpTool> tools = const [];
   String serverInfo = '';
 
@@ -149,6 +150,7 @@ class McpConnection {
     }
     status = McpStatus.connecting;
     lastError = '';
+    _lastStderr = '';
     logLine('启动 ${config.transport} 连接…');
     try {
       if (config.transport == 'stdio') {
@@ -187,10 +189,11 @@ class McpConnection {
       }
       tools = out;
       status = McpStatus.connected;
+      lastError = ''; // 成功时清掉任何历史 stderr 诊断，插件页不再误报
       logLine('✅ 已连接，加载 ${tools.length} 个工具');
     } catch (e) {
       status = McpStatus.error;
-      lastError = '$e';
+      lastError = _lastStderr.isNotEmpty ? '$e\nstderr: $_lastStderr' : '$e';
       logLine('❌ 连接失败: $e');
     }
   }
@@ -228,8 +231,12 @@ class McpConnection {
       if (text.isNotEmpty) {
         appLog.i('MCP/${config.name}', text);
         logLine(text); // 加载会话浮层实时显示
-        // 只保留最后一行做简报，完整日志在日志中心
-        lastError = 'stderr: $text';
+        // 【2026-12-24 修】stderr 是 MCP server 的正常日志通道（stdio 协议
+        //   stdout 走 JSON-RPC，stderr 打 "ready / running on stdio" 是正常启动），
+        //   绝不能当错误写进 lastError —— 否则连接成功后插件页仍显示「连接失败
+        //   错误: stderr: ... running on stdio」（主人实测）。
+        //   只有连接真的失败时才用最后一行 stderr 做诊断。
+        _lastStderr = text;
       }
     });
     _process!.exitCode.then((code) {

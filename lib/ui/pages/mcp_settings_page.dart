@@ -109,9 +109,10 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
         setState(() => _probing = null);
         final tools = '${st['tools'] ?? 0}';
         final err = '${st['error'] ?? ''}';
+        final ok = status == 'connected';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(err.isNotEmpty && err != 'null'
+            content: Text(!ok && err.isNotEmpty && err != 'null'
                 ? '连接失败：$err'
                 : '已连接（$tools 个工具）'),
           ),
@@ -486,7 +487,9 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     final connected = st?['status'] == 'connected';
     final toolCount = '${st?['tools'] ?? 0}';
     final err = '${st?['error'] ?? ''}';
-    final hasErr = err.isNotEmpty && err != 'null';
+    // 【2026-12-24 修】已连接就不该再显示「连接失败」——stderr 启动日志
+    //   曾被误写进 lastError，即使连接成功也红字报错（主人实测）。
+    final hasErr = !connected && err.isNotEmpty && err != 'null';
     final probing = _probing == cfg.id;
 
     // 一代用「图标盒子颜色」表达状态：正常紫、失败红。
