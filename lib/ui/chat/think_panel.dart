@@ -116,19 +116,23 @@ class _ThinkPanelState extends State<ThinkPanel>
     return false;
   }
 
-  /// 折叠态标题后的预览文本（照 ThinkingPreviewBuffer 的简化：取首个非空行，
-  /// 去掉 markdown 的 ** # - 前缀，限 60 字）。
+  /// 折叠态标题后的预览文本（照 rc.2 ThinkingPreviewBuffer：保留最近 1000 字符，
+  /// 去掉 markdown 前缀，多行供竖向滚动 + 不换行供横向滚动）。
   String get _preview {
     final text = widget.part.reasoning.trim();
     if (text.isEmpty) return '';
-    for (final line in text.split(RegExp(r'\r?\n'))) {
-      var l = line.trim();
-      if (l.isEmpty) continue;
-      l = l.replaceFirst(RegExp(r'^[#*\->\s]+'), '');
-      if (l.isEmpty) continue;
-      return l.length > 60 ? '${l.substring(0, 60)}…' : l;
-    }
-    return '';
+    const capacity = 1000;
+    final tail = text.length > capacity
+        ? '…${text.substring(text.length - capacity)}'
+        : text;
+    final lines = tail.split(RegExp(r'\r?\n')).map((l) {
+      var s = l.trim().replaceFirst(RegExp(r'^[#*\->\s]+'), '');
+      return s;
+    }).where((s) => s.isNotEmpty).toList();
+    if (lines.isEmpty) return '';
+    // 保留最近 8 行，竖向可滚
+    final recent = lines.length > 8 ? lines.sublist(lines.length - 8) : lines;
+    return recent.join('\n');
   }
 
   @override
@@ -150,36 +154,38 @@ class _ThinkPanelState extends State<ThinkPanel>
               borderRadius: BorderRadius.circular(4),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.psychology_outlined,
-                      size: 16,
-                      color: widget.isStreaming
-                          ? AColors.accent
-                          : AColors.muted.withValues(alpha: 0.8),
-                    ),
-                    const SizedBox(width: 8),
-                    _ThinkingTitle(
-                      text: '思考过程',
-                      streaming: widget.isStreaming,
-                      color: widget.isStreaming ? AColors.accent : AColors.muted,
-                      highlightColor: AColors.accent,
-                    ),
-                    if (!_expanded && preview.isNotEmpty) ...[
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text('·', style: TextStyle(color: AColors.faint)),
-                      ),
-                      Expanded(
-                        child: _PreviewTicker(
-                          text: preview,
-                          isStreaming: widget.isStreaming,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+child: Row(
+                   crossAxisAlignment: CrossAxisAlignment.center,
+                   children: [
+                     Icon(
+                       Icons.psychology_outlined,
+                       size: 16,
+                       color: widget.isStreaming
+                           ? AColors.accent
+                           : AColors.muted.withValues(alpha: 0.8),
+                     ),
+                     const SizedBox(width: 8),
+                     _ThinkingTitle(
+                       text: '思考过程',
+                       streaming: widget.isStreaming,
+                       color: widget.isStreaming ? AColors.accent : AColors.muted,
+                       highlightColor: AColors.accent,
+                     ),
+                     if (!_expanded && preview.isNotEmpty) ...[
+                       Padding(
+                         padding: const EdgeInsets.symmetric(horizontal: 6),
+                         child: Text('·', style: TextStyle(color: AColors.faint)),
+                       ),
+                       Expanded(
+                         child: _PreviewTicker(
+                           text: preview,
+                           isStreaming: widget.isStreaming,
+                           lines: 2,
+                         ),
+                       ),
+                     ],
+                   ],
+                 ),
               ),
             ),
           ),
@@ -213,27 +219,41 @@ class _ThinkPanelState extends State<ThinkPanel>
                             onTap: _onBodyTap,
                             child: SizedBox(
                               width: double.infinity,
-                              child: AnimatedSize(
-                                alignment: Alignment.topCenter,
-                                duration: const Duration(milliseconds: 240),
-                                curve: Curves.easeOutCubic,
-                                child: ConstrainedBox(
-                                  constraints: constraints,
-                                  child: NotificationListener<
-                                      ScrollNotification>(
-                                    onNotification: _onScroll,
-                                    child: SingleChildScrollView(
-                                      controller: _scrollController,
-                                      physics: _bodyFullHeight
-                                          ? const NeverScrollableScrollPhysics()
-                                          : null,
-                                      child: MdView(
-                                        data: content,
-                                        streaming: false,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // 展开态横向滚动预览条（思考全文单行流向，可手动横滑）
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: _PreviewTicker(
+                                      text: content.replaceAll(RegExp(r'\s+'), ' '),
+                                      isStreaming: widget.isStreaming,
+                                      lines: 1,
+                                    ),
+                                  ),
+                                  AnimatedSize(
+                                    alignment: Alignment.topCenter,
+                                    duration: const Duration(milliseconds: 240),
+                                    curve: Curves.easeOutCubic,
+                                    child: ConstrainedBox(
+                                      constraints: constraints,
+                                      child: NotificationListener<
+                                          ScrollNotification>(
+                                        onNotification: _onScroll,
+                                        child: SingleChildScrollView(
+                                          controller: _scrollController,
+                                          physics: _bodyFullHeight
+                                              ? const NeverScrollableScrollPhysics()
+                                              : null,
+                                          child: MdView(
+                                            data: content,
+                                            streaming: false,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
+                                ],
                               ),
                             ),
                           ),
@@ -352,21 +372,23 @@ class _ThinkingTitleState extends State<_ThinkingTitle>
     );
   }
 }
-/// 【预览文本平滑滚动（49 版 _ThinkingPreviewTicker 简化移植）】
+/// 【折叠态预览：横向滚动 + 竖向滚动（照 rc.2 _ThinkingPreviewTicker）】
 ///
-/// 折叠态的预览文字随流式更新平滑滑向尾部（160ms easeOut），
-/// 而不是静态截断 —— 让"思考在动"这件事一眼可见。
+/// · 横向：不换行、ClampingScrollPhysics 可手动横滑，流式跟随尾部，右缘渐隐
+/// · 竖向：多行预览（\n 分行，限高 2 行），可上下滚，流式跟随底部
 class _PreviewTicker extends StatefulWidget {
-  const _PreviewTicker({required this.text, required this.isStreaming});
+  const _PreviewTicker({required this.text, required this.isStreaming, this.lines = 2});
   final String text;
   final bool isStreaming;
+  final int lines;
 
   @override
   State<_PreviewTicker> createState() => _PreviewTickerState();
 }
 
 class _PreviewTickerState extends State<_PreviewTicker> {
-  final ScrollController _controller = ScrollController();
+  final ScrollController _hCtrl = ScrollController();
+  final ScrollController _vCtrl = ScrollController();
   bool _scheduled = false;
 
   @override
@@ -380,34 +402,56 @@ class _PreviewTickerState extends State<_PreviewTicker> {
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
-      if (!mounted || !_controller.hasClients) return;
-      final p = _controller.position;
-      if (!p.hasContentDimensions) return;
-      if (p.pixels == p.maxScrollExtent) return;
-      p.animateTo(
-        p.maxScrollExtent,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-      );
+      if (!mounted) return;
+      for (final c in [_hCtrl, _vCtrl]) {
+        if (!c.hasClients) continue;
+        final p = c.position;
+        if (!p.hasContentDimensions || p.pixels == p.maxScrollExtent) continue;
+        p.animateTo(
+          p.maxScrollExtent,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+        );
+      }
     });
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _hCtrl.dispose();
+    _vCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      controller: _controller,
-      scrollDirection: Axis.horizontal,
-      physics: const NeverScrollableScrollPhysics(),
-      child: Text(
-        widget.text,
-        maxLines: 1,
-        style: TextStyle(fontSize: 12, color: AColors.muted.withValues(alpha: 0.7)),
+    final style = TextStyle(
+        fontSize: 12, color: AColors.muted.withValues(alpha: 0.7), height: 1.35);
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: const [Colors.white, Colors.white, Colors.transparent],
+        stops: const [0.0, 0.92, 1.0],
+      ).createShader(bounds),
+      blendMode: BlendMode.dstIn,
+      child: SizedBox(
+        height: widget.lines * 16.5,
+        child: SingleChildScrollView(
+          controller: _vCtrl,
+          scrollDirection: Axis.vertical,
+          physics: const ClampingScrollPhysics(),
+          child: SingleChildScrollView(
+            controller: _hCtrl,
+            scrollDirection: Axis.horizontal,
+            physics: const ClampingScrollPhysics(),
+            child: Text(
+              widget.text,
+              softWrap: false,
+              style: style,
+            ),
+          ),
+        ),
       ),
     );
   }
