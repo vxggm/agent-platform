@@ -60,6 +60,7 @@ import 'ui/chat/sidebar.dart';
 import 'ui/chat/top_bar.dart';
 import 'ui/design/q_design.dart';
 import 'data/backend_api.dart';
+import 'data/workflow_api.dart';
 import 'ui/pages/ai_config_page.dart';
 import 'ui/pages/auth_page.dart';
 import 'ui/pages/download_env_page.dart';
@@ -331,6 +332,9 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   //   登录后别的页面还是未登录态。所以只在这里建一个，往下传。
 
   final BackendApi _api = BackendApi();
+
+  /// 公共工作流 API（复用 _api 的登录 token，GitHub token 只在服务器）。
+  late final WorkflowApi _workflowApi = WorkflowApi(_api);
 
   /// 钱包接口（复用同一个 BackendApi，共享 token）。
   late final WalletApi _walletApi = WalletApi(_api);
@@ -1051,6 +1055,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           onManageMcp: _aiManageMcp,
           onManageMarketApp: _aiManageMarketApp,
           onPublishApp: _aiPublishApp,
+          workflowApi: _workflowApi,
           chatManager: this,
           terminal: proot,
         )..registerScreenControl(ScreenControlTool.create()));
@@ -1065,6 +1070,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
           onManageMcp: _aiManageMcp,
           onManageMarketApp: _aiManageMarketApp,
           onPublishApp: _aiPublishApp,
+          workflowApi: _workflowApi,
           chatManager: this,
           terminal: DesktopShellExecutor(workingDirectory: workspaceRoot),
         ));

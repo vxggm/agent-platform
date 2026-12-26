@@ -56,6 +56,9 @@ const Map<String, (String, String)> _toolZh = {
   'publish_app': ('发布应用', '把 AI 构建的 APK 发布到应用市场'),
   'manage_market_app': ('管理市场应用', '下架或修改已发布的应用'),
   'publish_mcp': ('发布 MCP', '把 MCP 源码打包发布到市场'),
+  'workflow_manage': ('工作流仓库', '建公共仓库/分分支/查看自己和公共工作流信息'),
+  'workflow_files': ('工作流文件', '上传源码到自己的分支，或列出/读取分支文件'),
+  'workflow_control': ('工作流控制', '提交记录/快照一键恢复/触发 GitHub Actions 构建'),
 };
 
 (String, String) _zhOf(ToolSpec t) {

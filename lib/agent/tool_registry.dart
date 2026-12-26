@@ -41,6 +41,8 @@ import 'chat_manager_bridge.dart';
 import 'file_search.dart' show grepCode, renderGrepHits;
 import 'browser_control.dart' show BrowserAutomation, BrowserDriver;
 import 'browser_driver.dart' show createBrowserDriver;
+import '../data/workflow_api.dart' show WorkflowApi;
+import 'workflow_tools.dart' show WorkflowToolHandler, WorkflowToolSpecs;
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
@@ -84,12 +86,14 @@ class ToolRegistry {
     this.onManageMcp,
     this.onManageMarketApp,
     this.onPublishApp,
+    WorkflowApi? workflowApi,
     this.chatManager,
     this.onAskUser,
     SystemOps? systemOps,
     BrowserDriver? browserDriver,
   })  : _systemOps = systemOps ?? SystemOps.instance,
-        _browser = BrowserAutomation(browserDriver ?? createBrowserDriver());
+        _browser = BrowserAutomation(browserDriver ?? createBrowserDriver()),
+        _workflowApi = workflowApi;
 
   /// 【2026-12-19】AI 向用户发起选项询问：args={question, options:[...], multiple?}
   ///   返回用户选择的 JSON 字符串（作为 tool result 回灌给模型）。
@@ -122,6 +126,15 @@ class ToolRegistry {
   /// 【2026-12-12】AI 发布软件到应用市场（APK + 构建凭证 + 应用内 token）。
   /// args = {apk_path, name, description}。APK 必须由本应用内 AI 构建。
   final Future<String> Function(Map<String, dynamic> args)? onPublishApp;
+
+  /// 【2026-12-26】公共工作流后端客户端（null = 不暴露 AI 工作流工具）。
+  final WorkflowApi? _workflowApi;
+
+  /// 工作流工具处理器：workspaceDir 是 getter，不能当构造期字段初始化，
+  /// 所以每次工具调用时现建（轻量，只持 api 与路径字符串）。
+  WorkflowToolHandler? get _workflowHandler => _workflowApi == null
+      ? null
+      : WorkflowToolHandler(api: _workflowApi!, workspaceDir: workspaceDir);
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
   String workspaceDir;
@@ -253,6 +266,7 @@ class ToolRegistry {
       if (onManageMcp != null) out.add(_specManageMcp);
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       if (onPublishApp != null) out.add(_specPublishApp);
+      if (_workflowApi != null) out.addAll(WorkflowToolSpecs.all);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
       // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
@@ -598,30 +612,40 @@ case 'publish_mcp':
               content: 'publish_plugin 已弃用：插件系统已全面转向 MCP，'
                   '请用 publish_mcp 把 MCP 服务发布到 MCP 市场。',
             );
-         case 'publish_app':
-           return ToolResult(
-             id: call.id,
-             name: call.name,
-             content: onPublishApp != null
-                 ? await onPublishApp!(a)
-                 : '错误：publish_app 未启用（未登录或平台不支持）',
-           );
-case 'manage_mcp':
-           return ToolResult(
-             id: call.id,
-             name: call.name,
-             content: onManageMcp != null
-                 ? await onManageMcp!(a)
-                 : '错误：manage_mcp 未启用（未登录或平台不支持）',
-           );
-         case 'manage_market_app':
-           return ToolResult(
-             id: call.id,
-             name: call.name,
-             content: onManageMarketApp != null
-                 ? await onManageMarketApp!(a)
-                 : '错误：manage_market_app 未启用（未登录或平台不支持）',
-           );
+          case 'publish_app':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: onPublishApp != null
+                  ? await onPublishApp!(a)
+                  : '错误：publish_app 未启用（未登录或平台不支持）',
+            );
+          case 'manage_mcp':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: onManageMcp != null
+                  ? await onManageMcp!(a)
+                  : '错误：manage_mcp 未启用（未登录或平台不支持）',
+            );
+          case 'manage_market_app':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: onManageMarketApp != null
+                  ? await onManageMarketApp!(a)
+                  : '错误：manage_market_app 未启用（未登录或平台不支持）',
+            );
+          case 'workflow_manage':
+          case 'workflow_files':
+          case 'workflow_control':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: _workflowHandler == null
+                  ? '错误：公共工作流工具未启用（需要应用登录态）'
+                  : await _workflowHandler!.run(call.name, a),
+            );
         case 'mcp_list':
           return ToolResult(id: call.id, name: call.name, content: _mcpList());
         case 'mcp_add':

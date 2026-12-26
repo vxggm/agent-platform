@@ -60,6 +60,7 @@ func main() {
 	}
 	ensureSchema()
 	ensureUpdateSchema()
+	ensureWorkflowSchema()
 
 	mux := http.NewServeMux()
 	// ---- 账号 ----
@@ -85,6 +86,15 @@ func main() {
 	// ---- 版本检测 / 更新公告（2026-12-19 二代 2.0）----
 	mux.HandleFunc("/api/app_update.php", handleAppUpdate)
 	mux.HandleFunc("/api/app_notice.php", handleAppNotice)
+	// ---- APK 端公共工作流工具（2026-12-26）----
+	mux.HandleFunc("/api/wf_info.php", handleWfInfo)
+	mux.HandleFunc("/api/wf_repo.php", handleWfRepo)
+	mux.HandleFunc("/api/wf_branch.php", handleWfBranch)
+	mux.HandleFunc("/api/wf_upload.php", handleWfUpload)
+	mux.HandleFunc("/api/wf_files.php", handleWfFiles)
+	mux.HandleFunc("/api/wf_commits.php", handleWfCommits)
+	mux.HandleFunc("/api/wf_snapshot.php", handleWfSnapshot)
+	mux.HandleFunc("/api/wf_workflow.php", handleWfWorkflow)
 	// ---- 静态上传文件（头像 / 论坛附件 / 市场包）----
 	mux.Handle("/api/uploads/", http.StripPrefix("/api/", http.FileServer(http.Dir("/var/www/agent-backend/api"))))
 
