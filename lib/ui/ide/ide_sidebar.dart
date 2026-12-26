@@ -396,18 +396,14 @@ class _IdeSidebarState extends State<IdeSidebar> {
   // ---------------- 中文文件菜单 / 新建 / 重命名 / 删除 ----------------
 
   void _nodeMenu(IdeNode node) {
-    final actions = <PopupMenuEntry<String>>[
-      if (!node.isDir)
-        const PopupMenuItem(value: 'open', child: Text('在编辑器中打开')),
-      const PopupMenuItem(value: 'rename', child: Text('重命名')),
-      const PopupMenuItem(value: 'newFile', child: Text('在此处新建文件')),
-      const PopupMenuItem(value: 'newDir', child: Text('在此处新建文件夹')),
-      const PopupMenuItem(value: 'copyPath', child: Text('复制相对路径')),
-      const PopupMenuItem(value: 'askAi', child: Text('让 AI 分析/修改此文件')),
-      const PopupMenuItem(
-        value: 'delete',
-        child: Text('删除', style: TextStyle(color: Colors.redAccent)),
-      ),
+    final actions = <List<String>>[
+      if (!node.isDir) ['open', '在编辑器中打开'],
+      ['rename', '重命名'],
+      ['newFile', '在此处新建文件'],
+      ['newDir', '在此处新建文件夹'],
+      ['copyPath', '复制相对路径'],
+      ['askAi', '让 AI 分析/修改此文件'],
+      ['delete', '删除'],
     ];
     showModalBottomSheet<void>(
       context: context,
@@ -425,10 +421,13 @@ class _IdeSidebarState extends State<IdeSidebar> {
             ),
             ...actions.map((a) => ListTile(
                   dense: true,
-                  title: a.child,
+                  title: Text(a[1],
+                      style: a[0] == 'delete'
+                          ? const TextStyle(color: Colors.redAccent)
+                          : null),
                   onTap: () {
                     Navigator.pop(ctx);
-                    _handleNodeAction(a.value as String, node);
+                    _handleNodeAction(a[0], node);
                   },
                 )),
             const SizedBox(height: 8),

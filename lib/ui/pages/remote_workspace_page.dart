@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../agent/ssh_client.dart';
 import '../../data/remote_workspace_store.dart';
+import '../../theme/theme_store.dart';
 import '../design/q_design.dart';
 
 class RemoteWorkspacePage extends StatefulWidget {

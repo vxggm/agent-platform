@@ -48,6 +48,7 @@ class IdeTab {
   final String path;
   final CodeLineEditingController controller;
   String savedText;
+  final bool isPreviewTab;
   bool get dirty => controller.text != savedText;
   String get name => path.split('/').last;
 }
@@ -482,5 +483,4 @@ extension _TimeFmt on DateTime {
   }
 }
 
-/// 供编辑器复用的上下文菜单（中文）。
-SelectionToolbarController buildIdeToolbar() => MobileSelectionToolbarController();
+// 结束

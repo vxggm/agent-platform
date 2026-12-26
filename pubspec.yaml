@@ -142,7 +142,11 @@ dependencies:
   #   与项目原有 encrypt 5.0.3（pointycastle ^3.6.2，<4.0.0）兼容；
   #   2.15+ 全升到 pointycastle ^4.0.0，会跟 encrypt 版本求解冲突（CI pub get 挂）。
   # 不依赖终端装 ssh/sshpass：App 进程内直接跑 SSH 协议（握手/认证/SFTP/exec）。
-  dartssh2: ^2.14.0
+  # ⚠ 用本地 vendored 版（third_party/dartssh2 = 2.14.0 源码 + 1 行 Dart 3.14 类型修复）：
+  #   上游 2.14.0 的 sftp_client.dart:602 `bytessRecieved >= length` 在 Dart 3.14 严格
+  #   空安全下报 int?/num 类型错；我们补了 `length!`，其余代码原样未动。
+  dartssh2:
+    path: third_party/dartssh2
 
   # ---- IDE 编辑器（纯 Dart 零原生依赖，手机/桌面全通吃）----
   re_editor: ^0.10.0
