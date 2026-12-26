@@ -18,10 +18,34 @@ class ToolEnableStore {
   static final ToolEnableStore instance = ToolEnableStore._();
 
   static const _prefix = 'tool_enabled_v1_';
+  static const _modulePrefix = 'tool_module_enabled_v1_';
   final Map<String, bool> _cache = {};
+  final Map<String, bool> _moduleCache = {};
 
   /// 是否启用某工具（没记录默认 true）。
   bool isEnabled(String toolName) => _cache[toolName] ?? true;
+
+  /// 模块级开关（没记录默认 true）。照 49 版 tool_visibility：
+  /// 模块关闭 = 整块工具定义不发给模型，直接砍掉提示词长度。
+  bool isModuleEnabled(String moduleId) => _moduleCache[moduleId] ?? true;
+
+  Future<void> setModuleEnabled(String moduleId, bool enabled) async {
+    _moduleCache[moduleId] = enabled;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool('$_modulePrefix$moduleId', enabled);
+    } catch (_) {}
+  }
+
+  Future<void> setAllModules(bool enabled) async {
+    const ids = [
+      'files', 'terminal', 'remote', 'workflow',
+      'browser', 'memory', 'chat', 'mcp', 'ui',
+    ];
+    for (final id in ids) {
+      await setModuleEnabled(id, enabled);
+    }
+  }
 
   /// 加载所有缓存（App 启动时调一次，避免每次查 prefs）。
   Future<void> load() async {
@@ -29,6 +53,9 @@ class ToolEnableStore {
       final sp = await SharedPreferences.getInstance();
       for (final k in sp.getKeys().where((k) => k.startsWith(_prefix))) {
         _cache[k.substring(_prefix.length)] = sp.getBool(k) ?? true;
+      }
+      for (final k in sp.getKeys().where((k) => k.startsWith(_modulePrefix))) {
+        _moduleCache[k.substring(_modulePrefix.length)] = sp.getBool(k) ?? true;
       }
     } catch (_) {}
   }

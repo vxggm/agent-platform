@@ -1,7 +1,13 @@
+// 工具管理浮层 —— 模块分块开关（照 Operit2 preview.49 的
+// SystemToolPromptCategory + tool_visibility / applyToolVisibility）。
+//
+// 每个模块一个总开关 + 可展开查看/细调单个工具；关掉模块 = 整块工具定义
+// 不发给模型，直接砍掉提示词长度（空分类也会整块丢弃，不发空标题）。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../agent/tool_enable_store.dart';
+import '../../agent/tool_modules.dart';
 import '../../agent/tool_registry.dart';
 import '../../agent/tool_types.dart' show ToolSpec;
 import '../../theme/theme_store.dart';
@@ -59,6 +65,15 @@ const Map<String, (String, String)> _toolZh = {
   'workflow_manage': ('工作流仓库', '建公共仓库/分分支/查看自己和公共工作流信息'),
   'workflow_files': ('工作流文件', '上传源码到自己的分支，或列出/读取分支文件'),
   'workflow_control': ('工作流控制', '提交记录/快照一键恢复/触发 GitHub Actions 构建'),
+  'remote_list': ('列出远程工作区', '列出已配置的 SSH 工作区'),
+  'remote_test': ('测试远程连接', '探测 SSH 连接与主机公钥'),
+  'remote_ls': ('远程列目录', '列出远程工作区目录'),
+  'remote_read': ('远程读文件', '读取远程工作区文本文件'),
+  'remote_write': ('远程写文件', '写入远程工作区文件'),
+  'remote_edit': ('远程编辑', '精确替换远程文件内容'),
+  'remote_grep': ('远程搜索', '在远程工作区按内容搜索'),
+  'remote_glob': ('远程找文件', '按文件名查找远程文件'),
+  'remote_shell': ('远程命令', '在远程工作区执行 shell 命令'),
 };
 
 (String, String) _zhOf(ToolSpec t) {
@@ -68,7 +83,7 @@ const Map<String, (String, String)> _toolZh = {
   return (name, t.description);
 }
 
-/// 打开工具管理浮层。返回是否有改动（供调用方决定是否提示）。
+/// 打开工具管理浮层。
 Future<void> showToolManagerSheet(
   BuildContext context, {
   required ToolRegistry registry,
@@ -79,8 +94,8 @@ Future<void> showToolManagerSheet(
     context: context,
     anchorRect: anchor,
     alignment: Alignment.bottomRight,
-    maxWidth: 320,
-    maxHeight: 480,
+    maxWidth: 360,
+    maxHeight: 540,
     builder: (ctx, anim, dismiss) => _ToolManagerBody(
       registry: registry,
       onChanged: onChanged,
@@ -100,6 +115,7 @@ class _ToolManagerBody extends StatefulWidget {
 class _ToolManagerBodyState extends State<_ToolManagerBody> {
   final _searchCtrl = TextEditingController();
   final _store = ToolEnableStore.instance;
+  final Set<String> _expandedModules = {};
 
   @override
   void dispose() {
@@ -109,22 +125,20 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
 
   List<ToolSpec> get _all => widget.registry.allSpecs();
 
-  List<ToolSpec> get _filtered {
-    final q = _searchCtrl.text.trim().toLowerCase();
-    final all = _all;
-    if (q.isEmpty) return all;
-    return all
-        .where((t) {
-          final zh = _zhOf(t);
-          return t.name.toLowerCase().contains(q) ||
-              t.description.toLowerCase().contains(q) ||
-              zh.$1.contains(q) ||
-              zh.$2.contains(q);
-        })
-        .toList(growable: false);
+  bool _matches(ToolSpec t, String q) {
+    if (q.isEmpty) return true;
+    final zh = _zhOf(t);
+    return t.name.toLowerCase().contains(q) ||
+        t.description.toLowerCase().contains(q) ||
+        zh.$1.contains(q) ||
+        zh.$2.contains(q);
   }
 
-  int get _enabledCount => _all.where((t) => _store.isEnabled(t.name)).length;
+  int get _enabledCount => _all
+      .where((t) =>
+          _store.isModuleEnabled(moduleOfTool(t.name)) &&
+          _store.isEnabled(t.name))
+      .length;
 
   Future<void> _toggle(String name, bool v) async {
     HapticFeedback.selectionClick();
@@ -134,9 +148,21 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
     widget.onChanged?.call();
   }
 
+  Future<void> _toggleModule(String id, bool v) async {
+    HapticFeedback.selectionClick();
+    await _store.setModuleEnabled(id, v);
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final list = _filtered;
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final groups = groupSpecsByModule(
+      _all.where((t) => _matches(t, q)),
+    );
+    final modById = {for (final m in toolModules) m.id: m};
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
       child: Column(
@@ -148,7 +174,7 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
               Icon(Icons.construction_outlined, size: 17, color: AColors.accent),
               const SizedBox(width: 8),
               Expanded(
-                child: Text('工具管理',
+                child: Text('工具模块',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -161,16 +187,14 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
                   borderRadius: BorderRadius.circular(99),
                 ),
                 child: Text('$_enabledCount/${_all.length}',
-                    style:
-                        TextStyle(fontSize: 10, color: AColors.accent)),
+                    style: TextStyle(fontSize: 10, color: AColors.accent)),
               ),
             ],
           ),
           const SizedBox(height: 4),
-          Text('关掉的工具不会出现在模型的可用列表里（下次请求生效）',
+          Text('按模块整块关闭可缩短工具提示词；展开模块可单独微调',
               style: TextStyle(fontSize: 10.5, color: AColors.muted)),
           const SizedBox(height: 10),
-          // 搜索
           Container(
             decoration: BoxDecoration(
               color: AColors.surfaceAlt,
@@ -181,9 +205,8 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
               onChanged: (_) => setState(() {}),
               style: TextStyle(fontSize: 12, color: AColors.ink),
               decoration: InputDecoration(
-                hintText: '搜索工具名 / 说明',
-                prefixIcon:
-                    Icon(Icons.search, size: 16, color: AColors.muted),
+                hintText: '搜索模块 / 工具名 / 说明',
+                prefixIcon: Icon(Icons.search, size: 16, color: AColors.muted),
                 border: InputBorder.none,
                 isDense: true,
                 contentPadding:
@@ -192,7 +215,6 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
             ),
           ),
           const SizedBox(height: 8),
-          // 全开 / 全关
           Row(
             children: [
               Expanded(
@@ -200,6 +222,7 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
                   label: '全部开启',
                   style: QButtonStyle.outline,
                   onTap: () async {
+                    await _store.setAllModules(true);
                     for (final t in _all) {
                       await _store.setEnabled(t.name, true);
                     }
@@ -215,9 +238,7 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
                   label: '全部关闭',
                   style: QButtonStyle.outline,
                   onTap: () async {
-                    for (final t in _all) {
-                      await _store.setEnabled(t.name, false);
-                    }
+                    await _store.setAllModules(false);
                     if (!mounted) return;
                     setState(() {});
                     widget.onChanged?.call();
@@ -227,8 +248,7 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
             ],
           ),
           const SizedBox(height: 8),
-          // 工具列表
-          if (list.isEmpty)
+          if (groups.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24),
               child: Center(
@@ -240,10 +260,81 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,
-                itemCount: list.length,
+                itemCount: groups.length,
                 separatorBuilder: (_, __) =>
                     Container(height: 1, color: AColors.lineSoft),
-                itemBuilder: (_, i) => _toolRow(list[i]),
+                itemBuilder: (_, i) {
+                  final id = groups.keys.elementAt(i);
+                  final list = groups[id]!;
+                  final mod = modById[id];
+                  final enabled = _store.isModuleEnabled(id);
+                  final expanded = _expandedModules.contains(id);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          children: [
+                            InkWell(
+                              onTap: () => setState(() {
+                                if (expanded) {
+                                  _expandedModules.remove(id);
+                                } else {
+                                  _expandedModules.add(id);
+                                }
+                              }),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    expanded
+                                        ? Icons.expand_more
+                                        : Icons.chevron_right,
+                                    size: 16,
+                                    color: AColors.muted,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        mod?.label ?? id,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: enabled
+                                              ? AColors.ink
+                                              : AColors.faint,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${mod?.description ?? ''} · ${list.length} 项',
+                                        style: TextStyle(
+                                            fontSize: 10,
+                                            color: AColors.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Spacer(),
+                            Switch(
+                              value: enabled,
+                              activeColor: AColors.accent,
+                              onChanged: (v) => _toggleModule(id, v),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (expanded) ...[
+                        ...list.map((t) => _toolRow(t, enabled)),
+                        const SizedBox(height: 4),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
         ],
@@ -251,12 +342,13 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
     );
   }
 
-  Widget _toolRow(ToolSpec t) {
+  Widget _toolRow(ToolSpec t, bool moduleEnabled) {
     final enabled = _store.isEnabled(t.name);
     final isMcp = t.name.contains('__');
     final zh = _zhOf(t);
+    final effective = moduleEnabled && enabled;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
       child: Row(
         children: [
           Icon(
@@ -269,23 +361,23 @@ class _ToolManagerBodyState extends State<_ToolManagerBody> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
-children: [
-                  Text(
-                    zh.$1,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: enabled ? AColors.ink : AColors.faint),
-                  ),
-                  Text(
-                    zh.$2,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 10, color: AColors.muted),
-                  ),
-                ],
+              children: [
+                Text(
+                  zh.$1,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: effective ? AColors.ink : AColors.faint),
+                ),
+                Text(
+                  zh.$2,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: AColors.muted),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 6),

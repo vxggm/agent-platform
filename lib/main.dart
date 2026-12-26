@@ -38,6 +38,7 @@ import 'ui/pages/dsh_deploy_page.dart';
 import 'ui/pages/browser_page.dart';
 import 'ui/pages/shared_browser_page.dart';
 import 'ui/pages/update_page.dart';
+import 'ui/pages/remote_workspace_page.dart';
 import 'agent/screen_control_tool.dart';
 import 'agent/plugin_installer.dart';
 import 'agent/tool_registry.dart';
@@ -1875,6 +1876,8 @@ onSaved: (cfg) {
               onOpenSystemManage: () => _pushRoute(AppRoute.systemManage),
               // 【2026-12-14】设备互联：局域网手机发现 + 配对（纯端对端）
               onOpenDeviceLink: () => _pushRoute(AppRoute.deviceLink),
+              // 【2026-12-26】远程工作区（SSH + 9 个 AI 工具）
+              onOpenRemoteWorkspace: () => _pushRoute(AppRoute.remoteWorkspace),
               // 【2026-12-18】部署服务（dsh）：所有 Android 显示
               onOpenDeploy: () => _pushRoute(AppRoute.dshDeploy),
               showDeploy: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
@@ -1923,6 +1926,12 @@ onSaved: (cfg) {
           // ---------------- 部署服务（dsh 0.3.0）----------------
           case AppRoute.dshDeploy:
             return DshDeployPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
+          // ---------------- 远程工作区（SSH）----------------
+          case AppRoute.remoteWorkspace:
+            return RemoteWorkspacePage(
               onBack: () => _shellKey.currentState?.pop(),
             );
 

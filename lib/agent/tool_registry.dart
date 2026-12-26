@@ -42,7 +42,10 @@ import 'file_search.dart' show grepCode, renderGrepHits;
 import 'browser_control.dart' show BrowserAutomation, BrowserDriver;
 import 'browser_driver.dart' show createBrowserDriver;
 import '../data/workflow_api.dart' show WorkflowApi;
+import '../data/remote_workspace_store.dart' show RemoteWorkspaceStore;
 import 'workflow_tools.dart' show WorkflowToolHandler, WorkflowToolSpecs;
+import 'remote_workspace_tools.dart' show RemoteWorkspaceTools;
+import 'tool_modules.dart' show moduleOfTool;
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
@@ -93,7 +96,8 @@ class ToolRegistry {
     BrowserDriver? browserDriver,
   })  : _systemOps = systemOps ?? SystemOps.instance,
         _browser = BrowserAutomation(browserDriver ?? createBrowserDriver()),
-        _workflowApi = workflowApi;
+        _workflowApi = workflowApi,
+        _remoteTools = kIsWeb ? null : RemoteWorkspaceTools(RemoteWorkspaceStore.instance);
 
   /// 【2026-12-19】AI 向用户发起选项询问：args={question, options:[...], multiple?}
   ///   返回用户选择的 JSON 字符串（作为 tool result 回灌给模型）。
@@ -135,6 +139,12 @@ class ToolRegistry {
   WorkflowToolHandler? get _workflowHandler => _workflowApi == null
       ? null
       : WorkflowToolHandler(api: _workflowApi!, workspaceDir: workspaceDir);
+
+  /// 【2026-12-26】远程工作区 AI 工具（9 个 remote_*，照一代平移）。
+  final RemoteWorkspaceTools? _remoteTools;
+
+  /// 当前会话的远程工作区工具（Android / 桌面均可用，Web 端 allSpecs 不暴露）。
+  RemoteWorkspaceTools? get remoteTools => _remoteTools;
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
   String workspaceDir;
@@ -196,7 +206,9 @@ class ToolRegistry {
   List<ToolSpec> specs() {
     // allSpecs() 已做过滤，这里直接返回它的结果（保持单一实现）。
     return allSpecs()
-        .where((s) => ToolEnableStore.instance.isEnabled(s.name))
+        .where((s) =>
+            ToolEnableStore.instance.isModuleEnabled(moduleOfTool(s.name)) &&
+            ToolEnableStore.instance.isEnabled(s.name))
         .toList(growable: false);
   }
 
@@ -267,6 +279,7 @@ class ToolRegistry {
       if (onManageMarketApp != null) out.add(_specManageMarketApp);
       if (onPublishApp != null) out.add(_specPublishApp);
       if (_workflowApi != null) out.addAll(WorkflowToolSpecs.all);
+      if (_remoteTools != null) out.addAll(RemoteWorkspaceTools.specs);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
       // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
@@ -645,6 +658,22 @@ case 'publish_mcp':
               content: _workflowHandler == null
                   ? '错误：公共工作流工具未启用（需要应用登录态）'
                   : await _workflowHandler!.run(call.name, a),
+            );
+          case 'remote_list':
+          case 'remote_test':
+          case 'remote_ls':
+          case 'remote_read':
+          case 'remote_write':
+          case 'remote_edit':
+          case 'remote_grep':
+          case 'remote_glob':
+          case 'remote_shell':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: _remoteTools == null
+                  ? '错误：远程工作区工具未启用'
+                  : await _remoteTools!.run(call.name, a),
             );
         case 'mcp_list':
           return ToolResult(id: call.id, name: call.name, content: _mcpList());

@@ -38,6 +38,7 @@ class SettingsPage extends StatefulWidget {
     this.onOpenBackground,
     this.onOpenSystemManage,
     this.onOpenDeviceLink,
+    this.onOpenRemoteWorkspace,
     this.onOpenDeploy,
     this.showDeploy = false,
     this.onOpenBrowser,
@@ -61,8 +62,9 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenBuiltinService;
   final VoidCallback? onOpenBackground;
   final VoidCallback? onOpenSystemManage;
-  final VoidCallback? onOpenDeviceLink;
-  final VoidCallback? onOpenDeploy;
+final VoidCallback? onOpenDeviceLink;
+    final VoidCallback? onOpenRemoteWorkspace;
+    final VoidCallback? onOpenDeploy;
 
   /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
   final bool showDeploy;
@@ -94,6 +96,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenBackground => widget.onOpenBackground;
   VoidCallback? get onOpenSystemManage => widget.onOpenSystemManage;
   VoidCallback? get onOpenDeviceLink => widget.onOpenDeviceLink;
+  VoidCallback? get onOpenRemoteWorkspace => widget.onOpenRemoteWorkspace;
   VoidCallback? get onOpenDeploy => widget.onOpenDeploy;
   bool get showDeploy => widget.showDeploy;
   VoidCallback? get onOpenBrowser => widget.onOpenBrowser;
@@ -294,6 +297,21 @@ children: [
                 iconColor: AColors.teal,
                 showArrow: true,
                 onTap: onOpenDeviceLink,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          QStaggeredIn(
+            index: 11,
+            child: QCard(
+              padding: EdgeInsets.zero,
+              child: QSettingRow(
+                title: '远程工作区',
+                subtitle: 'SSH 连接远程服务器 · 给 AI 配 9 个远程工具',
+                icon: Icons.dns_outlined,
+                iconColor: AColors.violet,
+                showArrow: true,
+                onTap: onOpenRemoteWorkspace,
               ),
             ),
           ),
