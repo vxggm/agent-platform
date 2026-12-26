@@ -30,6 +30,7 @@ import 'md/md_view.dart';
 import 'scroll/chained_scroll.dart';
 import 'tool_call_step.dart';
 import 'tool_activity_row.dart' show ToolDisclosure;
+import 'thinking_preview_buffer.dart' show ThinkingPreviewBuffer;
 import 'thinking_preview_ticker.dart';
 
 // 动画时长（49 版常量，一个不改）
@@ -440,9 +441,9 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
   /// 每次展开自增，作为正文的 ValueKey —— 让 AnimatedSwitcher 把它当
   /// 新子树插入，从而触发入场动画（真源 `_expandSession` 同款用法）。
   int _expandSession = 0;
-
   /// 用户是否手动干预过展开态（真源 `_userOverride`）。
   bool? _userOverride;
+  final ThinkingPreviewBuffer _previewBuffer = ThinkingPreviewBuffer();
 
   @override
   void dispose() {
@@ -460,25 +461,10 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
     });
   }
 
-  String get _preview {
-    final text = widget.part.reasoning.trim();
-    if (text.isEmpty) return '';
-    const capacity = 1000;
-    final tail = text.length > capacity
-        ? '…${text.substring(text.length - capacity)}'
-        : text;
-    final lines = tail.split(RegExp(r'\r?\n')).map((l) {
-      var s = l.trim().replaceFirst(RegExp(r'^[#*\->\s]+'), '');
-      return s;
-    }).where((s) => s.isNotEmpty).toList();
-    if (lines.isEmpty) return '';
-    final recent = lines.length > 8 ? lines.sublist(lines.length - 8) : lines;
-    return recent.join('\n');
-  }
-
   @override
   Widget build(BuildContext context) {
     final content = widget.part.reasoning.trim();
+    final preview = _expanded ? '' : _previewBuffer.update(content);
     if (content.isEmpty) return const SizedBox.shrink();
 
     // 【照真源 CustomXmlRenderer.dart:716-722】
@@ -509,13 +495,16 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
                     color: AColors.muted,
                   ),
                 ),
-                if (!_expanded && _preview.isNotEmpty) ...[
-                  const SizedBox(width: 6),
+                if (!_expanded && preview.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text('·', style: TextStyle(color: AColors.faint)),
+                  ),
                   Expanded(
                     child: ThinkingPreviewTicker(
-                      text: '· $_preview',
+                      text: preview,
+                      textOffset: _previewBuffer.textOffset,
                       isStreaming: false,
-                      lines: 2,
                     ),
                   ),
                 ],
@@ -573,14 +562,7 @@ class _GroupReasoningRowState extends State<_GroupReasoningRow> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 4),
-                                    child: ThinkingPreviewTicker(
-                                      text: content.replaceAll(RegExp(r'\s+'), ' '),
-                                      isStreaming: false,
-                                      lines: 1,
-                                    ),
-                                  ),
+                                  // 49 版展开态只有正文 Markdown，没有额外横滚预览条
                                   AnimatedSize(
                                 alignment: Alignment.topCenter,
                                 duration: const Duration(milliseconds: 240),

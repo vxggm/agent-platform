@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import '../../ai/models.dart';
 import '../../theme/theme_store.dart';
 import 'md/md_view.dart';
+import 'thinking_preview_buffer.dart' show ThinkingPreviewBuffer;
 import 'thinking_preview_ticker.dart';
 
 class ThinkPanel extends StatefulWidget {
@@ -42,6 +43,7 @@ class _ThinkPanelState extends State<ThinkPanel>
   bool _userHasInteracted = false;
   bool _isProgrammaticScroll = false;
   int _expandSession = 0;
+  final ThinkingPreviewBuffer _previewBuffer = ThinkingPreviewBuffer();
 
   @override
   void initState() {
@@ -117,29 +119,13 @@ class _ThinkPanelState extends State<ThinkPanel>
     return false;
   }
 
-  /// 折叠态标题后的预览文本（照 rc.2 ThinkingPreviewBuffer：保留最近 1000 字符，
-  /// 去掉 markdown 前缀，多行供竖向滚动 + 不换行供横向滚动）。
-  String get _preview {
-    final text = widget.part.reasoning.trim();
-    if (text.isEmpty) return '';
-    const capacity = 1000;
-    final tail = text.length > capacity
-        ? '…${text.substring(text.length - capacity)}'
-        : text;
-    final lines = tail.split(RegExp(r'\r?\n')).map((l) {
-      var s = l.trim().replaceFirst(RegExp(r'^[#*\->\s]+'), '');
-      return s;
-    }).where((s) => s.isNotEmpty).toList();
-    if (lines.isEmpty) return '';
-    // 保留最近 8 行，竖向可滚
-    final recent = lines.length > 8 ? lines.sublist(lines.length - 8) : lines;
-    return recent.join('\n');
-  }
-
   @override
   Widget build(BuildContext context) {
     final content = widget.part.reasoning.trim();
-    final preview = _expanded ? '' : _preview;
+    // 49 版真机制：折叠态用 ThinkingPreviewBuffer 增量清理（去标签/代码块/
+    // 行首标记/空白折叠），返回最近 1000 UTF-16 单元；textOffset 给 Ticker
+    // 补偿环形缓冲驱逐前缀造成的横滚跳动。
+    final preview = _expanded ? '' : _previewBuffer.update(content);
     final constraints =
         (_bodyFullHeight) ? const BoxConstraints() : const BoxConstraints(maxHeight: 300);
 
@@ -178,11 +164,11 @@ child: Row(
                          child: Text('·', style: TextStyle(color: AColors.faint)),
                        ),
                        Expanded(
-                         child: ThinkingPreviewTicker(
-                           text: preview,
-                           isStreaming: widget.isStreaming,
-                           lines: 2,
-                         ),
+child: ThinkingPreviewTicker(
+                            text: preview,
+                            textOffset: _previewBuffer.textOffset,
+                            isStreaming: widget.isStreaming,
+                          ),
                        ),
                      ],
                    ],
@@ -223,15 +209,7 @@ child: Row(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // 展开态横向滚动预览条（思考全文单行流向，可手动横滑）
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 6),
-                                    child: ThinkingPreviewTicker(
-                                      text: content.replaceAll(RegExp(r'\s+'), ' '),
-                                      isStreaming: widget.isStreaming,
-                                      lines: 1,
-                                    ),
-                                  ),
+                                  // 49 版展开态只有正文 Markdown，没有额外横滚预览条
                                   AnimatedSize(
                                     alignment: Alignment.topCenter,
                                     duration: const Duration(milliseconds: 240),
