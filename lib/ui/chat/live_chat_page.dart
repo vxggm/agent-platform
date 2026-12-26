@@ -38,6 +38,7 @@ import 'tool_group_grouper.dart';
 import 'tool_group_view.dart';
 import 'think_panel.dart';
 import '../terminal/terminal_page.dart';
+import '../ide/ide_page.dart' show IdePage;
 import '../../agent/desktop_shell_executor.dart';
 import '../../agent/proot_terminal.dart';
 import '../../agent/battery_optimization.dart';
@@ -480,6 +481,38 @@ class _LiveChatPageState extends State<LiveChatPage>
           proot: term is ProotTerminal ? term : null,
           desktop: term is DesktopShellExecutor ? term : null,
           onBack: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+  }
+
+  /// 【2026-12-26】底栏 </> 按钮：打开当前对话专属工作区的内置 IDE。
+  Future<void> _openIdePage(ChatController c) async {
+    final reg = c.agentRegistry;
+    final wsDir = reg?.workspaceDir ?? '';
+    final tcDir = reg?.toolchainDir ?? '';
+    final term = reg?.terminal;
+    final nav = Navigator.of(context);
+    await nav.push(
+      MaterialPageRoute<void>(
+        builder: (pageCtx) => IdePage(
+          workspaceDir: wsDir,
+          sessionLabel: widget.title.isNotEmpty ? widget.title : c.sessionTitle,
+          terminal: term,
+          toolchainDir: tcDir,
+          onBack: () => Navigator.of(pageCtx).pop(),
+          onAskAi: (prompt) {
+            // 回到当前对话，把上下文（文件/选区/提示）填进输入框并聚焦，用户可直接发送
+            Navigator.of(pageCtx).pop();
+            if (mounted) {
+              _inputCtrl.text = prompt;
+              _inputCtrl.selection = TextSelection.fromPosition(
+                TextPosition(offset: prompt.length),
+              );
+              _unfocusInput();
+              setState(() {});
+            }
+          },
         ),
       ),
     );
@@ -995,6 +1028,7 @@ class _LiveChatPageState extends State<LiveChatPage>
                 // 【2026-12-07 照真源】模型胶囊锚定浮层
                 onPickModelWithAnchor: widget.onPickModelWithAnchor,
                 onPickReasoning: widget.onPickReasoning ?? () {},
+                onOpenIde: () => _openIdePage(c),
               ),
             ],
           ),

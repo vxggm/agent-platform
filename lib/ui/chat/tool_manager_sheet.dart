@@ -74,6 +74,14 @@ const Map<String, (String, String)> _toolZh = {
   'remote_grep': ('远程搜索', '在远程工作区按内容搜索'),
   'remote_glob': ('远程找文件', '按文件名查找远程文件'),
   'remote_shell': ('远程命令', '在远程工作区执行 shell 命令'),
+  'ide_open': ('打开编辑器', '绑定项目目录/加载模板或新手课程'),
+  'ide_list_tabs': ('查看编辑器状态', '读取打开的文件/光标位置/选中代码'),
+  'ide_read_file': ('读取代码文件', '读取编辑器中打开或未保存的文件内容'),
+  'ide_edit_file': ('修改代码文件', '实时修改编辑器里的代码，可一键撤销'),
+  'ide_save_file': ('保存代码', '把编辑器未保存的修改写入磁盘'),
+  'ide_build_run': ('运行预览', '实时预览网页/布局，或完整打包 APK'),
+  'ide_read_logs': ('读取运行日志', '查看构建报错与运行日志'),
+  'ide_apply_pending': ('审阅 AI 改动', '查看/接受/撤销 AI 对编辑器做的修改'),
 };
 
 (String, String) _zhOf(ToolSpec t) {

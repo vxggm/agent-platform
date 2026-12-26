@@ -57,6 +57,7 @@ class AgentComposer extends StatefulWidget {
     this.onAttachWithAnchor,
     this.onPickModelWithAnchor,
     this.onOpenTerminal,
+    this.onOpenIde,
     this.attachments = const [],
     this.onRemoveAttachment,
     this.onOpenLocator,
@@ -84,6 +85,8 @@ class AgentComposer extends StatefulWidget {
 
   /// 【2026-12-06 主人定案】加号旁的终端图标：点击直接切终端页。
   final VoidCallback? onOpenTerminal;
+  /// 【2026-12-26】底栏 </> 按钮（顺序 </> → + → ↑），一键打开当前对话工作区的 IDE。
+  final VoidCallback? onOpenIde;
   final List<ComposerAttachment> attachments;
   final void Function(int index)? onRemoveAttachment;
   final VoidCallback? onOpenLocator;
@@ -332,6 +335,15 @@ class _AgentComposerState extends State<AgentComposer> with WidgetsBindingObserv
           ),
         ),
         const SizedBox(width: 8),
+        // 主人 2026-12-26 定案顺序：底栏 </> → + → ↑
+        if (!widget.floatingMode && widget.onOpenIde != null) ...[
+          _IconTarget(
+            icon: Icons.code_rounded,
+            tooltip: '打开代码编辑器（IDE）',
+            onTap: widget.onOpenIde!,
+          ),
+          const SizedBox(width: 6),
+        ],
         _IconTarget(
           key: _attachKey,
           icon: Icons.add,

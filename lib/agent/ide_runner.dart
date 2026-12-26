@@ -1,0 +1,426 @@
+// IDE 运行 / 预览引擎（Android 手机本地跑，桌面走 Web/HTML/布局直渲）。
+//
+// 【三种模式】
+//   1. Web（HTML/CSS/JS）：直接起本地静态 HTTP 服务（127.0.0.1）返回项目文件，
+//      IDE 内嵌 WebView 打开 → 改代码点 ▶ 0.1s 刷新，完全不用构建。
+//   2. Android 布局（res/layout/*.xml 或 *.java）：先用 Dart XML 解析布局生成预览节点
+//      在手机预览框直出界面（不跑 aapt、不签名、不装 APK）；若开启完整构建则走
+//      现有 /toolchain 的 aapt2 + ecj + d8 + apksigner 打出真 APK 并拉起安装。
+//   3. Markdown / 文本：直接在预览面板渲染。
+//
+// 【AI 联动】run() 返回结构化 JSON（ok / mode / message / errors），AI 拿到报错可自动修。
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../ui/ide/ide_controller.dart';
+import 'tool_registry.dart' show TerminalExecutor;
+
+class IdeRunResult {
+  IdeRunResult({
+    required this.ok,
+    required this.mode,
+    required this.message,
+    this.errors = const [],
+    this.durationMs = 0,
+  });
+  final bool ok;
+  final String mode;
+  final String message;
+  final List<IdeBuildError> errors;
+  final int durationMs;
+
+  Map<String, dynamic> toJson() => {
+        'ok': ok,
+        'mode': mode,
+        'message': message,
+        'duration_ms': durationMs,
+        'errors': errors.map((e) => e.toJson()).toList(),
+      };
+}
+
+class IdeRunner {
+  IdeRunner({required this.controller, this.terminal, this.toolchainDir = ''});
+
+  final IdeController controller;
+  final TerminalExecutor? terminal;
+  final String toolchainDir;
+
+  HttpServer? _server;
+  String? _serverRoot;
+  String? _serverUrl;
+
+  /// 停止本地预览 HTTP 服务。
+  Future<void> dispose() async {
+    await _stopServer();
+  }
+
+  Future<void> _stopServer() async {
+    final s = _server;
+    _server = null;
+    _serverUrl = null;
+    _serverRoot = null;
+    if (s != null) {
+      await s.close(force: true);
+    }
+  }
+
+  /// 启动（或复用）本地静态服务，根目录 = 当前对话工作区。
+  Future<String> ensureServer() async {
+    final root = controller.workspaceDir;
+    if (_server != null && _serverRoot == root && _serverUrl != null) {
+      return _serverUrl!;
+    }
+    await _stopServer();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server = server;
+    _serverRoot = root;
+    _serverUrl = 'http://127.0.0.1:${server.port}/';
+    controller.log('本地预览服务已启动：$_serverUrl');
+    server.listen((req) async {
+      try {
+        await _serve(req);
+      } catch (_) {
+        req.response.statusCode = 500;
+        await req.response.close();
+      }
+    }, onError: (_) {});
+    return _serverUrl!;
+  }
+
+  Future<void> _serve(HttpRequest req) async {
+    final rawPath = Uri.decodeComponent(req.uri.path);
+    final root = _serverRoot ?? controller.workspaceDir;
+    var rel = rawPath.startsWith('/') ? rawPath.substring(1) : rawPath;
+    if (rel.isEmpty) rel = 'index.html';
+    var full = '$root/$rel';
+    var f = File(full);
+    if (!f.existsSync()) {
+      // 尝试 index.html / web/index.html
+      final alt = File('$root/web/$rel');
+      if (alt.existsSync()) f = alt;
+    }
+    final res = req.response;
+    res.headers.set('Access-Control-Allow-Origin', '*');
+    res.headers.set('Cache-Control', 'no-store');
+    if (!f.existsSync()) {
+      res.statusCode = 404;
+      res.headers.contentType = ContentType.html;
+      res.write('<html><body style="font-family:sans-serif;padding:24px"><h3>404 找不到页面</h3><p>${req.uri.path}</p><p>请在项目根目录创建 index.html 或 html/ 目录。</p></body></html>');
+      await res.close();
+      return;
+    }
+    final ext = f.path.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'html':
+      case 'htm':
+        res.headers.contentType = ContentType.html;
+        break;
+      case 'css':
+        res.headers.contentType = ContentType('text', 'css', charset: 'utf-8');
+        break;
+      case 'js':
+        res.headers.contentType = ContentType('application', 'javascript', charset: 'utf-8');
+        break;
+      case 'json':
+        res.headers.contentType = ContentType.json;
+        break;
+      case 'png':
+        res.headers.contentType = ContentType('image', 'png');
+        break;
+      case 'jpg':
+      case 'jpeg':
+        res.headers.contentType = ContentType('image', 'jpeg');
+        break;
+      case 'svg':
+        res.headers.contentType = ContentType('image', 'svg+xml');
+        break;
+      default:
+        res.headers.contentType = ContentType.text;
+    }
+    await res.addStream(f.openRead());
+    await res.close();
+  }
+
+  Future<void> _saveOpenDirtyFiles() async {
+    for (final t in controller.tabs) {
+      if (t.dirty) {
+        final f = File(t.path);
+        await f.parent.create(recursive: true);
+        await f.writeAsString(t.controller.text);
+        t.savedText = t.controller.text;
+      }
+    }
+    if (controller.tabs.isNotEmpty) controller.refreshUi();
+  }
+
+  /// 主入口：构建并运行。
+  Future<IdeRunResult> run({
+    bool openPreview = true,
+    bool fullApkBuild = false,
+    String? entryHtml,
+  }) async {
+    final sw = Stopwatch()..start();
+    if (controller.workspaceDir.isEmpty) {
+      return IdeRunResult(ok: false, mode: 'none', message: '尚未绑定当前对话工作区');
+    }
+    controller.building = true;
+    controller.lastErrors = const [];
+    controller.refreshUi();
+
+    try {
+      await _saveOpenDirtyFiles();
+      final root = controller.workspaceDir;
+
+      // 1) Web 项目优先（index.html 或 html/*.html 存在且无 src/*.java）
+      final webEntry = await _findWebEntry(entryHtml);
+      if (!fullApkBuild && webEntry != null) {
+        final url = await ensureServer();
+        final fullUrl = '$url${Uri.encodeComponent(webEntry)}';
+        controller.showWebPreview(fullUrl);
+        controller.log('网页预览已刷新（0 构建）：$fullUrl');
+        return IdeRunResult(
+          ok: true,
+          mode: 'web',
+          message: '已刷新实时网页预览（无需打包）',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      // 2) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
+      if (fullApkBuild) {
+        return await _buildApk(sw);
+      }
+
+      // 3) 轻量预览：Android 布局直渲 / Markdown / Java 源码预览
+      final layout = await _findLayoutXml();
+      if (layout != null) {
+        final xml = await layout.readAsString();
+        controller.showLayoutPreview(xml);
+        controller.log('布局预览已生成（直出界面，未打包 APK）：${layout.path}');
+        return IdeRunResult(
+          ok: true,
+          mode: 'layout',
+          message: '布局实时预览已更新（未打包 APK）',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      final md = await _firstFileByExt('.md');
+      if (md != null) {
+        controller.showFilePreview(await md.readAsString(), 'markdown');
+        return IdeRunResult(
+          ok: true,
+          mode: 'markdown',
+          message: 'Markdown 预览已刷新',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      final javaFiles = await controller.findFilesByExt('.java');
+      if (javaFiles.isNotEmpty) {
+        final names = javaFiles.take(8).map((f) => controller.relOf(f.path)).join('、');
+        controller.showFilePreview(
+          '# Java 项目源码\n\n已发现 ${javaFiles.length} 个 Java 文件：\n\n'
+              '${javaFiles.map((f) => '- `${controller.relOf(f.path)}`').take(30).join('\n')}\n\n'
+              '> 点顶栏「完整打包」按钮（或 AI 调 ide_build_run(full_apk=true)）即可用 aapt2 + ecj + d8 编译成 APK 安装到手机。',
+          'markdown',
+        );
+        return IdeRunResult(
+          ok: true,
+          mode: 'preview',
+          message: '当前工作区是 Java 项目（$names），已展示源码概览；要生成独立 APK 请用「打包 APK」',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      controller.log('工作区内暂无可预览的 HTML / XML / Markdown 文件');
+      return IdeRunResult(
+        ok: false,
+        mode: 'none',
+        message: '工作区没有可预览的入口文件（可新建网页模板 index.html 或安卓布局 res/layout/main.xml）',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      controller.log('运行异常：$e');
+      return IdeRunResult(
+        ok: false,
+        mode: 'error',
+        message: '运行异常：$e',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } finally {
+      controller.building = false;
+      controller.refreshUi();
+    }
+  }
+
+  Future<String?> _findWebEntry(String? explicit) async {
+    if (explicit != null && explicit.isNotEmpty) {
+      if (File('${controller.workspaceDir}/$explicit').existsSync()) return explicit;
+    }
+    const candidates = ['index.html', 'web/index.html', 'html/index.html', 'app/index.html'];
+    for (final c in candidates) {
+      if (File('${controller.workspaceDir}/$c').existsSync()) return c;
+    }
+    final htmls = await controller.findFilesByExt('.html', maxDepth: 3);
+    if (htmls.isEmpty) return null;
+    return controller.relOf(htmls.first.path);
+  }
+
+  Future<File?> _findLayoutXml() async {
+    final root = controller.workspaceDir;
+    final candidates = [
+      '$root/res/layout/main.xml',
+      '$root/res/layout/activity_main.xml',
+      '$root/src/main/res/layout/activity_main.xml',
+    ];
+    for (final p in candidates) {
+      final f = File(p);
+      if (f.existsSync()) return f;
+    }
+    final xmls = await controller.findFilesByExt('.xml', maxDepth: 4);
+    for (final f in xmls) {
+      if (f.path.contains('/layout/')) return f;
+    }
+    return null;
+  }
+
+  Future<File?> _firstFileByExt(String ext) async {
+    final list = await controller.findFilesByExt(ext, maxDepth: 3);
+    return list.isEmpty ? null : list.first;
+  }
+
+  Future<String> _tcDir() async {
+    if (toolchainDir.isNotEmpty) return toolchainDir;
+    return '/toolchain';
+  }
+
+  /// 完整增量 APK 构建（aapt2 资源缓存 + ecj 增量 + d8 + apksigner）。
+  Future<IdeRunResult> _buildApk(Stopwatch sw) async {
+    final term = terminal;
+    if (term == null || !term.isAvailable) {
+      return IdeRunResult(
+        ok: false,
+        mode: 'apk',
+        message: '本机终端环境未就绪，无法执行完整 APK 打包。请先到「设置 → 下载环境」安装工具链与 JRE17，或用实时网页预览。',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final root = controller.workspaceDir;
+    final tc = await _tcDir();
+    // 在会话工作区内建 .ide-build 缓存目录（bin/classes, gen）
+    final script = r'''
+set -u
+ROOT="$1"
+TC="$2"
+cd "$ROOT" || exit 1
+BUILD="$ROOT/.ide-build"
+mkdir -p "$BUILD/classes" "$BUILD/gen" "$BUILD/res-compiled" "$BUILD/dex"
+[ -f "$BUILD/debug.keystore" ] || cp "$TC/debug.keystore" "$BUILD/debug.keystore"
+
+# 1) 找 AndroidManifest.xml 与资源目录
+MANIFEST="$ROOT/AndroidManifest.xml"
+[ -f "$MANIFEST" ] || MANIFEST="$ROOT/app/src/main/AndroidManifest.xml"
+[ -f "$MANIFEST" ] || MANIFEST="$ROOT/src/main/AndroidManifest.xml"
+if [ ! -f "$MANIFEST" ]; then
+  echo "IDE_ERROR: 找不到 AndroidManifest.xml，无法打包独立 APK" >&2
+  exit 11
+fi
+RES="$ROOT/res"
+[ -d "$RES" ] || RES="$ROOT/app/src/main/res"
+[ -d "$RES" ] || RES="$ROOT/src/main/res"
+
+echo "[IDE] 1/5 编译资源 aapt2..."
+if [ -d "$RES" ]; then
+  "$TC/aapt2" compile --dir "$RES" -o "$BUILD/res.zip" || { echo "IDE_ERROR: aapt2 compile 失败" >&2; exit 12; }
+fi
+
+echo "[IDE] 2/5 链接资源生成 R.java..."
+if [ -d "$RES" ]; then
+  "$TC/aapt2" link -o "$BUILD/resources.ap_" -I "$TC/android.jar" \
+    --manifest "$MANIFEST" --java "$BUILD/gen" --auto-add-overlay "$BUILD/res.zip" \
+    || { echo "IDE_ERROR: aapt2 link 失败" >&2; exit 13; }
+else
+  "$TC/aapt2" link -o "$BUILD/resources.ap_" -I "$TC/android.jar" \
+    --manifest "$MANIFEST" --java "$BUILD/gen" || { echo "IDE_ERROR: aapt2 link 失败" >&2; exit 13; }
+fi
+
+echo "[IDE] 3/5 Java 编译（ecj）..."
+find "$ROOT/src" "$ROOT/gen" "$BUILD/gen" -name '*.java' 2>/dev/null > "$BUILD/sources.txt"
+if [ ! -s "$BUILD/sources.txt" ]; then
+  find "$ROOT" -name '*.java' -not -path "$BUILD/*" 2>/dev/null > "$BUILD/sources.txt"
+fi
+java -jar "$TC/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
+  -cp "$TC/android.jar" -d "$BUILD/classes" @"$BUILD/sources.txt" \
+  || { echo "IDE_ERROR: Java 编译失败" >&2; exit 14; }
+
+echo "[IDE] 4/5 转 DEX（d8）..."
+find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
+java -cp "$TC/d8.jar" com.android.tools.r8.D8 --release --lib "$TC/android.jar" \
+  --output "$BUILD/dex" @"$BUILD/classes.txt" \
+  || { echo "IDE_ERROR: d8 转换失败" >&2; exit 15; }
+
+echo "[IDE] 5/5 打包并签名 APK..."
+python3 - "$BUILD/resources.ap_" "$BUILD/dex/classes.dex" "$BUILD/unsigned.apk" <<'PY'
+import sys, zipfile
+src, dex, out = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zout:
+    for item in zin.infolist():
+        if item.filename == 'classes.dex':
+            continue
+        zout.writestr(item, zin.read(item.filename))
+    zout.write(dex, 'classes.dex')
+PY
+[ -f "$BUILD/unsigned.apk" ] || cp "$BUILD/resources.ap_" "$BUILD/unsigned.apk"
+java -jar "$TC/apksigner.jar" sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
+  || java -cp "$TC/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
+  || { echo "IDE_ERROR: APK 签名失败" >&2; exit 16; }
+cp "$BUILD/unsigned.apk" "$ROOT/app-debug.apk"
+echo "IDE_APK_OK: $ROOT/app-debug.apk"
+''';
+    controller.log('开始完整打包 APK（aapt2 → ecj → d8 → apksigner）…');
+    final out = await term.run(
+      "sh -c ${_shQuote(script)} ide-build ${_shQuote(root)} ${_shQuote(tc)}",
+      timeoutMs: 180000,
+    );
+    for (final line in out.split('\n')) {
+      if (line.trim().isNotEmpty) controller.log(line.trim());
+    }
+    if (out.contains('IDE_APK_OK:')) {
+      controller.log('APK 打包成功：$root/app-debug.apk');
+      return IdeRunResult(
+        ok: true,
+        mode: 'apk',
+        message: 'APK 已打包成功：app-debug.apk（可在文件管理或下载目录安装，或用 install_apk 工具安装）',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final errs = <IdeBuildError>[];
+    for (final line in out.split('\n')) {
+      // ecj 错误格式：文件名:行号 或 文件名 (line) / file:///...:line:col
+      final m = RegExp(r'([^:\s]+\.java):(\d+)').firstMatch(line);
+      if (m != null) {
+        errs.add(IdeBuildError(
+          file: m.group(1)!,
+          line: int.tryParse(m.group(2)!) ?? 0,
+          message: line.trim(),
+        ));
+      } else if (line.contains('IDE_ERROR')) {
+        errs.add(IdeBuildError(file: '', line: 0, message: line.trim()));
+      }
+    }
+    controller.lastErrors = errs;
+    return IdeRunResult(
+      ok: false,
+      mode: 'apk',
+      message: 'APK 打包失败，共 ${errs.length} 个错误，可在「日志」面板查看详情',
+      errors: errs,
+      durationMs: sw.elapsedMilliseconds,
+    );
+  }
+
+  static String _shQuote(String s) => "'" + s.replaceAll("'", "'\\''") + "'";
+}
+
+// 结束

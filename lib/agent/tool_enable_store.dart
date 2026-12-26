@@ -39,7 +39,7 @@ class ToolEnableStore {
 
   Future<void> setAllModules(bool enabled) async {
     const ids = [
-      'files', 'terminal', 'remote', 'workflow',
+      'files', 'terminal', 'remote', 'workflow', 'ide',
       'browser', 'memory', 'chat', 'mcp', 'ui',
     ];
     for (final id in ids) {

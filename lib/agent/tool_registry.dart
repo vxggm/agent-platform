@@ -46,6 +46,9 @@ import '../data/remote_workspace_store.dart' show RemoteWorkspaceStore;
 import 'workflow_tools.dart' show WorkflowToolHandler, WorkflowToolSpecs;
 import 'remote_workspace_tools.dart' show RemoteWorkspaceTools;
 import 'tool_modules.dart' show moduleOfTool;
+import 'ide_tools.dart' show IdeToolSpecs, IdeToolHandler;
+import '../ui/ide/ide_controller.dart' show IdeController;
+import '../ui/ide/ide_page.dart' show IdeBridge;
 
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
@@ -280,6 +283,7 @@ class ToolRegistry {
       if (onPublishApp != null) out.add(_specPublishApp);
       if (_workflowApi != null) out.addAll(WorkflowToolSpecs.all);
       if (_remoteTools != null) out.addAll(RemoteWorkspaceTools.specs);
+      out.addAll(IdeToolSpecs.specs);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
       // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
@@ -674,6 +678,29 @@ case 'publish_mcp':
               content: _remoteTools == null
                   ? '错误：远程工作区工具未启用'
                   : await _remoteTools!.run(call.name, a),
+            );
+          case 'ide_open':
+          case 'ide_list_tabs':
+          case 'ide_read_file':
+          case 'ide_edit_file':
+          case 'ide_save_file':
+          case 'ide_build_run':
+          case 'ide_read_logs':
+          case 'ide_apply_pending':
+            // 确保 IDE 控制器绑定的是本会话工作区 + 工具链（保证打包/预览路径正确）
+            IdeController.instance.bindWorkspace(workspaceDir);
+            IdeBridge.instance.attachEnvironment(
+              terminal: terminal,
+              toolchainDir: toolchainDir,
+            );
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: await IdeToolHandler(
+                defaultWorkspaceDir: workspaceDir,
+                terminal: terminal,
+                toolchainDir: toolchainDir,
+              ).run(call.name, a),
             );
         case 'mcp_list':
           return ToolResult(id: call.id, name: call.name, content: _mcpList());

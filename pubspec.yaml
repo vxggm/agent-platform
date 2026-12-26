@@ -143,6 +143,11 @@ dependencies:
   # 提供 SSHClient / SSHSocket / SSHKeyPair / SftpClient / hostKey 校验。
   dartssh2: ^4.5.0
 
+  # ---- IDE 编辑器（纯 Dart 零原生依赖，手机/桌面全通吃）----
+  re_editor: ^0.10.0
+  re_highlight: ^0.0.3
+  split_view: ^3.2.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
