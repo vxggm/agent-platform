@@ -731,10 +731,29 @@ class _LiveChatPageState extends State<LiveChatPage>
         );
         return;
       }
-      // 文本文件直接读进消息；二进制以文件名占位
-      final text = await file.readAsString();
-      final head = text.length > 2000 ? text.substring(0, 2000) : text;
-      await widget.controller.sendWithImages('[文件 ${f.name}]\n$head', const []);
+      // 【2026-12-26 照一代 ChatAttachment.copyToWorkspace】不再把文件当文本读
+      //   （二进制 APK/zip 会报 utf-8 解码错）。改为：把文件复制到当前会话工作区
+      //   的 attachments/ 目录，然后把「路径 + 大小」发给 AI —— AI 用终端/文件工具
+      //   自己去读它（二进制文件也能处理）。
+      final ws = widget.controller.agentRegistry?.workspaceDir ?? '';
+      if (ws.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前没有可用工作区，无法保存附件')),
+        );
+        return;
+      }
+      final safeName = f.name.replaceAll(RegExp(r'[/\\]'), '_');
+      final dir = Directory('$ws/attachments');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final dst = File('${dir.path}/${safeName.isEmpty ? 'attachment' : safeName}');
+      await file.copy(dst.path);
+      final size = await dst.length();
+      await widget.controller.sendWithImages(
+        '[文件 ${f.name}]\n已复制到工作区：${dst.path}（${_humanSize(size)}）\n'
+        '这是我的附件，请直接读取这个路径处理它。',
+        const [],
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2393,4 +2412,12 @@ class _PlanPopupBody extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 文件大小人类可读（附件路径提示用）。
+String _humanSize(int n) {
+  if (n < 1024) return '$n B';
+  if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+  if (n < 1024 * 1024 * 1024) return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
+  return '${(n / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
 }
