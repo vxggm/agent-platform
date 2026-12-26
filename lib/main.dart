@@ -1856,7 +1856,7 @@ onSaved: (cfg) {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '2.0.0',
+              version: '2.0.2',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
@@ -2026,7 +2026,7 @@ onSaved: (cfg) {
 
           case AppRoute.about:
             return AboutPage(
-              version: '2.0.0',
+              version: '2.0.2',
               onBack: () => _shellKey.currentState?.pop(),
             );
 
