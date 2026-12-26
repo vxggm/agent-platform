@@ -149,7 +149,10 @@ dependencies:
     path: third_party/dartssh2
 
   # ---- IDE 编辑器（纯 Dart 零原生依赖，手机/桌面全通吃）----
-  re_editor: ^0.10.0
+  # re_editor 本地 vendored（2026-12-26）：从 pub 0.10.0 源码搬进 third_party/re_editor，
+# 以后直接在本仓库改，不用每次去 pub 拉。
+  re_editor:
+    path: third_party/re_editor
   re_highlight: ^0.0.3
   split_view: ^3.2.2
 

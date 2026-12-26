@@ -13,6 +13,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../ui/ide/ide_controller.dart';
 import 'tool_registry.dart' show TerminalExecutor;
 
@@ -293,7 +295,22 @@ class IdeRunner {
 
   Future<String> _tcDir() async {
     if (toolchainDir.isNotEmpty) return toolchainDir;
-    return '/toolchain';
+    if (!kIsWeb && Platform.isAndroid) return '/toolchain';
+    // 桌面端：依次探测常见 toolchain 位置
+    final candidates = <String>[
+      if (Platform.environment['COCOON_TOOLCHAIN'] != null)
+        Platform.environment['COCOON_TOOLCHAIN']!,
+      '${Platform.environment['HOME'] ?? ''}/.cocoon/toolchain',
+      '${Platform.environment['USERPROFILE'] ?? ''}\\.cocoon\\toolchain',
+      '/opt/cocoon/toolchain',
+    ];
+    for (final c in candidates) {
+      if (c.isEmpty) continue;
+      if (File('$c/android.jar').existsSync() && File('$c/ecj.jar').existsSync()) {
+        return c;
+      }
+    }
+    return candidates.firstWhere((c) => c.isNotEmpty, orElse: () => '/toolchain');
   }
 
   /// 完整增量 APK 构建（aapt2 资源缓存 + ecj 增量 + d8 + apksigner）。
@@ -309,11 +326,41 @@ class IdeRunner {
     }
     final root = controller.workspaceDir;
     final tc = await _tcDir();
+    // 桌面端 toolchain 未就绪时给明确中文指引（不盲目跑 sh -c）
+    if (!kIsWeb && Platform.isWindows) {
+      return IdeRunResult(
+        ok: false,
+        mode: 'apk',
+        message: 'Windows 端完整 APK 打包需要：① JDK 17（java 在 PATH）② 工具链 jar 包（android.jar/ecj.jar/d8.jar/apksigner.jar/aapt2.exe，'
+            '放到 %USERPROFILE%\\.cocoon\\toolchain 或设置环境变量 COCOON_TOOLCHAIN）。'
+            '网页 / 布局实时预览不需要这些，可直接点 ▶ 使用。',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final javaBin = Platform.environment['COCOON_JAVA'] ??
+        (Platform.environment['JAVA_HOME'] != null
+            ? '${Platform.environment['JAVA_HOME']}/bin/java'
+            : 'java');
+    final pyBin = Platform.environment['COCOON_PYTHON'] ?? 'python3';
+    if (!File('$tc/android.jar').existsSync() || !File('$tc/ecj.jar').existsSync()) {
+      final hint = kIsWeb || Platform.isAndroid
+          ? '请到「设置 → 下载环境」安装编译工具链与 JRE17'
+          : '桌面端请把工具链放到 ~/.cocoon/toolchain（或设置 COCOON_TOOLCHAIN），并确保 JDK 17 可用';
+      return IdeRunResult(
+        ok: false,
+        mode: 'apk',
+        message: '完整 APK 打包工具链未就绪（$tc）：$hint。实时预览不需工具链，可直接点 ▶ 使用。',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
     // 在会话工作区内建 .ide-build 缓存目录（bin/classes, gen）
     final script = r'''
 set -u
 ROOT="$1"
 TC="$2"
+JAVA="$3"
+PY="$4"
+"$JAVA" -version >/dev/null 2>&1 || { echo "IDE_ERROR: 找不到 java（需要 JDK 17），请安装或设置 COCOON_JAVA" >&2; exit 10; }
 cd "$ROOT" || exit 1
 BUILD="$ROOT/.ide-build"
 mkdir -p "$BUILD/classes" "$BUILD/gen" "$BUILD/res-compiled" "$BUILD/dex"
@@ -351,18 +398,18 @@ find "$ROOT/src" "$ROOT/gen" "$BUILD/gen" -name '*.java' 2>/dev/null > "$BUILD/s
 if [ ! -s "$BUILD/sources.txt" ]; then
   find "$ROOT" -name '*.java' -not -path "$BUILD/*" 2>/dev/null > "$BUILD/sources.txt"
 fi
-java -jar "$TC/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
+"$JAVA" -jar "$TC/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
   -cp "$TC/android.jar" -d "$BUILD/classes" @"$BUILD/sources.txt" \
   || { echo "IDE_ERROR: Java 编译失败" >&2; exit 14; }
 
 echo "[IDE] 4/5 转 DEX（d8）..."
 find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
-java -cp "$TC/d8.jar" com.android.tools.r8.D8 --release --lib "$TC/android.jar" \
+"$JAVA" -cp "$TC/d8.jar" com.android.tools.r8.D8 --release --lib "$TC/android.jar" \
   --output "$BUILD/dex" @"$BUILD/classes.txt" \
   || { echo "IDE_ERROR: d8 转换失败" >&2; exit 15; }
 
 echo "[IDE] 5/5 打包并签名 APK..."
-python3 - "$BUILD/resources.ap_" "$BUILD/dex/classes.dex" "$BUILD/unsigned.apk" <<'PY'
+"$PY" - "$BUILD/resources.ap_" "$BUILD/dex/classes.dex" "$BUILD/unsigned.apk" <<'PY'
 import sys, zipfile
 src, dex, out = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zout:
@@ -373,15 +420,15 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEF
     zout.write(dex, 'classes.dex')
 PY
 [ -f "$BUILD/unsigned.apk" ] || cp "$BUILD/resources.ap_" "$BUILD/unsigned.apk"
-java -jar "$TC/apksigner.jar" sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
-  || java -cp "$TC/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
+"$JAVA" -jar "$TC/apksigner.jar" sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
+  || "$JAVA" -cp "$TC/apksigner.jar" com.android.apksigner.ApkSignerTool sign --ks "$BUILD/debug.keystore" --ks-pass pass:android "$BUILD/unsigned.apk" \
   || { echo "IDE_ERROR: APK 签名失败" >&2; exit 16; }
 cp "$BUILD/unsigned.apk" "$ROOT/app-debug.apk"
 echo "IDE_APK_OK: $ROOT/app-debug.apk"
 ''';
     controller.log('开始完整打包 APK（aapt2 → ecj → d8 → apksigner）…');
     final out = await term.run(
-      "sh -c ${_shQuote(script)} ide-build ${_shQuote(root)} ${_shQuote(tc)}",
+      "sh -c ${_shQuote(script)} ide-build ${_shQuote(root)} ${_shQuote(tc)} ${_shQuote(javaBin)} ${_shQuote(pyBin)}",
       timeoutMs: 180000,
     );
     for (final line in out.split('\n')) {

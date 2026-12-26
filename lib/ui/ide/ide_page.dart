@@ -22,6 +22,7 @@ import '../../agent/tool_registry.dart' show TerminalExecutor;
 import '../../agent/ide_runner.dart' show IdeRunner, IdeRunResult;
 import '../../theme/theme_store.dart';
 import 'ide_controller.dart';
+import 'ide_editor_extras.dart';
 import 'ide_highlight.dart';
 import 'ide_preview_view.dart';
 import 'ide_sidebar.dart';
@@ -102,6 +103,14 @@ class _IdePageState extends State<IdePage> {
   double _fontSize = 13.5;
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _logScroll = ScrollController();
+
+  /// 每个 Tab 一个查找控制器（re_editor 官方 example：CodeFindController(ctrl)）。
+  final Map<String, CodeFindController> _findCtrls = {};
+  static const SelectionToolbarController _ctxMenu = IdeContextMenuController();
+
+  CodeFindController _findCtrlOf(IdeTab t) {
+    return _findCtrls.putIfAbsent(t.path, () => CodeFindController(t.controller));
+  }
 
   @override
   void initState() {
@@ -781,6 +790,9 @@ class _IdePageState extends State<IdePage> {
                 child: CodeEditor(
                   key: ValueKey(t.path),
                   controller: t.controller,
+                  findController: _findCtrlOf(t),
+                  findBuilder: ideFindBuilder,
+                  toolbarController: _ctxMenu,
                   autofocus: false,
                   wordWrap: _wordWrap,
                   onChanged: (_) {
@@ -825,6 +837,11 @@ class _IdePageState extends State<IdePage> {
                     style: TextButton.styleFrom(minimumSize: Size.zero, padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2)),
                     onPressed: () => c.saveTab(t.path),
                     child: Text(t.dirty ? '保存（未保存）' : '保存', style: TextStyle(fontSize: 10.5, color: AColors.accent)),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(minimumSize: Size.zero, padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2)),
+                    onPressed: () => _findCtrlOf(t).findMode(),
+                    child: Text('查找', style: TextStyle(fontSize: 10.5, color: AColors.muted)),
                   ),
                   TextButton(
                     style: TextButton.styleFrom(minimumSize: Size.zero, padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2)),
