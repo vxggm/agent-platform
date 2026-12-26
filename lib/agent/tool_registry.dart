@@ -143,11 +143,8 @@ class ToolRegistry {
       ? null
       : WorkflowToolHandler(api: _workflowApi!, workspaceDir: workspaceDir);
 
-  /// 【2026-12-26】远程工作区 AI 工具（9 个 remote_*，照一代平移）。
+  /// 【2026-12-26】远程工作区 AI 工具（9 个 remote_*，dartssh2 2.14 纯 Dart SSH）。
   final RemoteWorkspaceTools? _remoteTools;
-
-  /// 当前会话的远程工作区工具（Android / 桌面均可用，Web 端 allSpecs 不暴露）。
-  RemoteWorkspaceTools? get remoteTools => _remoteTools;
 
   /// 会话工作区根。路径类工具的相对路径都解析到这里。
   String workspaceDir;
@@ -676,7 +673,7 @@ case 'publish_mcp':
               id: call.id,
               name: call.name,
               content: _remoteTools == null
-                  ? '错误：远程工作区工具未启用'
+                  ? '错误：远程工作区工具未启用（当前平台不支持）'
                   : await _remoteTools!.run(call.name, a),
             );
           case 'ide_open':

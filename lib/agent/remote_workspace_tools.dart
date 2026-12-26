@@ -1,10 +1,11 @@
-// 远程工作区 AI 工具 —— 照一代 ai/RemoteWorkspaceTools.kt 平移，9 个 remote_* 工具。
+// 远程工作区 AI 工具 —— 9 个 remote_*（照一代 ai/RemoteWorkspaceTools.kt 平移）。
 //   remote_list / remote_test / remote_ls / remote_read / remote_write /
 //   remote_edit / remote_grep / remote_glob / remote_shell
 //
-// 所有路径参数先规范化为远程绝对路径，并强制校验落在 workspace.config.remoteDir
-// 之下（防止模型乱读 /etc/shadow）；workspace_id 省略时用第一个工作区。
+// 底层走内置 dartssh2 2.14.0（lib/agent/ssh_client.dart），不依赖终端装 ssh。
+// 所有路径参数强制校验落在 workspace.config.remoteDir 之内（防越界读 /etc/shadow）。
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 
@@ -17,12 +18,10 @@ class RemoteWorkspaceTools {
 
   final RemoteWorkspaceStore store;
 
-  static const _maxOutput = 256 * 1024;
-
   static const specs = <ToolSpec>[
     ToolSpec(
       'remote_list',
-      '列出所有已配置的远程工作区（SSH）。返回每个工作区的 id、名称、地址、远程目录、认证方式、主机公钥是否已信任。调用其他 remote_* 工具前可先用它确认 workspace_id。',
+      '列出所有已配置的远程工作区（SSH）。返回 id、名称、地址、远程目录、认证方式、主机公钥是否已信任。调用其他 remote_* 工具前可先用它确认 workspace_id。',
       '{"type":"object","properties":{}}',
     ),
     ToolSpec(
@@ -32,7 +31,7 @@ class RemoteWorkspaceTools {
     ),
     ToolSpec(
       'remote_ls',
-      '列出远程工作区某个目录下的文件和子目录。返回 name/type/size/mtime/perms，目录排前面，最多 500 条。',
+      '列出远程工作区某个目录下的文件和子目录（ls -la），最多 500 条。',
       '{"type":"object","properties":{"workspace_id":{"type":"string"},"path":{"type":"string","description":"目录路径，相对路径基于 remoteDir，默认 ."}}}',
     ),
     ToolSpec(
@@ -83,15 +82,6 @@ class RemoteWorkspaceTools {
     throw ArgumentError('找不到 id=$id 的工作区，可用：${all.map((w) => '${w.id}(${w.name})').join(', ')}');
   }
 
-  /// 把路径规范化到 remoteDir 之内（相对路径基于 remoteDir）。
-  String _safePath(RemoteWorkspace ws, String input) {
-    final base = ws.config.remoteDir.trim().isEmpty ? '.' : ws.config.remoteDir.trim();
-    var p = input.trim().isEmpty ? '.' : input.trim();
-    if (!p.startsWith('/')) p = '$base/$p';
-    // 在远程 shell 里用 realpath -m 规整，随后前缀校验
-    return p;
-  }
-
   Future<String> run(String name, Map<String, dynamic> a) async {
     try {
       switch (name) {
@@ -138,12 +128,13 @@ class RemoteWorkspaceTools {
     final ws = await _resolve(a);
     final probe = await SshConnection.probe(ws.config);
     if (ws.config.hostKeyFingerprint.isEmpty) {
-      await store.trustHostKey(ws.id, probe.hostKeyFingerprint);
+      // 首次连接：信任并保存（存 base64 指纹，比较时逐字节一致）
+      await store.trustHostKey(ws.id, probe.fingerprintB64);
     }
     return jsonEncode({
       'success': true,
       'workspace': ws.name,
-      'host_key': probe.hostKeyFingerprint,
+      'host_key': probe.fingerprintHex,
       'home_dir': probe.homeDir,
       'shell': probe.shell,
       'remote_dir': ws.config.remoteDir,
@@ -151,13 +142,12 @@ class RemoteWorkspaceTools {
     });
   }
 
-  /// 统一走 shell 做路径校验 + 列目录/读文件/写文件，避免 SFTP 相对路径歧义。
   Future<SshConnection> _conn(RemoteWorkspace ws) =>
-      SshPool.instance.get(ws.config, key: ws.id);
+      SshPool.instance.get(ws.id, ws.config);
 
   Future<String> _ls(Map<String, dynamic> a) async {
     final ws = await _resolve(a);
-    final p = _safePath(ws, _s(a, 'path'));
+    final p = _s(a, 'path').isEmpty ? '.' : _s(a, 'path');
     final conn = await _conn(ws);
     final base = ws.config.remoteDir.trim().isEmpty ? '.' : ws.config.remoteDir.trim();
     final r = await conn.exec(
@@ -165,7 +155,13 @@ class RemoteWorkspaceTools {
       'case "\$target" in "\$base"|"\$base"/*) ls -la -- "\$target" | head -500 ;; '
       '*) echo PATH_OUT_OF_SCOPE ;; esac',
     );
-    return jsonEncode({'success': r.exitCode == 0 && !r.stdout.contains('PATH_OUT_OF_SCOPE'), 'output': r.stdout.trim(), 'stderr': r.stderr.trim()});
+    final out = r.stdout.trim();
+    final outOfScope = out.contains('PATH_OUT_OF_SCOPE');
+    return jsonEncode({
+      'success': r.exitCode == 0 && !outOfScope,
+      'output': outOfScope ? '' : out,
+      'error': outOfScope ? '路径超出远程工作区目录 ${ws.config.remoteDir}' : r.stderr.trim(),
+    });
   }
 
   Future<String> _read(Map<String, dynamic> a) async {
@@ -173,7 +169,7 @@ class RemoteWorkspaceTools {
     final p = _s(a, 'path');
     if (p.isEmpty) return jsonEncode({'success': false, 'error': 'path 不能为空'});
     final maxBytes = (a['max_bytes'] is int ? a['max_bytes'] as int : 131072).clamp(1, 1 << 20);
-    final conn = await connFor(ws);
+    final conn = await _conn(ws);
     final sftp = await conn.sftp();
     try {
       final abs = await _checkedAbs(sftp, ws, p);
@@ -192,7 +188,7 @@ class RemoteWorkspaceTools {
         await f.close();
       }
     } finally {
-      await sftp.close();
+      sftp.close();
     }
   }
 
@@ -201,7 +197,7 @@ class RemoteWorkspaceTools {
     final p = _s(a, 'path');
     final content = (a['content'] as String?) ?? '';
     if (p.isEmpty) return jsonEncode({'success': false, 'error': 'path 不能为空'});
-    final conn = await connFor(ws);
+    final conn = await _conn(ws);
     final sftp = await conn.sftp();
     try {
       final abs = await _checkedAbs(sftp, ws, p);
@@ -211,13 +207,13 @@ class RemoteWorkspaceTools {
         mode: SftpFileOpenMode.create | SftpFileOpenMode.truncate | SftpFileOpenMode.write,
       );
       try {
-        await f.writeBytes(utf8.encode(content));
+        await f.writeBytes(Uint8List.fromList(utf8.encode(content)));
       } finally {
         await f.close();
       }
       return jsonEncode({'success': true, 'path': abs, 'bytes': utf8.encode(content).length});
     } finally {
-      await sftp.close();
+      sftp.close();
     }
   }
 
@@ -230,7 +226,7 @@ class RemoteWorkspaceTools {
     if (p.isEmpty || old.isEmpty) {
       return jsonEncode({'success': false, 'error': 'path 和 old 不能为空'});
     }
-    final conn = await connFor(ws);
+    final conn = await _conn(ws);
     final sftp = await conn.sftp();
     try {
       final abs = await _checkedAbs(sftp, ws, p);
@@ -251,13 +247,13 @@ class RemoteWorkspaceTools {
         mode: SftpFileOpenMode.truncate | SftpFileOpenMode.write,
       );
       try {
-        await w.writeBytes(utf8.encode(text));
+        await w.writeBytes(Uint8List.fromList(utf8.encode(text)));
       } finally {
         await w.close();
       }
       return jsonEncode({'success': true, 'path': abs, 'replaced': replaceAll ? count : 1});
     } finally {
-      await sftp.close();
+      sftp.close();
     }
   }
 
@@ -268,9 +264,9 @@ class RemoteWorkspaceTools {
     final p = _s(a, 'path').isEmpty ? '.' : _s(a, 'path');
     final include = _s(a, 'include');
     final incArg = include.isEmpty ? '' : ' --include=${_q(include)}';
-    final conn = await connFor(ws);
+    final conn = await _conn(ws);
     final r = await conn.exec(
-      'cd ${_q(ws.config.remoteDir)} && grep -rn$incArg -- ${_q(pattern)} ${_q(p)} 2>/dev/null | head -200',
+      'grep -rn$incArg -- ${_q(pattern)} ${_q(p)} 2>/dev/null | head -200',
       timeoutMs: 30000,
     );
     return jsonEncode({'success': true, 'output': r.stdout.trim()});
@@ -281,9 +277,9 @@ class RemoteWorkspaceTools {
     final pattern = _s(a, 'pattern');
     if (pattern.isEmpty) return jsonEncode({'success': false, 'error': 'pattern 不能为空'});
     final p = _s(a, 'path').isEmpty ? '.' : _s(a, 'path');
-    final conn = await connFor(ws);
+    final conn = await _conn(ws);
     final r = await conn.exec(
-      'cd ${_q(ws.config.remoteDir)} && find ${_q(p)} -name ${_q(pattern)} -type f 2>/dev/null | head -300',
+      'find ${_q(p)} -name ${_q(pattern)} -type f 2>/dev/null | head -300',
       timeoutMs: 30000,
     );
     return jsonEncode({'success': true, 'output': r.stdout.trim()});
@@ -294,8 +290,8 @@ class RemoteWorkspaceTools {
     final cmd = _s(a, 'command');
     if (cmd.isEmpty) return jsonEncode({'success': false, 'error': 'command 不能为空'});
     final timeout = (a['timeout_ms'] is int ? a['timeout_ms'] as int : 60000).clamp(1000, 600000);
-    final conn = await connFor(ws);
-    final r = await conn.exec(cmd, timeoutMs: timeout, maxStdout: _maxOutput);
+    final conn = await _conn(ws);
+    final r = await conn.exec(cmd, timeoutMs: timeout);
     return jsonEncode({
       'success': r.exitCode == 0 && !r.timedOut,
       'exit_code': r.exitCode,
@@ -306,13 +302,10 @@ class RemoteWorkspaceTools {
     });
   }
 
-  Future<SshConnection> connFor(RemoteWorkspace ws) => _conn(ws);
-
   /// SFTP 绝对路径 + remoteDir 前缀校验（防越界）。
   Future<String> _checkedAbs(SftpClient sftp, RemoteWorkspace ws, String p) async {
     final baseAbs = await sftp.absolute(ws.config.remoteDir);
     final targetAbs = p.startsWith('/') ? p : '$baseAbs/$p';
-    // 规范化 '..' 片段
     final parts = <String>[];
     for (final seg in targetAbs.split('/')) {
       if (seg.isEmpty || seg == '.') continue;
@@ -324,12 +317,11 @@ class RemoteWorkspaceTools {
     }
     final normalized = '/${parts.join('/')}';
     final baseParts = baseAbs.split('/').where((s) => s.isNotEmpty).toList();
-    final normParts = parts;
-    if (normParts.length < baseParts.length) {
+    if (parts.length < baseParts.length) {
       throw ArgumentError('路径超出远程工作区目录 ${ws.config.remoteDir}');
     }
     for (var i = 0; i < baseParts.length; i++) {
-      if (normParts[i] != baseParts[i]) {
+      if (parts[i] != baseParts[i]) {
         throw ArgumentError('路径超出远程工作区目录 ${ws.config.remoteDir}');
       }
     }

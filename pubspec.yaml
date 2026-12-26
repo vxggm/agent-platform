@@ -137,11 +137,12 @@ dependencies:
   #    包括 Windows arm64（jsf 在这里只带 x64 DLL 会 fail）。功能不缺失。
   js_interpreter: ^0.0.5
 
-  # ---- 远程工作区（SSH/SFTP，纯 Dart 六端通吃）----
-  # 一代用 JSch（Kotlin 原生），二代用 dartssh2 4.5.0 纯 Dart：
-  # 不引原生插件，不碰 android/ 注入，CI 六目标平台 pub get 直接过。
-  # 提供 SSHClient / SSHSocket / SSHKeyPair / SftpClient / hostKey 校验。
-  dartssh2: ^4.5.0
+  # ---- 远程工作区（SSH/SFTP，纯 Dart 内置协议栈，六端通吃）----
+  # ⚠ 必须锁 dartssh2 2.14.0：这是最后一代用 pointycastle ^3.9.1 的版本，
+  #   与项目原有 encrypt 5.0.3（pointycastle ^3.6.2，<4.0.0）兼容；
+  #   2.15+ 全升到 pointycastle ^4.0.0，会跟 encrypt 版本求解冲突（CI pub get 挂）。
+  # 不依赖终端装 ssh/sshpass：App 进程内直接跑 SSH 协议（握手/认证/SFTP/exec）。
+  dartssh2: ^2.14.0
 
   # ---- IDE 编辑器（纯 Dart 零原生依赖，手机/桌面全通吃）----
   re_editor: ^0.10.0

@@ -148,28 +148,24 @@ class _RemoteWorkspacePageState extends State<RemoteWorkspacePage> {
     setState(() => _status = '正在连接 ${cfg.address} ...');
     try {
       var probeCfg = cfg;
-      if (trustFirst && _hostKey.isNotEmpty) {
-        probeCfg = cfg.copyWith(hostKeyFingerprint: _hostKey);
+      if (trustFirst) {
+        // 用户明确要求重新信任：清掉旧指纹，让本次连接重新采集
+        probeCfg = cfg.copyWith(hostKeyFingerprint: '');
       }
       final probe = await SshConnection.probe(probeCfg);
       if (mounted) {
         setState(() {
-          _hostKey = probe.hostKeyFingerprint;
-          _status = '连接成功 · 指纹 ${probe.hostKeyFingerprint} · shell ${probe.shell} · 目录${probe.remoteDirExists ? '存在' : '不存在'}';
+          _hostKey = probe.fingerprintB64;
+          _status = '连接成功 · 主机指纹 ${probe.fingerprintHex} · shell ${probe.shell} · 目录${probe.remoteDirExists ? '存在' : '不存在'}';
         });
       }
       if (_selectedId != null) {
-        await _store.trustHostKey(_selectedId!, probe.hostKeyFingerprint);
-      }
-    } on SshUnknownHostKeyException catch (e) {
-      if (mounted) {
-        setState(() {
-          _hostKey = e.fingerprint;
-          _status = '首次连接，服务器指纹：${e.fingerprint}。点「测试并信任」确认保存。';
-        });
+        await _store.trustHostKey(_selectedId!, probe.fingerprintB64);
       }
     } on SshHostKeyChangedException catch (e) {
-      if (mounted) setState(() => _status = '⚠ 主机公钥已变更：$e');
+      if (mounted) {
+        setState(() => _status = '⚠ 主机公钥已变更：$e。若确认是服务器重装系统，点「测试并信任」重新信任。');
+      }
     } catch (e) {
       if (mounted) setState(() => _status = '连接失败：$e');
     }
@@ -314,7 +310,7 @@ class _RemoteWorkspacePageState extends State<RemoteWorkspacePage> {
             if (_hostKey.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Text('已信任指纹：$_hostKey',
+                child: Text('已信任主机指纹（base64）：${_hostKey.length > 28 ? '${_hostKey.substring(0, 28)}…' : _hostKey}',
                     style: TextStyle(fontSize: 11, color: AColors.teal)),
               ),
             if (_status != null)
@@ -334,12 +330,11 @@ class _RemoteWorkspacePageState extends State<RemoteWorkspacePage> {
                   style: QButtonStyle.outline,
                   onTap: () => _test(),
                 ),
-                if (_hostKey.isNotEmpty)
-                  QButton(
-                    label: '测试并信任',
-                    style: QButtonStyle.outline,
-                    onTap: () => _test(trustFirst: true),
-                  ),
+                QButton(
+                  label: '测试并信任',
+                  style: QButtonStyle.outline,
+                  onTap: () => _test(trustFirst: true),
+                ),
                 if (_selectedId != null)
                   QButton(
                     label: '删除',

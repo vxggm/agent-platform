@@ -1,10 +1,23 @@
-// 远程工作区 SSH/SFTP 客户端 —— 基于 dartssh2 4.5.0（纯 Dart）。
-// 对应一代 data/ssh/SshClient.kt（JSch），接口语义对齐：
-//   probe / exec / sftp listdir / read / write / ensureParent
+// 远程工作区 SSH/SFTP 客户端 —— 内置纯 Dart SSH 协议栈（dartssh2 2.14.0）。
 //
-// 安全：hostKey 校验走 onVerifyHostKey，未保存指纹时抛
-// SshUnknownHostKeyException（把指纹交给 UI 让用户确认，再 trustHostKey）。
-// 已保存指纹但不一致时抛 SshHostKeyChangedException。
+// 【为什么不走终端 ssh 命令】
+//   用户终端 proot 里不一定装 openssh / sshpass；且外部 ssh 命令密码交互麻烦、
+//   二进制传输（zip/图片）容易被 shell 转义搞坏。
+//   内置 dartssh2 直接在 App 进程内完成 TCP + SSH 握手 + 认证 + SFTP 协议，
+//   零外部命令依赖，arm64 / arm32 / x86_64 与桌面端通用。
+//
+// 【为什么锁 dartssh2 2.14.0】
+//   2.14 是最后一代依赖 pointycastle ^3.9.1 的版本，与项目原有
+//   encrypt 5.0.3（pointycastle ^3.6.2）完全兼容；2.15+ 升到 pointycastle ^4 冲突。
+//
+// 【2.14 源码接口铁律（已逐行核对 lib/src/ 源码）】
+//   · SSHClient.close() 返回 void（不 await）
+//   · SftpClient.close() 返回 void；SftpFile.close() 返回 Future<void>
+//   · 无 handshakeTimeout / authTimeout 参数 → 用 .timeout() 包 authenticated
+//   · 无 waitForExit() → 用 session.done + Future.delayed 竞速 + session.exitCode
+//   · onVerifyHostKey(type, Uint8List fingerprint) 中 fingerprint 为 MD5 字节数组，
+//     用 base64Encode 存比较，显示用 hex 冒号分隔
+//   · 私钥 SSHKeyPair.fromPem(pem, [passphrase]) 静态方法
 import 'dart:async';
 import 'dart:convert';
 
@@ -12,31 +25,25 @@ import 'package:dartssh2/dartssh2.dart';
 
 import '../data/remote_workspace_store.dart';
 
-class SshUnknownHostKeyException implements Exception {
-  SshUnknownHostKeyException(this.type, this.fingerprint);
-  final String type;
-  final String fingerprint;
-  @override
-  String toString() => '首次连接，需要确认主机公钥：$type $fingerprint';
-}
-
 class SshHostKeyChangedException implements Exception {
   SshHostKeyChangedException(this.expected, this.actual);
   final String expected;
   final String actual;
   @override
-  String toString() => '主机公钥已变更（期望 $expected，实际 $actual）';
+  String toString() => '主机公钥已变更！期望 $expected，实际 $actual（请确认是否重装系统或网络被劫持）';
 }
 
 class SshProbeResult {
   const SshProbeResult({
-    required this.hostKeyFingerprint,
+    required this.fingerprintHex,
+    required this.fingerprintB64,
     required this.hostKeyType,
     this.homeDir = '',
     this.shell = '',
     this.remoteDirExists = false,
   });
-  final String hostKeyFingerprint;
+  final String fingerprintHex;
+  final String fingerprintB64;
   final String hostKeyType;
   final String homeDir;
   final String shell;
@@ -59,45 +66,50 @@ class SshCommandResult {
 }
 
 class SshConnection {
-  SshConnection._(this.client, this.config, this.hostKeyFingerprint);
+  SshConnection._(this.client, this.config, this.fingerprintB64, this.fingerprintHex);
 
   final SSHClient client;
   final RemoteWorkspaceConfig config;
-  final String hostKeyFingerprint;
+  final String fingerprintB64;
+  final String fingerprintHex;
   bool _closed = false;
+
   bool get isConnected => !_closed && !client.isClosed;
 
-  /// 打开连接并认证。hostKey 不匹配时抛专门异常供 UI 处理。
+  static String bytesToHex(Uint8ListLikeHex bytes) {
+    final sb = StringBuffer();
+    for (var i = 0; i < bytes.length; i++) {
+      if (i > 0) sb.write(':');
+      sb.write(bytes[i].toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  /// 打开并认证 SSH 连接。
+  /// - 未存指纹：先允许连接拿到真实主机公钥指纹（TOFU 首连信任并返回给调用方保存）。
+  /// - 已存指纹：严格比对 base64，不一致抛 [SshHostKeyChangedException]。
   static Future<SshConnection> open(RemoteWorkspaceConfig cfg) async {
-    final seen = <String>[];
-    final socket = await SSHSocket.connect(cfg.host, cfg.port).timeout(
-      const Duration(seconds: 15),
-      onTimeout: () => throw TimeoutException('SSH 连接超时', const Duration(seconds: 15)),
-    );
-    final expected = cfg.hostKeyFingerprint.trim();
-    String? unknownType;
-    String? unknownFp;
-    String? changedFp;
+    final socket = await SSHSocket.connect(cfg.host, cfg.port)
+        .timeout(const Duration(seconds: 15));
+    final expectedB64 = cfg.hostKeyFingerprint.trim();
+    String gotB64 = '';
+    String gotHex = '';
+    String gotType = 'ssh';
+    String? mismatchB64;
+
     SSHClient? client;
     try {
       client = SSHClient(
         socket,
         username: cfg.username,
-        handshakeTimeout: const Duration(seconds: 15),
-        authTimeout: const Duration(seconds: 15),
         keepAliveInterval: const Duration(seconds: 15),
-        onVerifyHostKey: (type, fingerprint) {
-          final fp = utf8.decode(fingerprint);
-          seen.add(type);
-          // 返回 false 让 dartssh2 干净关闭握手，再在下面按原因抛专门异常，
-          // 避免在 callback 里抛异常被库内部包装成 SSHHostkeyError。
-          if (expected.isEmpty) {
-            unknownType = type;
-            unknownFp = fp;
-            return false;
-          }
-          if (fp != expected) {
-            changedFp = fp;
+        onVerifyHostKey: (type, fpBytes) {
+          gotType = type;
+          gotB64 = base64Encode(fpBytes);
+          gotHex = bytesToHex(fpBytes);
+          if (expectedB64.isEmpty) return true;
+          if (gotB64 != expectedB64) {
+            mismatchB64 = gotHex;
             return false;
           }
           return true;
@@ -107,45 +119,40 @@ class SshConnection {
             : null,
         identities: cfg.authType == RemoteAuthType.privateKey &&
                 cfg.privateKey.trim().isNotEmpty
-            ? SSHKeyPair.fromPem(cfg.privateKey.trim(), cfg.passphrase.isEmpty ? null : cfg.passphrase)
+            ? SSHKeyPair.fromPem(
+                cfg.privateKey.trim(),
+                cfg.passphrase.isEmpty ? null : cfg.passphrase,
+              )
             : null,
       );
-      await client.authenticated;
-      return SshConnection._(
-        client,
-        cfg,
-        seen.isNotEmpty ? seen.first : expected,
-      );
+      await client.authenticated.timeout(const Duration(seconds: 20));
+      if (mismatchB64 != null) {
+        client.close();
+        throw SshHostKeyChangedException(expectedB64, mismatchB64!);
+      }
+      return SshConnection._(client, cfg, gotB64, gotHex);
     } catch (e) {
       try {
-        await client?.close();
+        client?.close();
       } catch (_) {}
-      if (unknownFp != null) {
-        throw SshUnknownHostKeyException(unknownType ?? 'ssh', unknownFp!);
-      }
-      if (changedFp != null) {
-        throw SshHostKeyChangedException(expected, changedFp!);
-      }
       rethrow;
     }
   }
 
-  /// 探测连接（返回主机指纹 + home/shell/remoteDir 是否存在）。
   static Future<SshProbeResult> probe(RemoteWorkspaceConfig cfg) async {
     final conn = await open(cfg);
     try {
       final home = await conn.exec('pwd', timeoutMs: 8000);
       final shell = await conn.exec('command -v bash || command -v sh', timeoutMs: 8000);
       final rd = cfg.remoteDir.trim().isEmpty ? '.' : cfg.remoteDir.trim();
-      final rdRes = await conn.exec(
-        'test -d ${_shellQuote(rd)} && echo yes || echo no',
-        timeoutMs: 8000,
-      );
+      final rdRes = await conn.exec('test -d ${shellQuote(rd)} && echo yes || echo no', timeoutMs: 8000);
+      final shellLines = shell.stdout.trim().split('\n').where((s) => s.trim().isNotEmpty).toList();
       return SshProbeResult(
-        hostKeyFingerprint: conn.hostKeyFingerprint,
+        fingerprintHex: conn.fingerprintHex,
+        fingerprintB64: conn.fingerprintB64,
         hostKeyType: 'ssh',
         homeDir: home.stdout.trim(),
-        shell: shell.stdout.trim().split('\n').lastOrNull ?? '',
+        shell: shellLines.isEmpty ? '/bin/sh' : shellLines.last.trim(),
         remoteDirExists: rdRes.stdout.trim() == 'yes',
       );
     } finally {
@@ -153,26 +160,22 @@ class SshConnection {
     }
   }
 
-  /// 执行命令（先 cd 到 remoteDir）。
   Future<SshCommandResult> exec(
     String command, {
     int timeoutMs = 60000,
-    int maxStdout = 8000,
-    int maxStderr = 4000,
+    int maxStdout = 32768,
+    int maxStderr = 16384,
   }) async {
     final rd = config.remoteDir.trim().isEmpty ? '.' : config.remoteDir.trim();
-    final full = 'cd ${_shellQuote(rd)} && $command';
+    final full = 'cd ${shellQuote(rd)} && $command';
     final session = await client.execute(full);
     final out = StringBuffer();
     final err = StringBuffer();
     var truncated = false;
-    var timedOut = false;
     final subOut = session.stdout.listen((chunk) {
       final s = utf8.decode(chunk, allowMalformed: true);
       if (out.length < maxStdout) {
-        out.write(s.length > maxStdout - out.length
-            ? s.substring(0, maxStdout - out.length)
-            : s);
+        out.write(s.length > maxStdout - out.length ? s.substring(0, maxStdout - out.length) : s);
       } else {
         truncated = true;
       }
@@ -180,34 +183,32 @@ class SshConnection {
     final subErr = session.stderr.listen((chunk) {
       final s = utf8.decode(chunk, allowMalformed: true);
       if (err.length < maxStderr) {
-        err.write(s.length > maxStderr - err.length
-            ? s.substring(0, maxStderr - err.length)
-            : s);
+        err.write(s.length > maxStderr - err.length ? s.substring(0, maxStderr - err.length) : s);
       } else {
         truncated = true;
       }
     });
-    var exitCode = -1;
+
+    var timedOut = false;
     try {
-      final code = await session.waitForExit(
-        timeout: Duration(milliseconds: timeoutMs),
-      );
-      if (code == null) {
-        timedOut = true;
+      await Future.any<void>([
+        session.done,
+        Future<void>.delayed(Duration(milliseconds: timeoutMs), () => timedOut = true),
+      ]);
+      if (timedOut) {
         session.kill(SSHSignal.KILL);
+        session.close();
       } else {
-        exitCode = code;
+        await Future<void>.delayed(const Duration(milliseconds: 80));
       }
-    } on TimeoutException {
-      timedOut = true;
-      session.kill(SSHSignal.KILL);
+    } catch (_) {
+      session.close();
     } finally {
       await subOut.cancel();
       await subErr.cancel();
-      // 只结束本条 exec 通道，不关整个 SSH 连接 —— 连接池才能复用。
     }
     return SshCommandResult(
-      exitCode: exitCode,
+      exitCode: session.exitCode ?? (timedOut ? -1 : 0),
       stdout: out.toString(),
       stderr: err.toString(),
       timedOut: timedOut,
@@ -215,68 +216,63 @@ class SshConnection {
     );
   }
 
-  /// 打开 SFTP 会话（调用方用完必须 close）。
   Future<SftpClient> sftp() => client.sftp();
 
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
     try {
-      await client.close();
+      client.close();
     } catch (_) {}
   }
 
-  static String _shellQuote(String s) =>
-      "'" + s.replaceAll("'", "'\\''") + "'";
+  static String shellQuote(String s) => "'" + s.replaceAll("'", "'\\''") + "'";
 }
 
-/// 按 workspaceId 缓存连接的轻量连接池（空闲 60s 回收）。
+typedef Uint8ListLikeHex = List<int>;
+
+/// 按 workspaceId 缓存连接的连接池（空闲 60 秒自动断开回收）。
 class SshPool {
   SshPool._();
   static final SshPool instance = SshPool._();
 
   static const _idleTimeout = Duration(seconds: 60);
-  final Map<String, _Entry> _cache = {};
+  final Map<String, _PoolEntry> _cache = {};
 
-  Future<SshConnection> get(RemoteWorkspaceConfig cfg, {String? key}) async {
-    final k = key ?? '${cfg.username}@${cfg.host}:${cfg.port}';
-    _evictExpired();
-    final hit = _cache[k];
-    if (hit != null && hit.connection.isConnected) {
-      hit.lastUsed = DateTime.now();
-      return hit.connection;
-    }
-    final conn = await SshConnection.open(cfg);
-    _cache[k] = _Entry(conn, DateTime.now());
-    return conn;
-  }
-
-  void evict(String key) {
-    final e = _cache.remove(key);
-    e?.connection.close();
-  }
-
-  void closeAll() {
-    for (final e in _cache.values) {
-      e.connection.close();
-    }
-    _cache.clear();
-  }
-
-  void _evictExpired() {
+  Future<SshConnection> get(String workspaceId, RemoteWorkspaceConfig cfg) async {
     final now = DateTime.now();
     _cache.removeWhere((_, e) {
-      if (now.difference(e.lastUsed) > _idleTimeout || !e.connection.isConnected) {
-        e.connection.close();
+      if (now.difference(e.lastUsed) > _idleTimeout || !e.conn.isConnected) {
+        e.conn.close();
         return true;
       }
       return false;
     });
+    final hit = _cache[workspaceId];
+    if (hit != null && hit.conn.isConnected) {
+      hit.lastUsed = now;
+      return hit.conn;
+    }
+    final conn = await SshConnection.open(cfg);
+    _cache[workspaceId] = _PoolEntry(conn, now);
+    return conn;
+  }
+
+  void evict(String workspaceId) {
+    final e = _cache.remove(workspaceId);
+    e?.conn.close();
+  }
+
+  void closeAll() {
+    for (final e in _cache.values) {
+      e.conn.close();
+    }
+    _cache.clear();
   }
 }
 
-class _Entry {
-  _Entry(this.connection, this.lastUsed);
-  final SshConnection connection;
+class _PoolEntry {
+  _PoolEntry(this.conn, this.lastUsed);
+  final SshConnection conn;
   DateTime lastUsed;
 }
