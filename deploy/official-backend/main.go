@@ -422,10 +422,12 @@ func (a *api) handleChatProxy(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "登录已失效，请重新登录后再用官方模型")
 		return
 	}
-	// 【额度检查】余额 <= 0 拒绝调用（用兑换码/充值加额度后才能用）。
+	// 【额度检查】余额 < 0.01 元就拒绝调用（2026-12-26 主人定：剩 0.003 还能调用
+	//   而且流式跑很久才扣费，等于白嫖）。小额零头不再放行。
+	const minBalanceCNY = 0.01
 	balance, _, _ := a.getCredit(uid)
-	if balance <= 0 {
-		fail(w, 402, "额度不足，请兑换兑换码或充值后再使用官方模型")
+	if balance < minBalanceCNY {
+		fail(w, 402, "额度不足（余额不足 0.01 元），请兑换兑换码或充值后再使用官方模型")
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
