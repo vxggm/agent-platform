@@ -106,10 +106,28 @@ class _IdePageState extends State<IdePage> {
 
   /// 每个 Tab 一个查找控制器（re_editor 官方 example：CodeFindController(ctrl)）。
   final Map<String, CodeFindController> _findCtrls = {};
-  static const SelectionToolbarController _ctxMenu = IdeContextMenuController();
+  final Map<String, IdeContextMenuController> _ctxMenus = {};
 
   CodeFindController _findCtrlOf(IdeTab t) {
     return _findCtrls.putIfAbsent(t.path, () => CodeFindController(t.controller));
+  }
+
+  /// 每个 Tab 一个上下文菜单控制器（回调绑到该 Tab 的 find/replace 和「问 AI」）。
+  IdeContextMenuController _ctxMenuOf(IdeTab t) {
+    return _ctxMenus.putIfAbsent(
+      t.path,
+      () => IdeContextMenuController(
+        onFind: () => _findCtrlOf(t).findMode(),
+        onReplace: () => _findCtrlOf(t).replaceMode(),
+        onAskAi: (selected) {
+          if (selected.trim().isEmpty) {
+            _goAskAi('请帮我看看当前这个文件写得怎么样，有问题直接帮我改好');
+          } else {
+            _goAskAi('请帮我解释并修改下面这段代码：\n```\n$selected\n```\n');
+          }
+        },
+      ),
+    );
   }
 
   @override
@@ -759,7 +777,12 @@ class _IdePageState extends State<IdePage> {
                       ),
                       const SizedBox(width: 4),
                       InkWell(
-                        onTap: () => c.closeTab(t.path),
+                        onTap: () {
+                          // 先清掉本 Tab 的查找/菜单控制器引用，再关 Tab
+                          _findCtrls.remove(t.path)?.dispose();
+                          _ctxMenus.remove(t.path);
+                          c.closeTab(t.path);
+                        },
                         child: Icon(Icons.close, size: 12, color: AColors.faint),
                       ),
                     ],
@@ -792,7 +815,7 @@ class _IdePageState extends State<IdePage> {
                   controller: t.controller,
                   findController: _findCtrlOf(t),
                   findBuilder: ideFindBuilder,
-                  toolbarController: _ctxMenu,
+                  toolbarController: _ctxMenuOf(t),
                   autofocus: false,
                   wordWrap: _wordWrap,
                   onChanged: (_) {

@@ -1,20 +1,34 @@
-// IDE 编辑器增强件（照 re_editor 官方 example 的 menu.dart 中文版 + find 面板接线）。
+// IDE 编辑器增强件（照 re_editor 官方 example 的 menu.dart 魔改中文版 + find 面板接线）。
 //
 // 官方 example：https://github.com/reqable/re-editor/tree/main/example
 //   · menu.dart  → SelectionToolbarController（选中文本后的上下文菜单）
 //   · find.dart  → CodeFindPanelView（查找 / 替换面板，已原样搬到 ide_find_panel.dart）
 //
-// 这里做三件事：
-//   1. 中文上下文菜单（剪切 / 复制 / 粘贴 / 全选 / 查找）
-//   2. 每 Tab 一个 CodeFindController（打开查找面板用）
-//   3. 查找面板构建器（findBuilder → CodeFindPanelView，中文替换）
+// 魔改差异（和官方 example 的区别）：
+//   · 菜单全中文；加了 查找 / 替换（打开 re_editor 的 findPanel）
+//   · 加了「问 AI：解释这段代码 / 让 AI 修改这段代码」——直接回调 IdePage 的 _goAskAi
+//     （带着文件名 + 行号 + 选中代码回对话，AI 用 ide_* 工具改完实时回填编辑器）
+//   · 回调由 IdePage 构造时注入
 import 'package:flutter/material.dart';
 import 'package:re_editor/re_editor.dart';
 
 import 'ide_find_panel.dart';
 
 class IdeContextMenuController implements SelectionToolbarController {
-  const IdeContextMenuController();
+  const IdeContextMenuController({
+    this.onFind,
+    this.onReplace,
+    this.onAskAi,
+  });
+
+  /// 打开查找面板（re_editor 的 CodeFindController.findMode）。
+  final VoidCallback? onFind;
+
+  /// 打开替换面板（CodeFindController.replaceMode）。
+  final VoidCallback? onReplace;
+
+  /// 询问 AI：selectedText 为当前选中文本（可能为空）。
+  final void Function(String selectedText)? onAskAi;
 
   @override
   void hide(BuildContext context) {}
@@ -28,10 +42,11 @@ class IdeContextMenuController implements SelectionToolbarController {
     required LayerLink layerLink,
     required ValueNotifier<bool> visibility,
   }) {
+    final selected = controller.selectedText;
     showMenu<void>(
       context: context,
       position: RelativeRect.fromSize(
-        anchors.primaryAnchor & const Size(150, double.infinity),
+        anchors.primaryAnchor & const Size(210, double.infinity),
         MediaQuery.of(context).size,
       ),
       items: [
@@ -39,16 +54,44 @@ class IdeContextMenuController implements SelectionToolbarController {
         _item('复制', () => controller.copy()),
         _item('粘贴', () => controller.paste()),
         _item('全选', () => controller.selectAll()),
-        _item('查找', () => controller.cancelSelection()),
+        const PopupMenuDivider(height: 8),
+        if (onFind != null) _item('查找', onFind!),
+        if (onReplace != null) _item('替换', onReplace!),
+        if (onAskAi != null) ...[
+          const PopupMenuDivider(height: 8),
+          _item(
+            selected.trim().isEmpty
+                ? '问 AI：看看这个文件'
+                : '问 AI：解释这段选中的代码',
+            () => onAskAi!(selected),
+            icon: Icons.auto_awesome,
+          ),
+          _item(
+            selected.trim().isEmpty
+                ? '问 AI：帮我优化这个文件'
+                : '问 AI：帮我修改这段选中的代码',
+            () => onAskAi!('请帮我修改下面这段代码：\n```\n$selected\n```\n'),
+            icon: Icons.auto_awesome,
+          ),
+        ],
       ],
     );
   }
 
-  PopupMenuItem<void> _item(String text, VoidCallback onTap) {
+  PopupMenuItem<void> _item(String text, VoidCallback onTap, {IconData? icon}) {
     return PopupMenuItem<void>(
-      height: 34,
+      height: 36,
       onTap: onTap,
-      child: Text(text, style: const TextStyle(fontSize: 13)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 15, color: Colors.deepPurpleAccent),
+            const SizedBox(width: 6),
+          ],
+          Text(text, style: const TextStyle(fontSize: 13)),
+        ],
+      ),
     );
   }
 }
