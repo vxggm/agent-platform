@@ -545,5 +545,4 @@ extension _TimeFmt on DateTime {
   }
 }
 
-/// 供编辑器复用的上下文菜单（中文）。
-SelectionToolbarController buildIdeToolbar() => MobileSelectionToolbarController();
+// 结束
