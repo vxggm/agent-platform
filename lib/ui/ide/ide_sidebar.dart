@@ -16,6 +16,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../theme/theme_store.dart';
 import 'ide_controller.dart';
@@ -414,6 +415,25 @@ class _IdeSidebarState extends State<IdeSidebar> {
     );
   }
 
+  /// 弹出 Android 应用选择面板（Intent.createChooser），绝不硬跳系统浏览器。
+  Future<void> _openWithChooser(IdeNode node) async {
+    const ch = MethodChannel('workspace2/open_file');
+    try {
+      final ok = await ch.invokeMethod<bool>('openWithChooser', {'path': node.path});
+      if (ok != true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有可用的应用打开该文件')),
+        );
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开失败：${e.message}')),
+        );
+      }
+    }
+  }
+
   Future<void> _open(IdeNode n) async {
     await widget.onOpenFile(n.path);
     if (mounted) Navigator.of(context).maybePop();
@@ -424,6 +444,7 @@ class _IdeSidebarState extends State<IdeSidebar> {
   void _nodeMenu(IdeNode node) {
     final actions = <List<String>>[
       if (!node.isDir) ['open', '在编辑器中打开'],
+      if (!node.isDir) ['openWith', '使用其他应用打开'],
       ['rename', '重命名'],
       ['newFile', '在此处新建文件'],
       ['newDir', '在此处新建文件夹'],
@@ -467,6 +488,9 @@ class _IdeSidebarState extends State<IdeSidebar> {
     switch (action) {
       case 'open':
         await widget.onOpenFile(node.path);
+        break;
+      case 'openWith':
+        await _openWithChooser(node);
         break;
       case 'rename':
         await _renameNode(node);

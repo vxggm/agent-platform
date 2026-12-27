@@ -18,6 +18,7 @@ import 'dart:math' as math;
 import 'package:re_editor/re_editor.dart';
 import 'package:split_view/split_view.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../../agent/tool_registry.dart' show TerminalExecutor;
 import '../../agent/ide_runner.dart' show IdeRunner, IdeRunResult;
@@ -291,6 +292,24 @@ class _IdePageState extends State<IdePage> {
     return '$s\n';
   }
 
+  // ---------------- 加号浮层菜单（照加号面板风格：圆角容器 + 弹性入场 + 分段菜单行） ----------------
+
+  void _showIdeToolsSheet() {
+    HapticFeedback.selectionClick();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _IdeToolsSheet(
+        wordWrap: _wordWrap,
+        onSelect: (key) {
+          Navigator.of(ctx).pop();
+          _menuSelected(key);
+        },
+      ),
+    );
+  }
+
   // ---------------- 菜单 / 对话框 ----------------
 
   Future<void> _newFileDialog() async {
@@ -426,11 +445,8 @@ class _IdePageState extends State<IdePage> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         toolbarHeight: 50,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: AColors.ink, size: 21),
-          tooltip: '返回对话',
-          onPressed: widget.onBack,
-        ),
+        // 返回键已去掉：改到底部「问 AI」旁的「返回聊天」按钮（不挤占汉堡菜单位置）。
+        automaticallyImplyLeading: false,
         title: Row(
           children: [
             if (wide)
@@ -485,24 +501,10 @@ class _IdePageState extends State<IdePage> {
             },
             icon: Icon(Icons.save_outlined, size: 20, color: AColors.ink),
           ),
-          PopupMenuButton<String>(
+          IconButton(
             tooltip: '更多功能',
-            icon: Icon(Icons.more_vert, size: 21, color: AColors.ink),
-            color: AColors.surface,
-            onSelected: _menuSelected,
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'lesson', child: Text('新手课程')),
-              const PopupMenuItem(value: 'new_android', child: Text('新建安卓界面模板')),
-              const PopupMenuItem(value: 'new_web', child: Text('新建网页模板（0 构建）')),
-              const PopupMenuItem(value: 'new_file', child: Text('新建文件')),
-              const PopupMenuDivider(),
-              PopupMenuItem(value: 'wrap', child: Text(_wordWrap ? '关闭自动换行' : '开启自动换行')),
-              const PopupMenuItem(value: 'font_plus', child: Text('增大字号')),
-              const PopupMenuItem(value: 'font_minus', child: Text('减小字号')),
-              const PopupMenuItem(value: 'zoom_reset', child: Text('重置双指缩放')),
-              const PopupMenuDivider(),
-              const PopupMenuItem(value: 'save_all', child: Text('全部保存')),
-            ],
+            icon: Icon(Icons.add_circle_outline, size: 23, color: AColors.ink),
+            onPressed: _showIdeToolsSheet,
           ),
         ],
         bottom: PreferredSize(
@@ -1013,6 +1015,11 @@ class _IdePageState extends State<IdePage> {
                     onPressed: () => _goAskAi('请帮我看看当前这个文件写得怎么样，有问题直接帮我改好'),
                     child: Text('问 AI', style: TextStyle(fontSize: 10.5, color: AColors.muted)),
                   ),
+                  TextButton(
+                    style: TextButton.styleFrom(minimumSize: Size.zero, padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2)),
+                    onPressed: widget.onBack,
+                    child: Text('返回聊天', style: TextStyle(fontSize: 10.5, color: AColors.accent, fontWeight: FontWeight.w600)),
+                  ),
                   const Spacer(),
                   if (c.lastErrors.isNotEmpty)
                     Text('${c.lastErrors.length} 个错误', style: const TextStyle(fontSize: 10.5, color: Colors.redAccent)),
@@ -1172,6 +1179,170 @@ class _IdePageState extends State<IdePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// IDE 加号浮层菜单 —— 照加号面板（chat_tools_sheet）同款：
+///   圆角16容器 + 弹簧入场 + 10.5sp 段标题 + 28dp 圆角8图标底 + 12.5sp 标题 + 10.5sp 副标题
+///   逐项错峰入场，彻底替换系统 PopupMenuButton 的大字丑菜单。
+class _IdeToolsSheet extends StatefulWidget {
+  const _IdeToolsSheet({required this.wordWrap, required this.onSelect});
+  final bool wordWrap;
+  final void Function(String key) onSelect;
+
+  @override
+  State<_IdeToolsSheet> createState() => _IdeToolsSheetState();
+}
+
+class _IdeToolsSheetState extends State<_IdeToolsSheet>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 520),
+  )..forward();
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = _anim.value.clamp(0.0, 1.08);
+    final s = (0.90 + 0.10 * t).clamp(0.2, 1.06);
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, child) => Opacity(
+        opacity: (t / 0.22).clamp(0.0, 1.0),
+        child: Transform.translate(
+          offset: Offset(0, 10.0 * (1.0 - t)),
+          child: Transform.scale(
+            scale: s,
+            alignment: Alignment.bottomCenter,
+            child: child,
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 10,
+          right: 10,
+          bottom: MediaQuery.of(context).padding.bottom + 10,
+        ),
+        child: Material(
+          color: AColors.surface,
+          borderRadius: BorderRadius.circular(16),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 460),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _label('项目'),
+                  _row(0, Icons.school_outlined, '新手课程', '加载课程示例（已改动文件只临时预览）', 'lesson'),
+                  _row(1, Icons.android_outlined, '新建安卓界面模板', '创建 AndroidManifest + res/layout/main.xml', 'new_android'),
+                  _row(2, Icons.language, '新建网页模板（0 构建）', '创建 index.html，点 ▶ 瞬间刷新', 'new_web'),
+                  _row(3, Icons.note_add_outlined, '新建文件', '在当前工作区新建任意路径文件', 'new_file'),
+                  const SizedBox(height: 5),
+                  Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
+                  const SizedBox(height: 5),
+                  _label('编辑'),
+                  _row(4, Icons.wrap_text, widget.wordWrap ? '关闭自动换行' : '开启自动换行', '切换长行是否折行显示', 'wrap'),
+                  _row(5, Icons.zoom_in, '增大字号', '当前字号基础上 +1', 'font_plus'),
+                  _row(6, Icons.zoom_out, '减小字号', '当前字号基础上 -1', 'font_minus'),
+                  _row(7, Icons.aspect_ratio, '重置双指缩放', '把双指缩放倍数归回 1.0', 'zoom_reset'),
+                  const SizedBox(height: 5),
+                  Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
+                  const SizedBox(height: 5),
+                  _label('保存'),
+                  _row(8, Icons.save_outlined, '全部保存', '保存所有未保存的编辑器标签', 'save_all'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _label(String label) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.35,
+            color: AColors.muted.withValues(alpha: 0.72),
+          ),
+        ),
+      );
+
+  Widget _row(int index, IconData icon, String title, String subtitle, String key) {
+    final start = (0.06 + index * 0.035).clamp(0.0, 0.45);
+    final end = (start + 0.50).clamp(0.1, 1.0);
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, child) {
+        final localT = Curves.easeOutCubic.transform(
+          ((_anim.value - start) / (end - start)).clamp(0.0, 1.0),
+        );
+        return Opacity(
+          opacity: localT,
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - localT) * 7.0),
+            child: child,
+          ),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(9),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              widget.onSelect(key);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Row(
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: AColors.surfaceAlt,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Center(child: Icon(icon, size: 15, color: AColors.muted)),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: AColors.ink)),
+                        Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, color: AColors.muted.withValues(alpha: 0.78))),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, size: 16, color: AColors.muted.withValues(alpha: 0.65)),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

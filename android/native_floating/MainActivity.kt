@@ -657,13 +657,55 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                              }
                              startActivity(intent)
                              result.success(true)
-                        } catch (e: Exception) {
-                            result.error("open_failed", "${e.message}", null)
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
+                         } catch (e: Exception) {
+                             result.error("open_failed", "${e.message}", null)
+                         }
+                     }
+                     // 【2026-12-27】显式弹出「使用其他应用打开」面板，绝不硬跳浏览器。
+                     //   Intent.createChooser 强制系统展示所有能处理该 MIME 的应用；
+                     //   APK 仍走安装器专用逻辑。
+                     "openWithChooser" -> {
+                         val path = call.argument<String>("path")
+                         if (path.isNullOrEmpty()) {
+                             result.error("empty_path", "path is empty", null)
+                             return@setMethodCallHandler
+                         }
+                         try {
+                             val file = File(path)
+                             if (!file.isFile) {
+                                 result.success(false)
+                                 return@setMethodCallHandler
+                             }
+                             if (file.name.endsWith(".apk", ignoreCase = true)) {
+                                 val apkUri = OperitOpenFileProvider.uriForFile(this@MainActivity, file)
+                                 val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                     setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                     clipData = android.content.ClipData.newRawUri(file.name, apkUri)
+                                 }
+                                 startActivity(installIntent)
+                                 result.success(true)
+                                 return@setMethodCallHandler
+                             }
+                             val uri = OperitOpenFileProvider.uriForFile(this@MainActivity, file)
+                             val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                 setDataAndType(uri, mime)
+                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                 clipData = android.content.ClipData.newRawUri(file.name, uri)
+                             }
+                             val chooser = Intent.createChooser(viewIntent, "使用其他应用打开：${file.name}").apply {
+                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                             }
+                             startActivity(chooser)
+                             result.success(true)
+                         } catch (e: Exception) {
+                             result.error("open_with_failed", "${e.message}", null)
+                         }
+                     }
+                     else -> result.notImplemented()
+                 }
+             }
 
         // 【屏幕控制】无障碍服务通道（照一代 ScreenControlManager.allowed）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workspace2/screen_control")
