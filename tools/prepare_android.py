@@ -695,6 +695,17 @@ def patch_floating(root: pathlib.Path) -> None:
         dst.write_text(text_sb, encoding="utf-8")
         print(f"  SharedBrowserView.kt → {pkg_name_sb}")
 
+    # 1.668) 拷 IdePreviewActivity（IDE dex 层无构建完整预览宿主）
+    ip_src = root / "android/native_floating/IdePreviewActivity.kt"
+    if ip_src.is_file() and fp_pkg.is_dir():
+        import re as _reIp
+        dst = fp_pkg / "IdePreviewActivity.kt"
+        pkg_name_ip = ".".join(fp_pkg.relative_to(root / "android/app/src/main/kotlin").parts)
+        text_ip = ip_src.read_text(encoding="utf-8")
+        text_ip = _reIp.sub(r'^package\s+[\w.]+', f'package {pkg_name_ip}', text_ip, count=1, flags=_reIp.M)
+        dst.write_text(text_ip, encoding="utf-8")
+        print(f"  IdePreviewActivity.kt → {pkg_name_ip}")
+
     # 1.67) 拷 CocoonNotificationListener（通知读取，照 Operit2 preview.49）
     nl_src = root / "android/native_floating/CocoonNotificationListener.kt"
     if nl_src.is_file() and fp_pkg.is_dir():
@@ -762,6 +773,24 @@ def patch_floating(root: pathlib.Path) -> None:
         print("  AndroidManifest: +AgentFloatingService")
     else:
         print("  WARN: 清单里没有 </application>，service 没声明")
+
+    # 2.38) 声明 IdePreviewActivity（IDE dex 层无构建完整预览宿主）
+    s = manifest.read_text(encoding="utf-8")
+    if "IdePreviewActivity" in s:
+        print("  (IdePreviewActivity 已声明，跳过)")
+    elif "</application>" in s:
+        s = s.replace(
+            "</application>",
+            '        <activity\n'
+            '            android:name="com.agentpad.workspace2.IdePreviewActivity"\n'
+            '            android:exported="false"\n'
+            '            android:theme="@android:style/Theme.Material.Light.NoActionBar" />\n'
+            "    </application>",
+        )
+        manifest.write_text(s, encoding="utf-8")
+        print("  AndroidManifest: +IdePreviewActivity")
+    else:
+        print("  WARN: 清单里没有 </application>，IdePreviewActivity 未声明")
 
     # 2.4) 声明 CocoonNotificationListener（通知读取服务）
     s = manifest.read_text(encoding="utf-8")

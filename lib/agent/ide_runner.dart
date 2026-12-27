@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart' show MethodChannel;
 
 import '../ui/ide/ide_controller.dart';
 import 'tool_registry.dart' show TerminalExecutor;
@@ -161,6 +162,7 @@ class IdeRunner {
   Future<IdeRunResult> run({
     bool openPreview = true,
     bool fullApkBuild = false,
+    bool dexPreview = false,
     String? entryHtml,
   }) async {
     final sw = Stopwatch()..start();
@@ -218,7 +220,12 @@ class IdeRunner {
         );
       }
 
-      // 2) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
+      // 2) 无构建完整预览（ecj → d8 → DexClassLoader 宿主 Activity，不打包不签名）
+      if (dexPreview) {
+        return await _buildDexPreview(sw);
+      }
+
+      // 3) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
       if (fullApkBuild) {
         return await _buildApk(sw);
       }
@@ -353,6 +360,144 @@ class IdeRunner {
       }
     }
     return candidates.firstWhere((c) => c.isNotEmpty, orElse: () => '/toolchain');
+  }
+
+  /// 无构建完整预览：ecj 编 Java → d8 转 dex → 宿主 IdePreviewActivity 反射执行。
+  /// 跳过 aapt2 / 资源打包 / apksigner / 安装，秒级跑起游戏逻辑。
+  Future<IdeRunResult> _buildDexPreview(Stopwatch sw) async {
+    final term = terminal;
+    if (term == null || !term.isAvailable) {
+      return IdeRunResult(
+        ok: false,
+        mode: 'dex-preview',
+        message: '终端环境未就绪，无法编译 dex。请先到「设置 → 下载环境」安装工具链与 JRE17。',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final root = controller.effectiveProjectRoot;
+    final tc = await _tcDir();
+    final javaBin = Platform.environment['COCOON_JAVA'] ??
+        (Platform.environment['JAVA_HOME'] != null
+            ? '${Platform.environment['JAVA_HOME']}/bin/java'
+            : 'java');
+    if (!File('$tc/android.jar').existsSync() || !File('$tc/ecj.jar').existsSync() || !File('$tc/d8.jar').existsSync()) {
+      return IdeRunResult(
+        ok: false,
+        mode: 'dex-preview',
+        message: '编译工具链未就绪（$tc）：需要 android.jar / ecj.jar / d8.jar。请到「设置 → 下载环境」安装。',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final script = r'''
+set -u
+ROOT="$1"
+TC="$2"
+JAVA="$3"
+"$JAVA" -version >/dev/null 2>&1 || { echo "IDE_ERROR: 找不到 java（需要 JDK 17）" >&2; exit 10; }
+cd "$ROOT" || exit 1
+BUILD="$ROOT/.ide-build"
+mkdir -p "$BUILD/classes" "$BUILD/dex-preview"
+rm -rf "$BUILD/classes" "$BUILD/dex-preview"
+mkdir -p "$BUILD/classes" "$BUILD/dex-preview"
+
+find "$ROOT/src" "$ROOT/gen" "$BUILD/gen" -name '*.java' 2>/dev/null > "$BUILD/sources.txt"
+if [ ! -s "$BUILD/sources.txt" ]; then
+  find "$ROOT" -name '*.java' -not -path "$BUILD/*" 2>/dev/null > "$BUILD/sources.txt"
+fi
+if [ ! -s "$BUILD/sources.txt" ]; then
+  echo "IDE_ERROR: 工作区没有 .java 源文件" >&2
+  exit 11
+fi
+echo "[IDE] 1/2 Java 编译（ecj）..."
+"$JAVA" -jar "$TC/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
+  -cp "$TC/android.jar" -d "$BUILD/classes" @"$BUILD/sources.txt" \
+  || { echo "IDE_ERROR: Java 编译失败" >&2; exit 12; }
+
+echo "[IDE] 2/2 转 DEX（d8）..."
+find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
+"$JAVA" -cp "$TC/d8.jar" com.android.tools.r8.D8 --release --lib "$TC/android.jar" \
+  --output "$BUILD/dex-preview" @"$BUILD/classes.txt" \
+  || { echo "IDE_ERROR: d8 转换失败" >&2; exit 13; }
+echo "IDE_DEX_OK: $BUILD/dex-preview/classes.dex"
+''';
+    controller.log('开始无构建完整预览（ecj → d8 → 宿主加载，不打包不签名）…');
+    void feed(String text) {
+      final clean = text
+          .replaceAll(RegExp(r'\x1b\[[0-9;]*[A-Za-z]'), '')
+          .replaceAll('\r', '');
+      for (final line in clean.split('\n')) {
+        if (line.trim().isNotEmpty) controller.log(line.trim());
+      }
+    }
+    final out = await term.run(
+      "sh -c ${_shQuote(script)} ide-dex ${_shQuote(root)} ${_shQuote(tc)} ${_shQuote(javaBin)}",
+      timeoutMs: 120000,
+      onOutput: feed,
+    );
+    if (!out.contains('IDE_DEX_OK:')) {
+      final errs = <IdeBuildError>[];
+      for (final line in out.split('\n')) {
+        final m = RegExp(r'([^:\s]+\.java):(\d+)').firstMatch(line);
+        if (m != null) {
+          errs.add(IdeBuildError(file: m.group(1)!, line: int.tryParse(m.group(2)!) ?? 0, message: line.trim()));
+        } else if (line.contains('IDE_ERROR')) {
+          errs.add(IdeBuildError(file: '', line: 0, message: line.trim()));
+        }
+      }
+      controller.lastErrors = errs;
+      return IdeRunResult(
+        ok: false,
+        mode: 'dex-preview',
+        message: 'dex 编译失败，共 ${errs.length} 个错误，可在「日志」面板查看详情',
+        errors: errs,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+    final dexFile = File('$root/.ide-build/dex-preview/classes.dex');
+    final entryClass = _findEntryClass(root);
+    try {
+      const ch = MethodChannel('workspace2/open_file');
+      final msg = await ch.invokeMethod<String>('launchDexPreview', {
+        'dexPath': dexFile.path,
+        'entryClass': entryClass,
+        'label': controller.activeTab?.name ?? '完整预览',
+      });
+      controller.log('完整预览已启动：$msg（入口 $entryClass）');
+      return IdeRunResult(
+        ok: true,
+        mode: 'dex-preview',
+        message: '完整预览已启动：$entryClass（dex 热加载，无需打包安装）',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      return IdeRunResult(
+        ok: false,
+        mode: 'dex-preview',
+        message: '拉起宿主预览 Activity 失败：$e',
+        durationMs: sw.elapsedMilliseconds,
+      );
+    }
+  }
+
+  /// 探测入口类名：优先 GameMain，其次含 createView(Activity) 的 public class。
+  String _findEntryClass(String root) {
+    const preferred = 'GameMain';
+    final srcDir = Directory('$root/src');
+    if (!srcDir.existsSync()) return preferred;
+    String? fallback;
+    for (final f in srcDir.listSync(recursive: true).whereType<File>()) {
+      if (!f.path.endsWith('.java')) continue;
+      final text = f.readAsStringSync();
+      final pkg = RegExp(r'^\s*package\s+([\w.]+)\s*;', multiLine: true)
+          .firstMatch(text)?.group(1);
+      for (final m in RegExp(r'public\s+class\s+(\w+)').allMatches(text)) {
+        final cls = m.group(1)!;
+        final full = pkg == null || pkg.isEmpty ? cls : '$pkg.$cls';
+        if (cls == preferred) return full;
+        if (text.contains('createView') && fallback == null) fallback = full;
+      }
+    }
+    return fallback ?? preferred;
   }
 
   /// 完整增量 APK 构建（aapt2 资源缓存 + ecj 增量 + d8 + apksigner）。

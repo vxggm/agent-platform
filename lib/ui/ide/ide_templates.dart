@@ -238,6 +238,69 @@ public class MainActivity extends Activity {
     }
 }
 '''.replaceAll('\$pkg', pkg),
+    'src/com/example/myapp/GameMain.java': '''package $pkg;
+
+import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.view.MotionEvent;
+import android.view.SurfaceView;
+import android.view.View;
+
+/**
+ * 完整预览入口：IDE 点「完整预览」时，宿主反射调用 createView(Activity)。
+ * 只依赖 android.jar，无需 R.java / 资源编译 / 打包签名，游戏逻辑真跑。
+ */
+public class GameMain {
+    public static View createView(final Activity activity) {
+        return new SurfaceView(activity) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private float x = 120, y = 120;
+            private boolean running = true;
+            private Thread loop;
+
+            {
+                setBackgroundColor(Color.rgb(0x1E, 0x1F, 0x22));
+                loop = new Thread(new Runnable() {
+                    @Override public void run() {
+                        while (running) {
+                            Canvas c = null;
+                            try {
+                                c = getHolder().lockCanvas();
+                                if (c != null) {
+                                    c.drawColor(Color.rgb(0x1E, 0x1F, 0x22));
+                                    paint.setColor(Color.rgb(0x34, 0x78, 0xF6));
+                                    c.drawCircle(x, y, 36, paint);
+                                }
+                            } finally {
+                                if (c != null) getHolder().unlockCanvasAndPost(c);
+                            }
+                            try { Thread.sleep(16); } catch (InterruptedException ignored) {}
+                        }
+                    }
+                });
+                loop.start();
+            }
+
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                x = e.getX();
+                y = e.getY();
+                return true;
+            }
+
+            @Override protected void onDetachedFromWindow() {
+                running = false;
+                super.onDetachedFromWindow();
+            }
+        };
+    }
+
+    public static void onDestroy() {
+        // 可选：宿主退出预览时回调
+    }
+}
+'''.replaceAll('\$pkg', pkg),
     'res/values/strings.xml': '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <string name="app_name">我的应用</string>\n</resources>\n',
   };
 }

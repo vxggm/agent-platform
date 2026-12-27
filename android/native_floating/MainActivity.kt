@@ -661,7 +661,43 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                              result.error("open_failed", "${e.message}", null)
                          }
                      }
-                     // 【2026-12-27】显式弹出「使用其他应用打开」面板，绝不硬跳浏览器。
+                     // 【2026-12-27】IDE 无构建完整预览：把编译好的 dex 拷进 codeCacheDir、
+                    //   设只读，再拉起 IdePreviewActivity 用 DexClassLoader 加载执行。
+                    "launchDexPreview" -> {
+                        val dexPath = call.argument<String>("dexPath")
+                        val entryClass = call.argument<String>("entryClass") ?: "GameMain"
+                        val label = call.argument<String>("label") ?: "完整预览"
+                        if (dexPath.isNullOrEmpty()) {
+                            result.error("empty_dex", "dexPath is empty", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val src = File(dexPath)
+                            if (!src.isFile) {
+                                result.success("错误：dex 不存在 $dexPath")
+                                return@setMethodCallHandler
+                            }
+                            // 每次换递增版本文件名，规避已 mmap 的 dex 覆盖失败
+                            val stamp = System.currentTimeMillis()
+                            val dst = File(codeCacheDir, "ide-preview-$stamp.dex")
+                            src.inputStream().use { input ->
+                                dst.outputStream().use { out -> input.copyTo(out) }
+                            }
+                            // Android 14+ (targetSdk>=34) 要求动态代码文件只读
+                            dst.setReadOnly()
+                            val intent = Intent(this@MainActivity, IdePreviewActivity::class.java).apply {
+                                putExtra("dexPath", dst.absolutePath)
+                                putExtra("entryClass", entryClass)
+                                putExtra("label", label)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success("已启动完整预览：$entryClass")
+                        } catch (e: Exception) {
+                            result.error("launch_dex_failed", "${e.message}", null)
+                        }
+                    }
+                    // 【2026-12-27】显式弹出「使用其他应用打开」面板，绝不硬跳浏览器。
                      //   Intent.createChooser 强制系统展示所有能处理该 MIME 的应用；
                      //   APK 仍走安装器专用逻辑。
                      "openWithChooser" -> {
