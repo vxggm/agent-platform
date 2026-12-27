@@ -111,8 +111,7 @@ class _PopupSpringTransitionState extends State<PopupSpringTransition>
           } else {
             dx = 0.0;
           }
-          dy = (8.0 + rect.height * 0.90) * (1.0 - t);
-          if (widget.downward) dy = -dy; // 向下弹出：从锚点位置向下生长
+          dy = (widget.downward ? -1.0 : 1.0) * (8.0 + rect.height * 0.90) * (1.0 - t);
         } else {
           final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
           scaleX = s;
