@@ -80,17 +80,7 @@ class CocoonToolchainCatalog {
   /// AI 侧虚拟前缀 → 真机全局目录。
   static const String aiPrefix = '/toolchain';
 
-  /// 提示文档名（放到 toolchain 根目录，AI 读它会知道别乱写）。
-  static const String noticeFileName = '不要乱读写目录.md';
-  static const String noticeContent = '''# 不要乱读写目录
-
-这些是工具用来开发、编译、签名 APK 用的工具目录，不是你的工作区。
-
-- 这里的文件（aapt2、ecj.jar、d8.jar、apksigner.jar、android.jar、debug.keystore 等）
-  是全局共享的编译工具链，**只读使用，不要修改、删除或写入**。
-- 你自己的项目文件请写在你的工作区（workspace）里，不要写到这里。
-- 需要编译 APK 时，用这里的工具；输出产物放回工作区。
-''';
+  // 提示文档与 writeNotice/deployBuildScript 见本文件后段（2026-12-27 扩展编译脚本）。
 
   /// 当前设备 ABI 对应的 aapt2 网盘文件名匹配片段。
   ///   x86 用 'x86.' 防止匹配到 x86_64；这里文件名是 aapt2-x86.elf / aapt2-x86_64.elf。
@@ -205,11 +195,37 @@ class CocoonToolchainCatalog {
     }
   }
 
-  /// 写提示文档（幂等，每次部署都刷新）。
+  /// 提示文档名（放到 toolchain 根目录，AI 读它会知道别乱写）。
+  static const String noticeFileName = '不要乱读写目录.md';
+  static const String noticeContent = '''# 不要乱读写目录
+
+这些是工具用来开发、编译、签名 APK 用的工具目录，不是你的工作区。
+
+- 这里的文件（aapt2、ecj.jar、d8.jar、apksigner.jar、android.jar、debug.keystore、build.sh 等）
+  是全局共享的编译工具链，**只读使用，不要修改、删除或写入**。
+- 你自己的项目文件请写在你的工作区（workspace）里，不要写到这里。
+- 需要自定义编译流程时：复制 `$aiPrefix/build.sh` 到工作区 `.ide-build.sh` 再改，
+  用绝对路径指定工具与调用方式；IDE 优先执行工作区脚本。
+- 需要编译 APK 时，用这里的工具；输出产物放回工作区。
+ ''';
+
+  /// 写提示文档 + 部署默认可扩展编译脚本 build.sh（幂等，每次部署都刷新）。
   static Future<void> writeNotice(String dir) async {
     try {
       await Directory(dir).create(recursive: true);
       await File('$dir/$noticeFileName').writeAsString(noticeContent);
+      await deployBuildScript(dir);
+    } catch (_) {}
+  }
+
+  /// 把 assets/toolchain/build.sh 部署到共享工具链根目录（只读模板）。
+  static Future<void> deployBuildScript(String dir) async {
+    try {
+      final src = File('assets/toolchain/build.sh');
+      if (!src.existsSync()) return;
+      final dst = File('$dir/build.sh');
+      await dst.writeAsString(src.readAsStringSync());
+      await dst.setReadOnly();
     } catch (_) {}
   }
 

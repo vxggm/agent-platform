@@ -220,12 +220,12 @@ class IdeRunner {
         );
       }
 
-      // 2) 无构建完整预览（ecj → d8 → DexClassLoader 宿主 Activity，不打包不签名）
+      // 2) 无构建完整预览：AI 自定义脚本优先，内置 ecj → d8 兜底
       if (dexPreview) {
         return await _buildDexPreview(sw);
       }
 
-      // 3) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
+      // 3) 完整 APK 构建：AI 自定义脚本优先，内置 aapt2 → ecj → d8 → apksigner 兜底
       if (fullApkBuild) {
         return await _buildApk(sw);
       }
@@ -362,9 +362,105 @@ class IdeRunner {
     return candidates.firstWhere((c) => c.isNotEmpty, orElse: () => '/toolchain');
   }
 
-  /// 无构建完整预览：ecj 编 Java → d8 转 dex → 宿主 IdePreviewActivity 反射执行。
+  /// [_tcDir] 的同步版本（供自定义脚本调用传参）。
+  String _tcDirSync() {
+    if (toolchainDir.isNotEmpty) return toolchainDir;
+    if (!kIsWeb && Platform.isAndroid) return '/toolchain';
+    final env = Platform.environment['COCOON_TOOLCHAIN'];
+    if (env != null && env.isNotEmpty && File('$env/android.jar').existsSync()) return env;
+    final home = Platform.environment['HOME'] ?? '';
+    final c = '$home/.cocoon/toolchain';
+    if (File('$c/android.jar').existsSync()) return c;
+    return '/toolchain';
+  }
+
+  /// 找 AI 自定义编译脚本：.ide-build.sh 优先，其次 .ide/build.sh。
+  /// 脚本可用绝对路径指定任意工具及调用方式；输出约定：
+  ///   · dex 预览：打印 `IDE_DEX_OK: <classes.dex 绝对路径>`
+  ///   · APK 打包：打印 `IDE_APK_OK: <app-debug.apk 绝对路径>`
+  Future<File?> _findCustomBuildScript(String root) async {
+    for (final rel in ['.ide-build.sh', '.ide/build.sh']) {
+      final f = File('$root/$rel');
+      if (await f.exists()) return f;
+    }
+    return null;
+  }
+
+  /// 执行 AI 自定义编译脚本，流式回显；返回 stdout 与是否成功（IDE_OK 标记或退出码 0）。
+  Future<(String, bool)?> _runCustomBuildScript(
+    File script,
+    String root,
+    String mode,
+    Stopwatch sw,
+  ) async {
+    final term = terminal;
+    if (term == null || !term.isAvailable) return null;
+    final okMarker = mode == 'dex' ? 'IDE_DEX_OK:' : 'IDE_APK_OK:';
+    controller.log('使用 AI 自定义编译脚本：${controller.relOf(script.path)}');
+    void feed(String text) {
+      final clean = text
+          .replaceAll(RegExp(r'\x1b\[[0-9;]*[A-Za-z]'), '')
+          .replaceAll('\r', '');
+      for (final line in clean.split('\n')) {
+        if (line.trim().isNotEmpty) controller.log(line.trim());
+      }
+    }
+    final modeArg = mode == 'dex' ? 'dex' : 'apk';
+    final out = await term.run(
+      "sh -c ${_shQuote(script.path)} $modeArg ${_shQuote(root)} ${_shQuote(_tcDirSync())}",
+      timeoutMs: 300000,
+      onOutput: feed,
+    );
+    final ok = out.contains(okMarker);
+    if (!ok) {
+      final errs = <IdeBuildError>[];
+      for (final line in out.split('\n')) {
+        final m = RegExp(r'([^:\s]+\.(java|kt|cpp|c)):(\d+)').firstMatch(line);
+        if (m != null) {
+          errs.add(IdeBuildError(file: m.group(1)!, line: int.tryParse(m.group(3)!) ?? 0, message: line.trim()));
+        } else if (line.contains('IDE_ERROR')) {
+          errs.add(IdeBuildError(file: '', line: 0, message: line.trim()));
+        }
+      }
+      controller.lastErrors = errs;
+      controller.log('自定义脚本未产出 $okMarker，共 ${errs.length} 个错误');
+    }
+    return (out, ok);
+  }
+
+  /// 无构建完整预览：AI 自定义脚本优先，内置 ecj 编 Java → d8 转 dex → 宿主 IdePreviewActivity 反射执行。
   /// 跳过 aapt2 / 资源打包 / apksigner / 安装，秒级跑起游戏逻辑。
   Future<IdeRunResult> _buildDexPreview(Stopwatch sw) async {
+    final root0 = controller.effectiveProjectRoot;
+    final custom = await _findCustomBuildScript(root0);
+    if (custom != null) {
+      final res = await _runCustomBuildScript(custom, root0, 'dex', sw);
+      if (res != null) {
+        final (out, ok) = res;
+        if (!ok) {
+          return IdeRunResult(ok: false, mode: 'dex-preview',
+              message: '自定义脚本构建失败，可在「日志」面板查看详情', durationMs: sw.elapsedMilliseconds);
+        }
+        final dexPath = RegExp(r'IDE_DEX_OK:\s*(\S+)').firstMatch(out)?.group(1);
+        if (dexPath != null && dexPath.isNotEmpty) {
+          final entryClass = _findEntryClass(root0);
+          try {
+            const ch = MethodChannel('workspace2/open_file');
+            final msg = await ch.invokeMethod<String>('launchDexPreview', {
+              'dexPath': dexPath,
+              'entryClass': entryClass,
+              'label': controller.activeTab?.name ?? '完整预览',
+            });
+            controller.log('完整预览已启动：$msg（入口 $entryClass）');
+            return IdeRunResult(ok: true, mode: 'dex-preview',
+                message: '完整预览已启动：$entryClass（自定义脚本 dex 热加载）', durationMs: sw.elapsedMilliseconds);
+          } catch (e) {
+            return IdeRunResult(ok: false, mode: 'dex-preview',
+                message: '拉起宿主预览 Activity 失败：$e', durationMs: sw.elapsedMilliseconds);
+          }
+        }
+      }
+    }
     final term = terminal;
     if (term == null || !term.isAvailable) {
       return IdeRunResult(
@@ -500,8 +596,27 @@ echo "IDE_DEX_OK: $BUILD/dex-preview/classes.dex"
     return fallback ?? preferred;
   }
 
-  /// 完整增量 APK 构建（aapt2 资源缓存 + ecj 增量 + d8 + apksigner）。
+  /// 完整增量 APK 构建：AI 自定义脚本优先，内置 aapt2 + ecj + d8 + apksigner 兜底。
   Future<IdeRunResult> _buildApk(Stopwatch sw) async {
+    final rootCustom = controller.effectiveProjectRoot;
+    final custom = await _findCustomBuildScript(rootCustom);
+    if (custom != null) {
+      final res = await _runCustomBuildScript(custom, rootCustom, 'apk', sw);
+      if (res != null) {
+        final (out, ok) = res;
+        if (!ok) {
+          return IdeRunResult(ok: false, mode: 'apk',
+              message: '自定义脚本构建失败，可在「日志」面板查看详情', durationMs: sw.elapsedMilliseconds);
+        }
+        final apkPath = RegExp(r'IDE_APK_OK:\s*(\S+)').firstMatch(out)?.group(1);
+        return IdeRunResult(
+          ok: true,
+          mode: 'apk',
+          message: 'APK 打包成功（自定义脚本）：${apkPath ?? 'app-debug.apk'}',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+    }
     final term = terminal;
     if (term == null || !term.isAvailable) {
       return IdeRunResult(

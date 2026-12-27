@@ -277,7 +277,25 @@ Available tools (read-only, never modify/delete) — ALL FILES ARE FLAT IN `$roo
 - `$root/debug.keystore` — standard debug signing key.
 - `$root/不要乱读写目录.md` — read this for rules.
 
-${isAndroid ? '''
+## Extensible build script (shared, editable by AI)
+
+The shared toolchain ships a **default build driver** at `$root/build.sh` (read-only template).
+You MAY copy it to your session workspace as `.ide-build.sh` or `.ide/build.sh` and edit it freely
+with `ide_edit_file` / `write_file` to define your OWN build pipeline: absolute tool paths,
+custom compiler flags, NDK/clang/kotlinc, arbitrary step order. The IDE executes your workspace
+script **first** on "完整预览" / "打包 APK"; the built-in pipeline is only a fallback when no
+workspace script exists.
+
+Script contract (print at least one OK marker to stdout):
+- dex preview: `IDE_DEX_OK: <absolute path to classes.dex>` → IDE launches `IdePreviewActivity` via `DexClassLoader`.
+- APK build:   `IDE_APK_OK: <absolute path to app-debug.apk>` → IDE reports success.
+- errors:      `IDE_ERROR: <message>` or compiler `file:line` lines → parsed into the error list.
+- stdout/stderr stream live into the IDE log panel.
+
+Do NOT modify `$root/build.sh` itself — copy it into the workspace first. Absolute paths only;
+never rely on a pre-installed download-card tool beyond what actually exists on disk.
+
+ ${isAndroid ? '''
 Java 17 runtime (`java`) is in the proot rootfs. `java -version` works out of the box
 (the launcher sets LD_LIBRARY_PATH for the bundled JRE automatically). Java source is
 compiled with ecj.jar (a JRE has no javac by design). If java still fails, tell the user
