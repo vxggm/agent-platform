@@ -5,6 +5,7 @@ library;
 import 'dart:convert' show utf8;
 import 'dart:ffi' as ffi;
 import 'dart:io' show Directory, Platform;
+import 'package:ffi/ffi.dart' as pffi;
 
 class MyAppSandbox {
   MyAppSandbox._();
@@ -47,8 +48,8 @@ class MyAppSandbox {
         }
         return null;
       } finally {
-        ffi.malloc.free(a);
-        ffi.malloc.free(b);
+        pffi.malloc.free(a);
+        pffi.malloc.free(b);
       }
     }
     return _dartFallback(hostFilesDir, appId);
@@ -67,8 +68,8 @@ class MyAppSandbox {
       try {
         return remove(a.cast(), b.cast()) == 1;
       } finally {
-        ffi.malloc.free(a);
-        ffi.malloc.free(b);
+        pffi.malloc.free(a);
+        pffi.malloc.free(b);
       }
     }
     final root = '$hostFilesDir/my_apps/${_safeId(appId)}';
@@ -127,7 +128,7 @@ class MyAppSandbox {
 
   ffi.Pointer<ffi.Uint8> _toC(String s) {
     final units = utf8.encode(s);
-    final ptr = ffi.malloc.allocate<ffi.Uint8>(units.length + 1);
+    final ptr = pffi.malloc.allocate<ffi.Uint8>(units.length + 1);
     for (var i = 0; i < units.length; i++) {
       ptr.elementAt(i).value = units[i];
     }
