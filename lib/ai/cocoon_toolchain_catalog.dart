@@ -225,7 +225,6 @@ class CocoonToolchainCatalog {
       if (!src.existsSync()) return;
       final dst = File('$dir/build.sh');
       await dst.writeAsString(src.readAsStringSync());
-      await dst.setReadOnly();
     } catch (_) {}
   }
 

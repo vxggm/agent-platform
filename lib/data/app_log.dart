@@ -451,8 +451,8 @@ class AppLog {
 
   /// 版本号。⚠ 必须与 pubspec.yaml 的 version 同步，
   /// 否则崩溃报告里永远是旧值（主人明确要求版本号写死，不依赖构建时传参）。
-  static const String appVersion = '2.3.0';
-  static const int buildNumber = 118; // 2.3.0：编译方案管理（像角色卡/记忆一样管理+激活）
+  static const String appVersion = '2.3.1';
+  static const int buildNumber = 119; // 2.3.1：移除 dart:io File 不存在的 setReadOnly
 
   String _appVersion() => '$appVersion ($buildNumber)';
 
