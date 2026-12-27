@@ -84,6 +84,7 @@ class LiveChatPage extends StatefulWidget {
     this.onOpenMemory,
     this.onOpenCharacterCards,
     this.onOpenBuildProfiles,
+    this.onOpenMyApps,
     this.onOpenSharedBrowser,
     this.reasoningLabel = '中等',
     this.background,
@@ -105,6 +106,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
   final VoidCallback? onOpenBuildProfiles;
+  final VoidCallback? onOpenMyApps;
   final VoidCallback? onOpenSharedBrowser;
   final String reasoningLabel;
   final Widget? background;
@@ -560,6 +562,10 @@ class _LiveChatPageState extends State<LiveChatPage>
         onOpenBuildProfiles: () {
           _closeTools();
           widget.onOpenBuildProfiles?.call();
+        },
+        onOpenMyApps: () {
+          _closeTools();
+          widget.onOpenMyApps?.call();
         },
         // 【2026-12-19】AI 浏览中：查看 AI 自动化共享的同一 WebView
         onOpenSharedBrowser: () {

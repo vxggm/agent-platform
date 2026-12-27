@@ -35,6 +35,7 @@ class ChatToolsActions {
     this.onOpenMemory,
     this.onOpenCharacterCards,
     this.onOpenBuildProfiles,
+    this.onOpenMyApps,
     this.onOpenToolManager,
     this.onBindWorkspace,
     this.workspaceLabel,
@@ -53,6 +54,7 @@ class ChatToolsActions {
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
   final VoidCallback? onOpenBuildProfiles;
+  final VoidCallback? onOpenMyApps;
   final VoidCallback? onOpenToolManager;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
@@ -275,6 +277,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
           ),
           _menuRow(
             index: 8,
+            icon: Icons.apps_outlined,
+            title: '我的应用',
+            subtitle: 'dex + so + 宿主权限 · 不装 APK 直接运行',
+            trailingChevron: a.onOpenMyApps != null,
+            action: a.onOpenMyApps,
+          ),
+          _menuRow(
+            index: 9,
             icon: Icons.construction_outlined,
             title: '工具管理',
             subtitle: '管理 AI 可调用的工具 · 逐个开关',

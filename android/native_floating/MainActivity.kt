@@ -661,12 +661,16 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                              result.error("open_failed", "${e.message}", null)
                          }
                      }
-                     // 【2026-12-27】IDE 无构建完整预览：把编译好的 dex 拷进 codeCacheDir、
+                     "hostFilesDir" -> result.success(filesDir.absolutePath)
+                    // 【2026-12-27】IDE 无构建完整预览：把编译好的 dex 拷进 codeCacheDir、
                     //   设只读，再拉起 IdePreviewActivity 用 DexClassLoader 加载执行。
                     "launchDexPreview" -> {
                         val dexPath = call.argument<String>("dexPath")
                         val entryClass = call.argument<String>("entryClass") ?: "GameMain"
                         val label = call.argument<String>("label") ?: "完整预览"
+                        @Suppress("UNCHECKED_CAST")
+                        val soPaths = call.argument<List<String>>("soPaths") ?: emptyList()
+                        val appDataDir = call.argument<String>("appDataDir") ?: ""
                         if (dexPath.isNullOrEmpty()) {
                             result.error("empty_dex", "dexPath is empty", null)
                             return@setMethodCallHandler
@@ -685,10 +689,26 @@ class MainActivity : io.flutter.embedding.android.FlutterActivity() {
                             }
                             // Android 14+ (targetSdk>=34) 要求动态代码文件只读
                             dst.setReadOnly()
+                            val safeSoPaths = ArrayList<String>()
+                            for (soPath in soPaths) {
+                                try {
+                                    val soSrc = File(soPath)
+                                    if (soSrc.isFile) {
+                                        val soDst = File(codeCacheDir, "ide-so-${System.nanoTime()}-${soSrc.name}")
+                                        soSrc.inputStream().use { input ->
+                                            soDst.outputStream().use { out -> input.copyTo(out) }
+                                        }
+                                        soDst.setReadOnly()
+                                        safeSoPaths.add(soDst.absolutePath)
+                                    }
+                                } catch (_: Exception) {}
+                            }
                             val intent = Intent(this@MainActivity, IdePreviewActivity::class.java).apply {
                                 putExtra("dexPath", dst.absolutePath)
                                 putExtra("entryClass", entryClass)
                                 putExtra("label", label)
+                                putStringArrayListExtra("soPaths", safeSoPaths)
+                                putExtra("appDataDir", appDataDir)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(intent)

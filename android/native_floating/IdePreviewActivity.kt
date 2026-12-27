@@ -43,6 +43,8 @@ class IdePreviewActivity : Activity() {
         val dexPath = intent.getStringExtra("dexPath").orEmpty()
         entryClass = intent.getStringExtra("entryClass").orEmpty()
         val label = intent.getStringExtra("label") ?: "完整预览"
+        val soPaths = intent.getStringArrayListExtra("soPaths") ?: arrayListOf()
+        val appDataDir = intent.getStringExtra("appDataDir").orEmpty()
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(0x1E, 0x1F, 0x22)) }
         val host = FrameLayout(this).apply {
@@ -81,12 +83,29 @@ class IdePreviewActivity : Activity() {
             return
         }
         try {
+            // 先加载关联原生库（宿主权限范围内，System.load 私有目录只读副本）
+            for (so in soPaths) {
+                val soFile = File(so)
+                if (soFile.isFile) {
+                    System.load(soFile.absolutePath)
+                }
+            }
             val optimizedDir = File(codeCacheDir, "dex-opt").apply { mkdirs() }
             val loader = DexClassLoader(dexFile.absolutePath, optimizedDir.absolutePath, null, classLoader)
             loadedClassLoader = loader
             val clazz = loader.loadClass(entryClass)
-            val createView = clazz.getMethod("createView", Activity::class.java)
-            val view = createView.invoke(null, this) as? View
+            // 约定二选一：createView(Activity, String) 优先（第二参 = 隔离数据目录），
+            // 否则退回 createView(Activity)。用纯 android.jar 类型，动态 dex 零宿主依赖。
+            val createView = try {
+                clazz.getMethod("createView", Activity::class.java, String::class.java)
+            } catch (_: NoSuchMethodException) {
+                clazz.getMethod("createView", Activity::class.java)
+            }
+            val view = if (createView.parameterTypes.size == 2) {
+                createView.invoke(null, this, appDataDir)
+            } else {
+                createView.invoke(null, this)
+            } as? View
             if (view == null) {
                 showError("$entryClass.createView(Activity) 返回 null")
                 return

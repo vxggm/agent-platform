@@ -11,6 +11,7 @@ on:
       - 'android/**'
       - 'native/**'
       - 'rust-markdown/**'
+      - 'rust-my-app/**'
       - 'pubspec.yaml'
       - 'tools/**'
       - '.github/workflows/flutter-build.yml'
@@ -663,13 +664,45 @@ jobs:
           if-no-files-found: error
 
   # ============================================================
+  # Rust 我的应用隔离目录核心（Android 专属 3 ABI .so，桌面不打进）
+  # ============================================================
+  rust_my_app:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust targets
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Setup Android NDK r27c
+        run: |
+          curl -sL -o /tmp/ndk-myapp.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk-myapp.zip -d /tmp/ndk-myapp
+          echo "ANDROID_NDK_HOME=$(echo /tmp/ndk-myapp/android-ndk-*)" >> "$GITHUB_ENV"
+      - name: Build my_app_sandbox.so (3 ABI)
+        run: bash rust-my-app/build_android.sh
+      - name: Upload my app sandbox so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-app-sandbox-so
+          path: |
+            rust-my-app/out/libmy_app_sandbox-arm64-v8a.so
+            rust-my-app/out/libmy_app_sandbox-armeabi-v7a.so
+            rust-my-app/out/libmy_app_sandbox-x86_64.so
+            rust-my-app/out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+
+  # ============================================================
   # Android APK
   # ============================================================
   #   build-android needs 它 → Android 包在这里排队，
   #   所以此 job 每慢一分钟，整个 run 就晚一分钟。
   # ============================================================
   build-android:
-    needs: [analyze, proot_native, rust_markdown, rust_device_link]
+    needs: [analyze, proot_native, rust_markdown, rust_device_link, rust_my_app]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -695,6 +728,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: device-link-so
+          path: /tmp/pn
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: my-app-sandbox-so
           path: /tmp/pn
 
       - uses: actions/setup-java@v4

@@ -95,6 +95,19 @@ copy_dl libdevice_link-arm64-v8a.so   "$JL/arm64-v8a/libdevice_link.so"
 copy_dl libdevice_link-armeabi-v7a.so "$JL/armeabi-v7a/libdevice_link.so"
 copy_dl libdevice_link-x86_64.so      "$JL/x86_64/libdevice_link.so"
 
+# 【2026-12-27 Rust 我的应用隔离目录核心】Android 专属 .so，桌面包不打进。
+copy_myapp() {
+  if [ -f "$PN_DIR/$1" ]; then
+    cp "$PN_DIR/$1" "$2"
+    echo "ok: $2 ($(stat -c%s "$2") B)"
+  else
+    echo "WARN: $PN_DIR/$1 不存在（我的应用隔离目录 Rust 核心缺失，Dart 走兜底）"
+  fi
+}
+copy_myapp libmy_app_sandbox-arm64-v8a.so   "$JL/arm64-v8a/libmy_app_sandbox.so"
+copy_myapp libmy_app_sandbox-armeabi-v7a.so "$JL/armeabi-v7a/libmy_app_sandbox.so"
+copy_myapp libmy_app_sandbox-x86_64.so      "$JL/x86_64/libmy_app_sandbox.so"
+
 # 【硬断言】三架构 libproot.so 必须齐（入仓版兜底，artifact 缺失会保留仓库版本）
 for d in arm64-v8a armeabi-v7a x86_64; do
   if [ ! -f "$JL/$d/libproot.so" ]; then

@@ -35,6 +35,7 @@ import 'ui/pages/background_settings_page.dart';
 import 'ui/pages/system_manage_page.dart';
 import 'ui/pages/character_card_page.dart';
 import 'ui/pages/build_profile_page.dart';
+import 'ui/pages/my_apps_page.dart';
 import 'ui/pages/dsh_deploy_page.dart';
 import 'ui/pages/browser_page.dart';
 import 'ui/pages/shared_browser_page.dart';
@@ -1792,6 +1793,7 @@ onSaved: (cfg) {
               onOpenMemory: () => _pushRoute(AppRoute.memory),
               onOpenCharacterCards: () => _pushRoute(AppRoute.characterCards),
               onOpenBuildProfiles: () => _pushRoute(AppRoute.buildProfiles),
+              onOpenMyApps: () => _pushRoute(AppRoute.myApps),
               onOpenSharedBrowser: _openSharedBrowser,
               onNewChat: _newSession,
               // 【2026-12-10】对话动态/图片/视频背景：监听 store，设置后立即生效。
@@ -1858,7 +1860,7 @@ onSaved: (cfg) {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '2.3.1',
+              version: '2.4.0',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
@@ -1887,6 +1889,8 @@ onSaved: (cfg) {
               onOpenBrowser: () => _pushRoute(AppRoute.browser),
               // 【2026-12-19】检查更新（2.0）
               onOpenUpdate: () => _pushRoute(AppRoute.update),
+              onOpenBuildProfiles: () => _pushRoute(AppRoute.buildProfiles),
+              onOpenMyApps: () => _pushRoute(AppRoute.myApps),
               // 【2026-12-10】对话背景：图片/动态/视频背景设置
               onOpenBackground: () {
                 Navigator.of(_shellKey.currentContext!).push(
@@ -1967,6 +1971,11 @@ onSaved: (cfg) {
               onBack: () => _shellKey.currentState?.pop(),
             );
 
+          case AppRoute.myApps:
+            return MyAppsPage(
+              onBack: () => _shellKey.currentState?.pop(),
+            );
+
           // ---------------- 下载环境 ----------------
           case AppRoute.downloadEnv:
             // 【这里传的是「当前对话的工作区」】
@@ -2033,7 +2042,7 @@ onSaved: (cfg) {
 
           case AppRoute.about:
             return AboutPage(
-              version: '2.3.1',
+              version: '2.4.0',
               onBack: () => _shellKey.currentState?.pop(),
             );
 

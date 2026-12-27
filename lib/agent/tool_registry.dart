@@ -48,6 +48,7 @@ import 'remote_workspace_tools.dart' show RemoteWorkspaceTools;
 import 'tool_modules.dart' show moduleOfTool;
 import 'ide_tools.dart' show IdeToolSpecs, IdeToolHandler;
 import 'build_profile_tools.dart' show BuildProfileToolSpecs, BuildProfileToolHandler;
+import 'my_app_tools.dart' show MyAppToolSpecs, MyAppToolHandler;
 import '../ui/ide/ide_controller.dart' show IdeController;
 import '../ui/ide/ide_page.dart' show IdeBridge;
 
@@ -285,6 +286,7 @@ class ToolRegistry {
       if (_remoteTools != null) out.addAll(RemoteWorkspaceTools.specs);
       out.addAll(IdeToolSpecs.specs);
        out.addAll(BuildProfileToolSpecs.specs);
+      out.addAll(MyAppToolSpecs.specs);
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
       if (chatManager != null) out.addAll(_chatSpecs);
       // 【2026-12-09】浏览器自动化（对齐二代 22 个 browser_* 工具）。
@@ -692,6 +694,12 @@ case 'publish_mcp':
               id: call.id,
               name: call.name,
               content: await BuildProfileToolHandler().run(a),
+            );
+          case 'my_app_manage':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: await MyAppToolHandler().run(a),
             );
           case 'ide_apply_pending':
             // 确保 IDE 控制器绑定的是本会话工作区 + 工具链（保证打包/预览路径正确）

@@ -43,7 +43,7 @@ const toolModules = <ToolModule>[
 String moduleOfTool(String name) {
   if (name.startsWith('remote_')) return 'remote';
   if (name.startsWith('workflow_')) return 'workflow';
-  if (name.startsWith('ide_') || name.startsWith('build_profile_')) return 'ide';
+  if (name.startsWith('ide_') || name.startsWith('build_profile_') || name.startsWith('my_app_')) return 'ide';
   if (name.startsWith('browser_') || name.startsWith('web_')) return 'browser';
   if (name.startsWith('mcp__') || name.startsWith('mcp_')) return 'mcp';
   if (name.startsWith('create_memory') ||
