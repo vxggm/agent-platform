@@ -668,12 +668,12 @@ class _IdePageState extends State<IdePage> {
               Expanded(child: _bottomTabBtn(2, Icons.article_outlined, '日志')),
               InkWell(
                 onTap: () => _runPreview(dexPreview: true),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Row(
                     children: [
                       Icon(Icons.play_circle_outline, size: 16, color: AColors.accent),
-                      SizedBox(width: 4),
+                      const SizedBox(width: 4),
                       Text('完整预览', style: TextStyle(fontSize: 11, color: AColors.accent, fontWeight: FontWeight.w600)),
                     ],
                   ),
@@ -681,12 +681,12 @@ class _IdePageState extends State<IdePage> {
               ),
               InkWell(
                 onTap: () => _runPreview(fullApk: true),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Row(
                     children: [
                       Icon(Icons.android, size: 16, color: AColors.teal),
-                      SizedBox(width: 4),
+                      const SizedBox(width: 4),
                       Text('打包 APK', style: TextStyle(fontSize: 11, color: AColors.teal, fontWeight: FontWeight.w600)),
                     ],
                   ),
