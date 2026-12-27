@@ -66,7 +66,7 @@ class _MyAppsPageState extends State<MyAppsPage> {
     }
     try {
       // 由 Rust 核心（Android 专属 .so）准备该应用的隔离私有目录
-      final hostFilesDir = (await path_provider.PathProvider.getApplicationSupportDirectory()).path;
+      final hostFilesDir = (await getApplicationSupportDirectory()).path;
       final appDataDir = MyAppSandbox.instance.prepareDirs(hostFilesDir, app.id) ?? '';
       const ch = MethodChannel('workspace2/open_file');
       final msg = await ch.invokeMethod<String>('launchDexPreview', {
@@ -210,7 +210,7 @@ class _MyAppsPageState extends State<MyAppsPage> {
     if (ok != true) return;
     await _store.remove(app.id);
     try {
-      final hostFilesDir = (await path_provider.PathProvider.getApplicationSupportDirectory()).path;
+      final hostFilesDir = (await getApplicationSupportDirectory()).path;
       MyAppSandbox.instance.removeDirs(hostFilesDir, app.id);
     } catch (_) {}
     await _load();

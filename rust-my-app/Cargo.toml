@@ -1,0 +1,18 @@
+[package]
+name = "my_app_sandbox"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "my_app_sandbox"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "abort"
+
+# 零外部依赖：Android 专属 .so，桌面包不打进。
+# 负责每个「我的应用」的私有目录名净化、路径计算、目录树建立与清理。
+[dependencies]

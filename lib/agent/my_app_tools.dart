@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 
 import '../data/my_app_store.dart';
 import 'my_app_sandbox.dart';
+import 'tool_types.dart';
 
 class MyAppToolSpecs {
   static const specs = <ToolSpec>[

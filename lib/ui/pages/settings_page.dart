@@ -64,9 +64,11 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onOpenBuiltinService;
   final VoidCallback? onOpenBackground;
   final VoidCallback? onOpenSystemManage;
-final VoidCallback? onOpenDeviceLink;
+ final VoidCallback? onOpenDeviceLink;
     final VoidCallback? onOpenRemoteWorkspace;
     final VoidCallback? onOpenDeploy;
+  final VoidCallback? onOpenBuildProfiles;
+  final VoidCallback? onOpenMyApps;
 
   /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
   final bool showDeploy;
