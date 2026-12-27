@@ -12,6 +12,7 @@
 import 'package:flutter/material.dart';
 import 'package:re_editor/re_editor.dart';
 
+import '../../theme/theme_store.dart';
 import 'ide_find_panel.dart';
 
 class IdeContextMenuController implements SelectionToolbarController {
@@ -50,46 +51,47 @@ class IdeContextMenuController implements SelectionToolbarController {
         MediaQuery.of(context).size,
       ),
       items: [
-        _item('剪切', () => controller.cut()),
-        _item('复制', () => controller.copy()),
-        _item('粘贴', () => controller.paste()),
-        _item('全选', () => controller.selectAll()),
-        const PopupMenuDivider(height: 8),
-        if (onFind != null) _item('查找', onFind!),
-        if (onReplace != null) _item('替换', onReplace!),
-        if (onAskAi != null) ...[
-          const PopupMenuDivider(height: 8),
-          _item(
-            selected.trim().isEmpty
-                ? '问 AI：看看这个文件'
-                : '问 AI：解释这段选中的代码',
+        _barItem('剪切', () => controller.cut(), icon: Icons.content_cut),
+        _barItem('复制', () => controller.copy(), icon: Icons.copy_outlined),
+        _barItem('粘贴', () => controller.paste(), icon: Icons.content_paste_outlined),
+        _barItem('全选', () => controller.selectAll(), icon: Icons.select_all),
+        if (onAskAi != null)
+          _barItem(
+            selected.trim().isEmpty ? '问 AI' : '问 AI 解释',
             () => onAskAi!(selected),
             icon: Icons.auto_awesome,
+            highlight: true,
           ),
-          _item(
-            selected.trim().isEmpty
-                ? '问 AI：帮我优化这个文件'
-                : '问 AI：帮我修改这段选中的代码',
-            () => onAskAi!('请帮我修改下面这段代码：\n```\n$selected\n```\n'),
-            icon: Icons.auto_awesome,
-          ),
-        ],
+        if (onFind != null) _barItem('查找', onFind!, icon: Icons.search),
+        if (onReplace != null) _barItem('替换', onReplace!, icon: Icons.find_replace),
       ],
     );
   }
 
-  PopupMenuItem<void> _item(String text, VoidCallback onTap, {IconData? icon}) {
+  PopupMenuItem<void> _barItem(
+    String text,
+    VoidCallback onTap, {
+    IconData? icon,
+    bool highlight = false,
+  }) {
     return PopupMenuItem<void>(
-      height: 36,
+      height: 40,
       onTap: onTap,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 15, color: Colors.deepPurpleAccent),
+            Icon(icon, size: 15, color: highlight ? AColors.accent : null),
             const SizedBox(width: 6),
           ],
-          Text(text, style: const TextStyle(fontSize: 13)),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: highlight ? FontWeight.w600 : FontWeight.w400,
+              color: highlight ? AColors.accent : null,
+            ),
+          ),
         ],
       ),
     );

@@ -959,7 +959,55 @@ class _IdePageState extends State<IdePage> {
                     controller: t.controller,
                     findController: _findCtrlOf(t),
                     findBuilder: ideFindBuilder,
-                    toolbarController: _ctxMenuOf(t),
+                    toolbarController: MobileSelectionToolbarController(
+                      builder: ({
+                        required BuildContext context,
+                        required TextSelectionToolbarAnchors anchors,
+                        required CodeLineEditingController controller,
+                        required VoidCallback onDismiss,
+                        required VoidCallback onRefresh,
+                      }) {
+                        // 系统横条同款：选中项上方浮出紧凑胶囊，全选后紧跟 AI 选项。
+                        // builder 返回的 widget 会被 _SelectionToolbarWrapper 用
+                        // CompositedTransformFollower 跟随 toolbarLayerLink，
+                        // 所以这里用 Centered 定位在锚点上方，不再自行 Positioned。
+                        final sel = controller.selectedText;
+                        return Center(
+                          child: Transform.translate(
+                            offset: const Offset(0, -46),
+                            child: Material(
+                              elevation: 8,
+                              color: const Color(0xFF2B2D30),
+                              borderRadius: BorderRadius.circular(24),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _selectionBarBtn('复制', () {
+                                      controller.copy();
+                                      onDismiss();
+                                    }),
+                                    _selectionBarBtn('全选', () {
+                                      controller.selectAll();
+                                      onDismiss();
+                                    }),
+                                    _selectionBarBtn(sel.trim().isEmpty ? '问 AI' : '问 AI 解释', () {
+                                      onDismiss();
+                                      _ctxMenuOf(t).onAskAi?.call(sel);
+                                    }, highlight: true),
+                                    _selectionBarBtn('查找', () {
+                                      onDismiss();
+                                      _findCtrlOf(t).findMode();
+                                    }),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                     autofocus: false,
                     wordWrap: _wordWrap,
                     onChanged: (_) {
@@ -1188,6 +1236,40 @@ class _IdePageState extends State<IdePage> {
 /// IDE 加号浮层菜单 —— 照加号面板（chat_tools_sheet）同款：
 ///   圆角16容器 + 弹簧入场 + 10.5sp 段标题 + 28dp 圆角8图标底 + 12.5sp 标题 + 10.5sp 副标题
 ///   逐项错峰入场，彻底替换系统 PopupMenuButton 的大字丑菜单。
+/// 选中横条按钮（系统工具栏同款紧凑胶囊，AI 项高亮）。
+Widget _selectionBarBtn(String label, VoidCallback onTap, {bool highlight = false}) {
+  return Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (highlight) ...[
+              Icon(Icons.auto_awesome, size: 14, color: AColors.accent),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: highlight ? FontWeight.w600 : FontWeight.w400,
+                color: highlight ? AColors.accent : Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 class _IdeToolsSheet extends StatefulWidget {
   const _IdeToolsSheet({required this.wordWrap, required this.onSelect});
   final bool wordWrap;

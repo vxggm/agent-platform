@@ -175,9 +175,57 @@ class IdeRunner {
       await _saveOpenDirtyFiles();
       final root = controller.effectiveProjectRoot;
 
-      // 1) Web 项目优先（index.html 或 html/*.html 存在且无 src/*.java）
+      // 1) 按当前激活编辑文件判定预览类型（用户正在编辑 main.xml 时
+      //    即使工作区里同时有 index.html，也绝不能跳去网页预览）。
+      final active = controller.activeTab;
+      final activeRel = active == null ? '' : controller.relOf(active.path);
+      final activeLower = activeRel.toLowerCase();
+      controller.log('当前预览目标文件：${activeRel.isEmpty ? '（未打开文件，按项目入口判定）' : activeRel}');
+
+      if (!fullApkBuild && activeLower.endsWith('.html')) {
+        final url = await ensureServer();
+        final fullUrl = '$url${Uri.encodeComponent(activeRel)}';
+        controller.showWebPreview(fullUrl);
+        controller.log('网页预览已刷新（0 构建）：$fullUrl');
+        return IdeRunResult(
+          ok: true,
+          mode: 'web',
+          message: '已刷新实时网页预览（无需打包）',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+      if (!fullApkBuild && (activeLower.endsWith('.xml') || activeLower.endsWith('.java'))) {
+        final layout = await _findLayoutXml();
+        if (layout != null) {
+          final xml = await layout.readAsString();
+          controller.showLayoutPreview(xml);
+          controller.log('布局预览已生成（直出界面，未打包 APK）：${layout.path}');
+          return IdeRunResult(
+            ok: true,
+            mode: 'layout',
+            message: '布局实时预览已更新（未打包 APK）',
+            durationMs: sw.elapsedMilliseconds,
+          );
+        }
+      }
+      if (!fullApkBuild && activeLower.endsWith('.md')) {
+        controller.showFilePreview(await File(active!.path).readAsString(), 'markdown');
+        return IdeRunResult(
+          ok: true,
+          mode: 'markdown',
+          message: 'Markdown 预览已刷新',
+          durationMs: sw.elapsedMilliseconds,
+        );
+      }
+
+      // 2) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
+      if (fullApkBuild) {
+        return await _buildApk(sw);
+      }
+
+      // 3) 未打开明确文件时回退项目入口判定
       final webEntry = await _findWebEntry(entryHtml);
-      if (!fullApkBuild && webEntry != null) {
+      if (webEntry != null) {
         final url = await ensureServer();
         final fullUrl = '$url${Uri.encodeComponent(webEntry)}';
         controller.showWebPreview(fullUrl);
@@ -189,13 +237,6 @@ class IdeRunner {
           durationMs: sw.elapsedMilliseconds,
         );
       }
-
-      // 2) 完整 APK 构建（调用 /toolchain 的 aapt2 + ecj + d8 + apksigner）
-      if (fullApkBuild) {
-        return await _buildApk(sw);
-      }
-
-      // 3) 轻量预览：Android 布局直渲 / Markdown / Java 源码预览
       final layout = await _findLayoutXml();
       if (layout != null) {
         final xml = await layout.readAsString();

@@ -136,13 +136,21 @@ class _IdePreviewViewState extends State<IdePreviewView> {
       case 'web':
         final url = c.lastPreviewHtml ?? '';
         if (!kIsWeb && Platform.isAndroid) {
+          // 【2026-12-27 根治 WebView 浮层】
+          //   InlineWebView 的 Hybrid Composition 原生视图在切到 XML/Markdown
+          //   预览时回收滞后，会盖在 Flutter 绘制的 XML 预览上面。
+          //   给原生 PlatformView 套一层 Offstage + 显式 key 切换：
+          //   非 web 模式下该子树彻底从 Element 树移除，触发 dispose 回收原生 View。
           return Container(
             color: Colors.white,
-            child: InlineWebView(
-              key: ValueKey(url),
-              url: url,
-              height: double.infinity,
-              enableZoom: true,
+            child: Offstage(
+              offstage: false,
+              child: InlineWebView(
+                key: ValueKey('ide-web-$url'),
+                url: url,
+                height: double.infinity,
+                enableZoom: true,
+              ),
             ),
           );
         }
