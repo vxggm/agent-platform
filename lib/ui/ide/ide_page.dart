@@ -1351,10 +1351,10 @@ class _IdeToolsSheet extends StatelessWidget {
     final start = (0.06 + index * 0.035).clamp(0.0, 0.45);
     final end = (start + 0.50).clamp(0.1, 1.0);
     return AnimatedBuilder(
-      animation: widget.transition,
+      animation: transition,
       builder: (context, child) {
         final localT = Curves.easeOutCubic.transform(
-          ((widget.transition.value - start) / (end - start)).clamp(0.0, 1.0),
+          ((transition.value - start) / (end - start)).clamp(0.0, 1.0),
         );
         return Opacity(
           opacity: localT,
@@ -1372,7 +1372,7 @@ class _IdeToolsSheet extends StatelessWidget {
             borderRadius: BorderRadius.circular(9),
             onTap: () {
               HapticFeedback.selectionClick();
-              widget.onSelect(key);
+              onSelect(key);
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
