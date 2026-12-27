@@ -99,16 +99,21 @@ class _IdePageState extends State<IdePage> {
   IdeController get c => IdeController.instance;
 
   IdeLesson? _currentLesson;
+  bool _lessonCardCollapsed = false; // 教程卡折叠态：键盘弹起或碰编辑器时自动收起
   int _mobileTab = 0; // 0 代码 / 1 预览 / 2 日志
   bool _showSidebarDesktop = true;
   bool _wordWrap = false;
   double _fontSize = 13.5;
 
-  /// 双指连续缩放（0.6~3.0，MT/NP 管理器同款，非离散档位）。
+  /// 双指连续缩放：映射到字号重排，CodeEditor 始终铺满容器（画布会延伸）。
+  /// 不用 Transform.scale —— 那只缩视觉、不改布局，缩小后四周留死空白。
   double _editorScale = 1.0;
   double _baseScale = 1.0;
   double? _pinchBaseline;
   final Map<int, Offset> _pointers = {};
+
+  /// 实际字号（基准字号 × 缩放倍数）。
+  double get _effectiveFontSize => (_fontSize * _editorScale).clamp(6.0, 48.0);
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _logScroll = ScrollController();
 
@@ -239,6 +244,7 @@ class _IdePageState extends State<IdePage> {
     }
     setState(() {
       _currentLesson = lesson;
+      _lessonCardCollapsed = false;
       _mobileTab = 0;
     });
     // 加载课程后自动预览一次，像 AIDE 一样一打开就看到界面
@@ -615,8 +621,9 @@ class _IdePageState extends State<IdePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_currentLesson != null && _mobileTab == 0) _buildLessonCard(),
-        if (_mobileTab == 0) _buildTabBar(),
+        if (_currentLesson != null && _mobileTab == 0 && MediaQuery.viewInsetsOf(context).bottom <= 100)
+          _buildLessonCard(),
+        if (_mobileTab == 0 && MediaQuery.viewInsetsOf(context).bottom <= 100) _buildTabBar(),
         Expanded(
           child: IndexedStack(
             index: _mobileTab,
@@ -695,6 +702,60 @@ class _IdePageState extends State<IdePage> {
 
   Widget _buildLessonCard() {
     final l = _currentLesson!;
+    // 键盘弹起时自动收成细条，把高度全让给编辑器
+    final keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 100;
+    final collapsed = _lessonCardCollapsed || keyboardUp;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: collapsed ? _buildLessonCardBar(l, keyboardUp) : _buildLessonCardFull(l),
+    );
+  }
+
+  /// 收起态：一行细条，键盘弹起时把全部高度让给编辑器。
+  Widget _buildLessonCardBar(IdeLesson l, bool keyboardUp) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3478F6),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: Row(
+        children: [
+          Icon(Icons.school_outlined, size: 14, color: Colors.white),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              l.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (!keyboardUp)
+            InkWell(
+              onTap: () => setState(() => _lessonCardCollapsed = false),
+              child: const Padding(
+                padding: EdgeInsets.all(2),
+                child: Icon(Icons.expand_more, size: 15, color: Colors.white70),
+              ),
+            ),
+          const SizedBox(width: 4),
+          InkWell(
+            onTap: () => setState(() => _currentLesson = null),
+            child: const Padding(
+              padding: EdgeInsets.all(2),
+              child: Icon(Icons.close, size: 14, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLessonCardFull(IdeLesson l) {
     return Container(
       margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
       decoration: BoxDecoration(
@@ -752,7 +813,7 @@ class _IdePageState extends State<IdePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showLessonCard && _currentLesson != null) _buildLessonCard(),
-        _buildTabBar(),
+        if (MediaQuery.viewInsetsOf(context).bottom <= 100) _buildTabBar(),
         Expanded(child: _buildEditorOnly()),
       ],
     );
@@ -879,49 +940,50 @@ class _IdePageState extends State<IdePage> {
           children: [
             Expanded(
               child: Listener(
-                onPointerDown: _onPinchPointerDown,
+                onPointerDown: (e) {
+                  if (e.pointerType == PointerDeviceKind.touch) {
+                    setState(() => _lessonCardCollapsed = true);
+                  }
+                  _onPinchPointerDown(e);
+                },
                 onPointerMove: _onPinchPointerMove,
                 onPointerUp: _onPinchPointerUp,
                 onPointerCancel: _onPinchPointerUp,
                 child: Container(
                   color: dark ? const Color(0xFF282C34) : Colors.white,
-                  child: Transform.scale(
-                    scale: _editorScale,
-                    alignment: Alignment.topLeft,
-                    child: CodeEditor(
-                      key: ValueKey(t.path),
-                      controller: t.controller,
-                      findController: _findCtrlOf(t),
-                      findBuilder: ideFindBuilder,
-                      toolbarController: _ctxMenuOf(t),
-                      autofocus: false,
-                      wordWrap: _wordWrap,
-                      onChanged: (_) {
-                        // dirty 圆点已在 controller listener 里触发
-                      },
-                      style: IdeHighlight.style(
-                        path: t.path,
-                        dark: dark,
-                        backgroundColor: dark ? const Color(0xFF282C34) : Colors.white,
-                        textColor: dark ? const Color(0xFFABB2BF) : const Color(0xFF24292F),
-                        accentColor: AColors.accent,
-                        lineColor: AColors.line,
-                        fontSize: _fontSize,
-                      ),
-                      indicatorBuilder: (context, editingController, chunkController, notifier) {
-                        return Row(
-                          children: [
-                            DefaultCodeLineNumber(
-                              controller: editingController,
-                              notifier: notifier,
-                              textStyle: TextStyle(fontSize: _fontSize - 2, color: AColors.faint),
-                            ),
-                            Container(width: 1, color: AColors.lineSoft),
-                          ],
-                        );
-                      },
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: CodeEditor(
+                    key: ValueKey(t.path),
+                    controller: t.controller,
+                    findController: _findCtrlOf(t),
+                    findBuilder: ideFindBuilder,
+                    toolbarController: _ctxMenuOf(t),
+                    autofocus: false,
+                    wordWrap: _wordWrap,
+                    onChanged: (_) {
+                      // dirty 圆点已在 controller listener 里触发
+                    },
+                    style: IdeHighlight.style(
+                      path: t.path,
+                      dark: dark,
+                      backgroundColor: dark ? const Color(0xFF282C34) : Colors.white,
+                      textColor: dark ? const Color(0xFFABB2BF) : const Color(0xFF24292F),
+                      accentColor: AColors.accent,
+                      lineColor: AColors.line,
+                      fontSize: _effectiveFontSize,
                     ),
+                    indicatorBuilder: (context, editingController, chunkController, notifier) {
+                      return Row(
+                        children: [
+                          DefaultCodeLineNumber(
+                            controller: editingController,
+                            notifier: notifier,
+                            textStyle: TextStyle(fontSize: (_effectiveFontSize - 2).clamp(5.0, 46.0), color: AColors.faint),
+                          ),
+                          Container(width: 1, color: AColors.lineSoft),
+                        ],
+                      );
+                    },
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
                 ),
               ),
