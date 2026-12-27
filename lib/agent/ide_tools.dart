@@ -10,6 +10,7 @@ import 'dart:io';
 
 import '../ui/ide/ide_controller.dart';
 import '../ui/ide/ide_page.dart' show IdeBridge;
+import '../ui/ide/ide_safe_write.dart';
 import '../ui/ide/ide_templates.dart';
 import 'tool_types.dart';
 
@@ -119,20 +120,44 @@ class IdeToolHandler {
         await c.openFile('${c.workspaceDir}/res/layout/main.xml');
         return jsonEncode({'ok': true, 'workspace': c.workspaceDir, 'opened': 'res/layout/main.xml'});
       case 'template_web':
-        await writeTemplateFiles(c.workspaceDir, emptyWebTemplate(), overwrite: true);
-        await c.refreshTree();
-        await c.openFile('${c.workspaceDir}/index.html');
-        return jsonEncode({'ok': true, 'workspace': c.workspaceDir, 'opened': 'index.html'});
+        final webFiles = emptyWebTemplate();
+        final webPlan = await planTemplateWrite(c.workspaceDir, webFiles);
+        if (webPlan.safeToWrite) {
+          c.closeLessonPreview();
+          await writeTemplateFiles(c.workspaceDir, webFiles, overwrite: true);
+          await c.refreshTree();
+          await c.openFile('${c.workspaceDir}/index.html');
+        } else {
+          await c.openLessonPreview(webFiles, targetFile: 'index.html');
+        }
+        return jsonEncode({
+          'ok': true,
+          'workspace': c.workspaceDir,
+          'opened': 'index.html',
+          'preview_only': !webPlan.safeToWrite,
+        });
       case 'lesson':
         final id = a['lesson_id'] is int ? a['lesson_id'] as int : int.tryParse(_s(a, 'lesson_id')) ?? 1;
         final lesson = kIdeLessons.firstWhere(
           (l) => l.id == id,
           orElse: () => kIdeLessons.first,
         );
-        await writeTemplateFiles(c.workspaceDir, lesson.files, overwrite: true);
-        await c.refreshTree();
-        await c.openFile('${c.workspaceDir}/${lesson.targetFile}');
-        return jsonEncode({'ok': true, 'lesson': lesson.title, 'opened': lesson.targetFile});
+        final plan = await planTemplateWrite(c.workspaceDir, lesson.files);
+        if (plan.safeToWrite) {
+          c.closeLessonPreview();
+          await writeTemplateFiles(c.workspaceDir, lesson.files, overwrite: true);
+          await c.refreshTree();
+          await c.openFile('${c.workspaceDir}/${lesson.targetFile}');
+        } else {
+          await c.openLessonPreview(lesson.files, targetFile: lesson.targetFile);
+        }
+        return jsonEncode({
+          'ok': true,
+          'lesson': lesson.title,
+          'opened': lesson.targetFile,
+          'preview_only': !plan.safeToWrite,
+          'conflicts': plan.conflicts,
+        });
       case 'open_file':
         final p = _s(a, 'path');
         if (p.isEmpty) return jsonEncode({'ok': false, 'error': '缺少 path'});

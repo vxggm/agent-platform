@@ -52,7 +52,8 @@ class DesktopShellExecutor implements TerminalExecutor {
   }
 
   @override
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     if (!isAvailable) return '错误：当前平台不支持桌面终端';
     // 【共享终端】AI 命令走桌面常驻 shell（和 UI 同一条），
     // 用户在终端 UI 看得到、^C 可中断，哨兵精确收集输出。
@@ -62,7 +63,7 @@ class DesktopShellExecutor implements TerminalExecutor {
         final ok = await pd.ensureStarted(cwd: workingDirectory);
         if (!ok) return '错误：桌面 shell 启动失败';
       }
-      return await pd.run(command, timeoutMs: timeoutMs);
+      return await pd.run(command, timeoutMs: timeoutMs, onOutput: onOutput);
     } catch (_) {
       // 常驻 shell 出问题 → 回退一次性 Process
     }

@@ -13,6 +13,7 @@
 //     课程引导卡（若选中课程）+ 多 Tab 栏
 //     底部切换条：代码 | 实时预览 | 运行日志
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:re_editor/re_editor.dart';
 import 'package:split_view/split_view.dart';
@@ -26,6 +27,7 @@ import 'ide_editor_extras.dart';
 import 'ide_highlight.dart';
 import 'ide_preview_view.dart';
 import 'ide_sidebar.dart';
+import 'ide_safe_write.dart';
 import 'ide_templates.dart';
 
 /// 全局共享的 IDE 预览执行器（AI 工具与 IDE 页面共用，关掉页面后 HTTP 服务也在）。
@@ -101,6 +103,12 @@ class _IdePageState extends State<IdePage> {
   bool _showSidebarDesktop = true;
   bool _wordWrap = false;
   double _fontSize = 13.5;
+
+  /// 双指连续缩放（0.6~3.0，MT/NP 管理器同款，非离散档位）。
+  double _editorScale = 1.0;
+  double _baseScale = 1.0;
+  double? _pinchBaseline;
+  final Map<int, Offset> _pointers = {};
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _logScroll = ScrollController();
 
@@ -211,13 +219,28 @@ class _IdePageState extends State<IdePage> {
   }
 
   Future<void> _loadLesson(IdeLesson lesson) async {
-    await writeTemplateFiles(c.workspaceDir, lesson.files, overwrite: true);
-    await c.refreshTree();
+    // 已改过的文件一律不覆盖，整课进系统临时目录预览（工作区保持原样）
+    final plan = await planTemplateWrite(c.workspaceDir, lesson.files);
+    if (plan.safeToWrite) {
+      c.closeLessonPreview();
+      await writeTemplateFiles(c.workspaceDir, lesson.files, overwrite: true);
+      await c.refreshTree();
+      await c.openFile('${c.workspaceDir}/${lesson.targetFile}');
+    } else {
+      await c.openLessonPreview(lesson.files, targetFile: lesson.targetFile);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('工作区有 ${plan.conflicts.length} 个文件已改动，本次仅临时预览，不会覆盖你的代码'),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
     setState(() {
       _currentLesson = lesson;
       _mobileTab = 0;
     });
-    await c.openFile('${c.workspaceDir}/${lesson.targetFile}');
     // 加载课程后自动预览一次，像 AIDE 一样一打开就看到界面
     await _runPreview();
   }
@@ -315,6 +338,9 @@ class _IdePageState extends State<IdePage> {
         break;
       case 'font_minus':
         setState(() => _fontSize = (_fontSize - 1).clamp(10.0, 22.0));
+        break;
+      case 'zoom_reset':
+        setState(() => _editorScale = 1.0);
         break;
       case 'save_all':
         c.saveAll();
@@ -467,6 +493,7 @@ class _IdePageState extends State<IdePage> {
               PopupMenuItem(value: 'wrap', child: Text(_wordWrap ? '关闭自动换行' : '开启自动换行')),
               const PopupMenuItem(value: 'font_plus', child: Text('增大字号')),
               const PopupMenuItem(value: 'font_minus', child: Text('减小字号')),
+              const PopupMenuItem(value: 'zoom_reset', child: Text('重置双指缩放')),
               const PopupMenuDivider(),
               const PopupMenuItem(value: 'save_all', child: Text('全部保存')),
             ],
@@ -796,6 +823,49 @@ class _IdePageState extends State<IdePage> {
     );
   }
 
+  // ---------------- 双指连续缩放（Listener 自己数触点，不抢 CodeEditor 单指滚动） ----------------
+
+  double _pinchDistance() {
+    final pts = _pointers.values.toList();
+    if (pts.length < 2) return 0;
+    final dx = pts[0].dx - pts[1].dx;
+    final dy = pts[0].dy - pts[1].dy;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  void _onPinchPointerDown(PointerDownEvent e) {
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length == 2) {
+      _baseScale = _editorScale;
+      _pinchBaseline = _pinchDistance();
+    }
+  }
+
+  void _onPinchPointerMove(PointerMoveEvent e) {
+    if (!_pointers.containsKey(e.pointer)) return;
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length < 2) return;
+    final d = _pinchDistance();
+    final base = _pinchBaseline;
+    if (base == null || base < 1) {
+      _pinchBaseline = d;
+      return;
+    }
+    final next = (_baseScale * d / base).clamp(0.6, 3.0);
+    if ((next - _editorScale).abs() > 0.001) {
+      setState(() => _editorScale = next);
+    }
+  }
+
+  void _onPinchPointerUp(PointerEvent e) {
+    _pointers.remove(e.pointer);
+    if (_pointers.length < 2) _pinchBaseline = null;
+    if (_pointers.length == 1) {
+      // 剩下一指时把基准重置，避免继续拖动触发缩放
+      _pinchBaseline = null;
+    }
+  }
+
   Widget _buildEditorOnly() {
     return AnimatedBuilder(
       animation: c,
@@ -808,41 +878,51 @@ class _IdePageState extends State<IdePage> {
         return Column(
           children: [
             Expanded(
-              child: Container(
-                color: dark ? const Color(0xFF282C34) : Colors.white,
-                child: CodeEditor(
-                  key: ValueKey(t.path),
-                  controller: t.controller,
-                  findController: _findCtrlOf(t),
-                  findBuilder: ideFindBuilder,
-                  toolbarController: _ctxMenuOf(t),
-                  autofocus: false,
-                  wordWrap: _wordWrap,
-                  onChanged: (_) {
-                    // dirty 圆点已在 controller listener 里触发
-                  },
-                  style: IdeHighlight.style(
-                    path: t.path,
-                    dark: dark,
-                    backgroundColor: dark ? const Color(0xFF282C34) : Colors.white,
-                    textColor: dark ? const Color(0xFFABB2BF) : const Color(0xFF24292F),
-                    accentColor: AColors.accent,
-                    lineColor: AColors.line,
-                    fontSize: _fontSize,
+              child: Listener(
+                onPointerDown: _onPinchPointerDown,
+                onPointerMove: _onPinchPointerMove,
+                onPointerUp: _onPinchPointerUp,
+                onPointerCancel: _onPinchPointerUp,
+                child: Container(
+                  color: dark ? const Color(0xFF282C34) : Colors.white,
+                  child: Transform.scale(
+                    scale: _editorScale,
+                    alignment: Alignment.topLeft,
+                    child: CodeEditor(
+                      key: ValueKey(t.path),
+                      controller: t.controller,
+                      findController: _findCtrlOf(t),
+                      findBuilder: ideFindBuilder,
+                      toolbarController: _ctxMenuOf(t),
+                      autofocus: false,
+                      wordWrap: _wordWrap,
+                      onChanged: (_) {
+                        // dirty 圆点已在 controller listener 里触发
+                      },
+                      style: IdeHighlight.style(
+                        path: t.path,
+                        dark: dark,
+                        backgroundColor: dark ? const Color(0xFF282C34) : Colors.white,
+                        textColor: dark ? const Color(0xFFABB2BF) : const Color(0xFF24292F),
+                        accentColor: AColors.accent,
+                        lineColor: AColors.line,
+                        fontSize: _fontSize,
+                      ),
+                      indicatorBuilder: (context, editingController, chunkController, notifier) {
+                        return Row(
+                          children: [
+                            DefaultCodeLineNumber(
+                              controller: editingController,
+                              notifier: notifier,
+                              textStyle: TextStyle(fontSize: _fontSize - 2, color: AColors.faint),
+                            ),
+                            Container(width: 1, color: AColors.lineSoft),
+                          ],
+                        );
+                      },
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
                   ),
-                  indicatorBuilder: (context, editingController, chunkController, notifier) {
-                    return Row(
-                      children: [
-                        DefaultCodeLineNumber(
-                          controller: editingController,
-                          notifier: notifier,
-                          textStyle: TextStyle(fontSize: _fontSize - 2, color: AColors.faint),
-                        ),
-                        Container(width: 1, color: AColors.lineSoft),
-                      ],
-                    );
-                  },
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 ),
               ),
             ),

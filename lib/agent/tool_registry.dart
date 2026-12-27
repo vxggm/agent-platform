@@ -53,7 +53,9 @@ import '../ui/ide/ide_page.dart' show IdeBridge;
 /// 终端执行器抽象。Android 实现 = proot so 桥；桌面实现 = Process.start。
 abstract class TerminalExecutor {
   /// 同步式执行：跑完（或超时）返回全部输出。
-  Future<String> run(String command, {int timeoutMs = 30000});
+  /// [onOutput] 非空时每收到一段输出立即回调（IDE 打包日志流式用）。
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput});
 
   /// 是否可用（未装 proot 环境 / web = false）。
   bool get isAvailable;

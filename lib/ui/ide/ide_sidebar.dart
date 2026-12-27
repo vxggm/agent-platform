@@ -102,7 +102,22 @@ class _IdeSidebarState extends State<IdeSidebar> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: _panel()),
+                Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SizeTransition(
+                    sizeFactor: animation,
+                    axisAlignment: -1,
+                    child: child,
+                  ),
+                ),
+                child: KeyedSubtree(key: ValueKey(_tab), child: _panel()),
+              ),
+            ),
               ],
             ),
           ),
@@ -382,8 +397,19 @@ class _IdeSidebarState extends State<IdeSidebar> {
             ),
           ),
         ),
-        if (node.isDir && node.expanded)
-          ...node.children.map((child) => _nodeTile(child, depth + 1)),
+        if (node.isDir)
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: node.expanded
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children:
+                        node.children.map((child) => _nodeTile(child, depth + 1)).toList(),
+                  )
+                : const SizedBox.shrink(),
+          ),
       ],
     );
   }

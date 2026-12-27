@@ -69,7 +69,7 @@ class IdeRunner {
 
   /// 启动（或复用）本地静态服务，根目录 = 当前对话工作区。
   Future<String> ensureServer() async {
-    final root = controller.workspaceDir;
+    final root = controller.effectiveProjectRoot;
     if (_server != null && _serverRoot == root && _serverUrl != null) {
       return _serverUrl!;
     }
@@ -92,7 +92,7 @@ class IdeRunner {
 
   Future<void> _serve(HttpRequest req) async {
     final rawPath = Uri.decodeComponent(req.uri.path);
-    final root = _serverRoot ?? controller.workspaceDir;
+    final root = _serverRoot ?? controller.effectiveProjectRoot;
     var rel = rawPath.startsWith('/') ? rawPath.substring(1) : rawPath;
     if (rel.isEmpty) rel = 'index.html';
     var full = '$root/$rel';
@@ -146,6 +146,7 @@ class IdeRunner {
 
   Future<void> _saveOpenDirtyFiles() async {
     for (final t in controller.tabs) {
+      if (t.isPreviewTab) continue; // 临时预览 Tab 永不写盘
       if (t.dirty) {
         final f = File(t.path);
         await f.parent.create(recursive: true);
@@ -172,7 +173,7 @@ class IdeRunner {
 
     try {
       await _saveOpenDirtyFiles();
-      final root = controller.workspaceDir;
+      final root = controller.effectiveProjectRoot;
 
       // 1) Web 项目优先（index.html 或 html/*.html 存在且无 src/*.java）
       final webEntry = await _findWebEntry(entryHtml);
@@ -259,11 +260,11 @@ class IdeRunner {
 
   Future<String?> _findWebEntry(String? explicit) async {
     if (explicit != null && explicit.isNotEmpty) {
-      if (File('${controller.workspaceDir}/$explicit').existsSync()) return explicit;
+      if (File('${controller.effectiveProjectRoot}/$explicit').existsSync()) return explicit;
     }
     const candidates = ['index.html', 'web/index.html', 'html/index.html', 'app/index.html'];
     for (final c in candidates) {
-      if (File('${controller.workspaceDir}/$c').existsSync()) return c;
+      if (File('${controller.effectiveProjectRoot}/$c').existsSync()) return c;
     }
     final htmls = await controller.findFilesByExt('.html', maxDepth: 3);
     if (htmls.isEmpty) return null;
@@ -271,7 +272,7 @@ class IdeRunner {
   }
 
   Future<File?> _findLayoutXml() async {
-    final root = controller.workspaceDir;
+    final root = controller.effectiveProjectRoot;
     final candidates = [
       '$root/res/layout/main.xml',
       '$root/res/layout/activity_main.xml',
@@ -324,7 +325,7 @@ class IdeRunner {
         durationMs: sw.elapsedMilliseconds,
       );
     }
-    final root = controller.workspaceDir;
+    final root = controller.effectiveProjectRoot;
     final tc = await _tcDir();
     // 桌面端 toolchain 未就绪时给明确中文指引（不盲目跑 sh -c）
     if (!kIsWeb && Platform.isWindows) {
@@ -427,13 +428,20 @@ cp "$BUILD/unsigned.apk" "$ROOT/app-debug.apk"
 echo "IDE_APK_OK: $ROOT/app-debug.apk"
 ''';
     controller.log('开始完整打包 APK（aapt2 → ecj → d8 → apksigner）…');
+    void feed(String text) {
+      final clean = text
+          .replaceAll(RegExp(r'\x1b\[[0-9;]*[A-Za-z]'), '')
+          .replaceAll('\r', '');
+      for (final line in clean.split('\n')) {
+        if (line.trim().isNotEmpty) controller.log(line.trim());
+      }
+    }
+
     final out = await term.run(
       "sh -c ${_shQuote(script)} ide-build ${_shQuote(root)} ${_shQuote(tc)} ${_shQuote(javaBin)} ${_shQuote(pyBin)}",
       timeoutMs: 180000,
+      onOutput: feed,
     );
-    for (final line in out.split('\n')) {
-      if (line.trim().isNotEmpty) controller.log(line.trim());
-    }
     if (out.contains('IDE_APK_OK:')) {
       controller.log('APK 打包成功：$root/app-debug.apk');
       return IdeRunResult(

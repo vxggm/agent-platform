@@ -254,15 +254,16 @@ class SharedTerminal implements TerminalExecutor {
   }
 
   @override
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     final session = foreground;
     if (session == null || session._closed) {
       // 没有交互会话时：临时开一条一次性 pty 跑命令
-      return _runOneShot(command, timeoutMs);
+      return _runOneShot(command, timeoutMs, onOutput: onOutput);
     }
     // 共享模式：打进前台 pty，轮询收集输出直到安静或超时
     session.write('$command\n');
-    return _collectOutput(session, timeoutMs);
+    return _collectOutput(session, timeoutMs, onOutput: onOutput);
   }
 
 /// 一次性会话：用注入的 launcher 起进程，轮询读，超时或退出即返回。
@@ -283,7 +284,8 @@ class SharedTerminal implements TerminalExecutor {
   ///   --link2symlink --sysvipc -L，命令真正跑在容器里。
   ///
   ///   launcher 为 null（未注入）→ 明确报错，**绝不降级**。
-  Future<String> _runOneShot(String command, int timeoutMs) async {
+  Future<String> _runOneShot(String command, int timeoutMs,
+      {void Function(String)? onOutput}) async {
     final mk = _launcher;
     if (mk == null) {
       return '错误：共享终端未配置启动器，无法执行命令。\n'
@@ -331,6 +333,9 @@ class SharedTerminal implements TerminalExecutor {
       final text = session.readText();
       if (text != null) {
         out.write(text);
+        try {
+          onOutput?.call(text);
+        } catch (_) {}
         quietMs = 0;
       } else {
         quietMs += 50;
@@ -345,7 +350,8 @@ class SharedTerminal implements TerminalExecutor {
   }
 
   /// 从共享 pty 收集输出直到安静或超时。
-  Future<String> _collectOutput(PtySession session, int timeoutMs) async {
+  Future<String> _collectOutput(PtySession session, int timeoutMs,
+      {void Function(String)? onOutput}) async {
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
     final out = StringBuffer();
     var quietMs = 0;
@@ -354,6 +360,9 @@ class SharedTerminal implements TerminalExecutor {
       final text = session.readText();
       if (text != null) {
         out.write(text);
+        try {
+          onOutput?.call(text);
+        } catch (_) {}
         quietMs = 0;
       } else if (++quietMs >= 800) {
         break; // 800ms 无新输出 → 认为命令执行完

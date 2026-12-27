@@ -515,7 +515,8 @@ class ProotTerminal implements TerminalExecutor {
   String _resolvPath = '/etc/resolv.conf';
 
   @override
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     await _ensureBindDirs();
     await _ensureSandboxScript();   // ← 必须先有脚本才能进容器
 
@@ -539,11 +540,11 @@ class ProotTerminal implements TerminalExecutor {
         await main.ensureStarted(shared);
       }
       if (main.isAlive) {
-        return main.run(command, timeoutMs: timeoutMs);
+        return main.run(command, timeoutMs: timeoutMs, onOutput: onOutput);
       }
     }
     // pty 不可用（so 缺失等）→ 回退隐藏进程，保证 AI 还能干活
-    return _runViaProcess(command, timeoutMs);
+    return _runViaProcess(command, timeoutMs, onOutput: onOutput);
   }
 
   /// 供终端 UI 调用：确保常驻 shell 已启动（幂等）。
@@ -670,7 +671,8 @@ class ProotTerminal implements TerminalExecutor {
   ///     BOOTCLASSPATH / CLASSPATH
   ///   一代用 `/usr/bin/env -i` 在容器内清，这里在宿主侧就把它们剔除。
   ///   只保留脚本自己需要的（PROOT_* 由脚本设，不用传）。
-  Future<String> _runViaProcess(String command, int timeoutMs) async {
+  Future<String> _runViaProcess(String command, int timeoutMs,
+      {void Function(String)? onOutput}) async {
     final args = prootArgs(command);
 
     // 只保留最小环境；脚本内部会设 PROOT_TMP_DIR / TMPDIR / LD_LIBRARY_PATH
@@ -691,13 +693,20 @@ class ProotTerminal implements TerminalExecutor {
 
     final out = StringBuffer();
     final err = StringBuffer();
-    // systemEncoding = UTF-8 宽松解码（dart:convert 内置，坏字节不炸）
+    // UTF-8 宽松解码，逐段回调（不吞坏字节）
+    void _push(String s) {
+      out.write(s);
+      try {
+        onOutput?.call(s);
+      } catch (_) {}
+    }
+
     final so = p.stdout
-        .transform(systemEncoding.decoder)
-        .listen(out.write);
+        .transform(utf8.decoder)
+        .listen(_push, onError: (_) {});
     final se = p.stderr
-        .transform(systemEncoding.decoder)
-        .listen(err.write);
+        .transform(utf8.decoder)
+        .listen(_push, onError: (_) {});
 
     var killed = false;
     final timer = Timer(Duration(milliseconds: timeoutMs), () {

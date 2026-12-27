@@ -11,6 +11,7 @@
 //     · 未打开 → 写磁盘并可选自动开 Tab
 //     · pendingAiChanges 记录 AI 改动前后的快照，用户可「全部接受 / 一键回滚」
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -43,14 +44,18 @@ class IdeTab {
     required this.controller,
     required this.savedText,
     this.isPreviewTab = false,
+    this.displayName,
   });
 
   final String path;
   final CodeLineEditingController controller;
   String savedText;
+  /// 临时预览 Tab（教程内容，不落盘、不覆盖工作区文件）。
   final bool isPreviewTab;
+  /// 预览 Tab 显示名（可含相对路径，避免虚拟路径前缀出现在标签上）。
+  final String? displayName;
   bool get dirty => controller.text != savedText;
-  String get name => path.split('/').last;
+  String get name => displayName ?? path.split('/').last;
 }
 
 class IdeChange {
@@ -84,6 +89,13 @@ class IdeController extends ChangeNotifier {
   String workspaceDir = '';
   String sessionLabel = '';
   bool bound = false;
+
+  /// 教程临时预览目录（系统临时目录，与工作区完全隔离）。
+  /// 非 null 时打开的是课程临时副本，任何编辑都不写入 workspaceDir。
+  String? previewRoot;
+
+  /// 实际参与预览 / 构建的项目根。
+  String get effectiveProjectRoot => previewRoot ?? workspaceDir;
 
   /// 构建/预览执行器回调（由 ide_page 或 runner 注入，AI 工具直接调）。
   Future<String> Function({bool openPreview})? onBuildRun;
@@ -124,6 +136,7 @@ class IdeController extends ChangeNotifier {
   void bindWorkspace(String dir, {String sessionLabel = ''}) {
     final changed = workspaceDir != dir;
     workspaceDir = dir;
+    if (changed && previewRoot != null) closeLessonPreview();
     if (sessionLabel.isNotEmpty) this.sessionLabel = sessionLabel;
     bound = true;
     if (changed) {
@@ -245,7 +258,7 @@ class IdeController extends ChangeNotifier {
       log('二进制文件不支持文本编辑：$path');
       return;
     }
-    final text = String.fromCharCodes(bytes);
+    final text = utf8.decode(bytes, allowMalformed: true);
     final ctrl = CodeLineEditingController.fromText(text);
     ctrl.addListener(() => _onTabChanged(path));
     tabs.add(IdeTab(path: path, controller: ctrl, savedText: text));
@@ -275,6 +288,53 @@ class IdeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 把课程写到系统临时目录，以预览 Tab 打开，绝不触碰 workspaceDir。
+  Future<void> openLessonPreview(
+    Map<String, String> files, {
+    required String targetFile,
+  }) async {
+    closeLessonPreview();
+    final dir = await Directory.systemTemp.createTemp('cocoon-lesson-');
+    previewRoot = dir.path;
+    for (final entry in files.entries) {
+      final abs = '${dir.path}/${entry.key}';
+      final f = File(abs);
+      await f.parent.create(recursive: true);
+      await f.writeAsString(entry.value);
+      final ctrl = CodeLineEditingController.fromText(entry.value);
+      ctrl.addListener(() => _onTabChanged(abs));
+      tabs.add(IdeTab(
+        path: abs,
+        controller: ctrl,
+        savedText: entry.value,
+        isPreviewTab: true,
+        displayName: entry.key,
+      ));
+    }
+    activePath = '${dir.path}/$targetFile';
+    log('工作区文件已被修改，课程仅临时预览（工作区保持不变）');
+    notifyListeners();
+  }
+
+  /// 退出临时预览并清理临时目录。
+  void closeLessonPreview() {
+    final oldRoot = previewRoot;
+    if (oldRoot != null) {
+      for (final t in tabs.where((t) => t.isPreviewTab).toList()) {
+        t.controller.dispose();
+        tabs.remove(t);
+      }
+      previewRoot = null;
+      activePath = tabs.isEmpty ? null : tabs.last.path;
+      unawaited(() async {
+        try {
+          await Directory(oldRoot).delete(recursive: true);
+        } catch (_) {}
+      }());
+    }
+    notifyListeners();
+  }
+
   Future<void> saveTab(String path) async {
     final idx = tabs.indexWhere((t) => t.path == path);
     if (idx < 0) return;
@@ -283,7 +343,7 @@ class IdeController extends ChangeNotifier {
     await f.parent.create(recursive: true);
     await f.writeAsString(t.controller.text);
     t.savedText = t.controller.text;
-    log('已保存 ${t.name}');
+    log(t.isPreviewTab ? '已保存临时预览 ${t.name}（不影响工作区）' : '已保存 ${t.name}');
     notifyListeners();
   }
 
@@ -295,9 +355,10 @@ class IdeController extends ChangeNotifier {
 
   /// 读文件：若已在编辑器打开，优先返回未保存的缓冲内容（与界面一致）。
   Future<String?> readContent(String path) async {
+    final baseRoot = effectiveProjectRoot;
     final abs = path.startsWith('/')
         ? path
-        : '${workspaceDir.endsWith('/') ? workspaceDir.substring(0, workspaceDir.length - 1) : workspaceDir}/$path';
+        : '${baseRoot.endsWith('/') ? baseRoot.substring(0, baseRoot.length - 1) : baseRoot}/$path';
     for (final t in tabs) {
       if (t.path == abs) return t.controller.text;
     }
@@ -409,16 +470,17 @@ class IdeController extends ChangeNotifier {
 
   String _abs(String p) {
     if (p.startsWith('/')) return p;
-    final root = workspaceDir.endsWith('/')
-        ? workspaceDir.substring(0, workspaceDir.length - 1)
-        : workspaceDir;
+    final root = effectiveProjectRoot.endsWith('/')
+        ? effectiveProjectRoot.substring(0, effectiveProjectRoot.length - 1)
+        : effectiveProjectRoot;
     return '$root/$p';
   }
 
   /// 返回相对路径（供 AI 回执显示）。
   String relOf(String abs) {
-    if (workspaceDir.isNotEmpty && abs.startsWith('$workspaceDir/')) {
-      return abs.substring(workspaceDir.length + 1);
+    final root = effectiveProjectRoot;
+    if (root.isNotEmpty && abs.startsWith('$root/')) {
+      return abs.substring(root.length + 1);
     }
     return abs;
   }
@@ -469,7 +531,7 @@ class IdeController extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    await walk(workspaceDir, 0);
+    await walk(effectiveProjectRoot, 0);
     return out;
   }
 }
@@ -483,4 +545,5 @@ extension _TimeFmt on DateTime {
   }
 }
 
-// 结束
+/// 供编辑器复用的上下文菜单（中文）。
+SelectionToolbarController buildIdeToolbar() => MobileSelectionToolbarController();

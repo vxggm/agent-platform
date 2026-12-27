@@ -48,6 +48,10 @@ class ShellSession {
 
   final StreamController<String> _outCtrl;
   final StreamController<ShellState> _stateCtrl;
+
+  /// 【2026-12-27 流式日志】当前 run() 的实时回调（IDE 打包日志用）。
+  ///   append() 每收到一段 pty 文本就调用一次 -> IDE 日志逐行冒出，不用等完成。
+  void Function(String text)? _onOutput;
   ShellState _state = ShellState.idle;
 
   Stream<String> get outputStream => _outCtrl.stream;
@@ -81,6 +85,10 @@ class ShellSession {
     }
     if (!_outCtrl.isClosed) _outCtrl.add(text);
     manager._broadcast(text, this);
+    // 流式回调（只在有 run() 正在跑时存在）
+    try {
+      _onOutput?.call(text);
+    } catch (_) {}
   }
 
   /// 启动这条会话（幂等）。[shared] 由 ProotTerminal 注入。
@@ -207,12 +215,14 @@ class ShellSession {
   final StringBuffer _pendingCmdOut = StringBuffer();
 
   /// 执行一条命令并精确收集输出（给 AI 工具 / MCP 装载用）。
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command, {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     final s = pty;
     if (s == null) return '错误：会话 $id 尚未启动';
     if (_pendingDone != null && !_pendingDone!.isCompleted) {
       return '错误：会话 $id 上一条命令仍在执行（可用 ^C 中断）';
     }
+    // 流式回调：append() 收到每段 pty 文本就调（打包日志逐行冒出）
+    _onOutput = onOutput;
 
     final n = ++_seq;
     final sentinel = '__SHX_DONE_${n}__';
@@ -243,6 +253,7 @@ class ShellSession {
         _pendingDone = null;
         _pendingSentinel = null;
       }
+      _onOutput = null;
     }
   }
 }
@@ -376,8 +387,9 @@ class PersistentShell {
   void resize(int cols, int rows) => current.resize(cols, rows);
 
   /// 执行一条命令（默认 main —— AI terminal 工具走这条）。
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
-    return main.run(command, timeoutMs: timeoutMs);
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
+    return main.run(command, timeoutMs: timeoutMs, onOutput: onOutput);
   }
 
   /// 重启当前会话（兼容旧调用点）。
@@ -447,11 +459,12 @@ class PersistentDesktop {
     _setState(isAlive ? ShellState.running : ShellState.error);
   }
 
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     if (!isAlive) {
       final ok = await ensureStarted();
       if (!ok) return '错误：桌面常驻 shell 启动失败';
     }
-    return _shell!.run(command, timeoutMs: timeoutMs);
+    return _shell!.run(command, timeoutMs: timeoutMs, onOutput: onOutput);
   }
 }

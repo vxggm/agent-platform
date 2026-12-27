@@ -48,6 +48,9 @@ class DesktopPersistentShell implements TerminalExecutor {
   Completer<_CmdResult>? _pendingDone;
   final StringBuffer _pendingOut = StringBuffer();
 
+  /// 当前 run() 的流式回调（IDE 打包日志逐行冒出）。
+  void Function(String)? _onOutput;
+
   bool _starting = false;
   bool _alive = false;
 
@@ -75,6 +78,9 @@ class DesktopPersistentShell implements TerminalExecutor {
       _bufferLen = keep.length;
     }
     if (!_outCtrl.isClosed) _outCtrl.add(text);
+    try {
+      _onOutput?.call(text);
+    } catch (_) {}
   }
 
   /// 启动常驻 shell（幂等）。
@@ -200,16 +206,18 @@ class DesktopPersistentShell implements TerminalExecutor {
 
   /// 执行一条命令并等哨兵（AI 工具用）。
   @override
-  Future<String> run(String command, {int timeoutMs = 30000}) async {
+  Future<String> run(String command,
+      {int timeoutMs = 30000, void Function(String)? onOutput}) async {
     if (!isAlive) {
       final ok = await ensureStarted();
       if (!ok) return '错误：桌面 shell 启动失败';
     }
     final p = _proc;
     if (p == null) return '错误：桌面 shell 不可用';
-
-    final n = ++_seq;
-    final sentinel = '__SHX_DONE_${n}__';
+    _onOutput = onOutput;
+    try {
+      final n = ++_seq;
+      final sentinel = '__SHX_DONE_${n}__';
     final done = Completer<_CmdResult>();
     _pendingSentinel = sentinel;
     _pendingDone = done;
@@ -253,6 +261,9 @@ class DesktopPersistentShell implements TerminalExecutor {
       return text.isEmpty ? '退出码 ${res.exitCode}' : '$text\n（退出码 ${res.exitCode}）';
     }
     return text.isEmpty ? '（无输出，退出码 0）' : text;
+    } finally {
+      _onOutput = null;
+    }
   }
 
   @override
