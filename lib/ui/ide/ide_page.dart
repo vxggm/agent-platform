@@ -17,6 +17,7 @@ import 'dart:math' as math;
 
 import 'package:re_editor/re_editor.dart';
 import 'package:split_view/split_view.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 
@@ -943,7 +944,7 @@ class _IdePageState extends State<IdePage> {
             Expanded(
               child: Listener(
                 onPointerDown: (e) {
-                  if (e.pointerType == PointerDeviceKind.touch) {
+                  if (e.kind == PointerDeviceKind.touch) {
                     setState(() => _lessonCardCollapsed = true);
                   }
                   _onPinchPointerDown(e);
