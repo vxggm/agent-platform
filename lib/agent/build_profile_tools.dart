@@ -12,8 +12,8 @@ class BuildProfileToolSpecs {
     ToolSpec(
       'build_profile_manage',
       '管理 IDE 编译方案（可复用的 .ide-build.sh 脚本配方）。action=list|get|upsert|remove|activate|deactivate。'
-          '激活后 IDE「完整预览」/「打包 APK」直接按该方案的脚本编译，选中即生效。'
-          '脚本可用绝对路径指定任意工具与调用方式，须打印 IDE_DEX_OK: 或 IDE_APK_OK:。',
+          '激活后 IDE「打包 APK」按该方案的脚本编译，选中即生效。'
+          '脚本可用绝对路径指定任意工具与调用方式，须打印 IDE_APK_OK:。',
       '{"type":"object","properties":{"action":{"type":"string","enum":["list","get","upsert","remove","activate","deactivate"]},'
           '"id":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"script":{"type":"string"}},'
           '"required":["action"]}',

@@ -283,11 +283,10 @@ The shared toolchain ships a **default build driver** at `$root/build.sh` (read-
 You MAY copy it to your session workspace as `.ide-build.sh` or `.ide/build.sh` and edit it freely
 with `ide_edit_file` / `write_file` to define your OWN build pipeline: absolute tool paths,
 custom compiler flags, NDK/clang/kotlinc, arbitrary step order. The IDE executes your workspace
-script **first** on "完整预览" / "打包 APK"; the built-in pipeline is only a fallback when no
+script **first** on "打包 APK"; the built-in pipeline is only a fallback when no
 workspace script exists.
 
 Script contract (print at least one OK marker to stdout):
-- dex preview: `IDE_DEX_OK: <absolute path to classes.dex>` → IDE launches `IdePreviewActivity` via `DexClassLoader`.
 - APK build:   `IDE_APK_OK: <absolute path to app-debug.apk>` → IDE reports success.
 - errors:      `IDE_ERROR: <message>` or compiler `file:line` lines → parsed into the error list.
 - stdout/stderr stream live into the IDE log panel.

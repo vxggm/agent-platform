@@ -35,7 +35,6 @@ class ChatToolsActions {
     this.onOpenMemory,
     this.onOpenCharacterCards,
     this.onOpenBuildProfiles,
-    this.onOpenMyApps,
     this.onOpenToolManager,
     this.onBindWorkspace,
     this.workspaceLabel,
@@ -54,7 +53,6 @@ class ChatToolsActions {
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
   final VoidCallback? onOpenBuildProfiles;
-  final VoidCallback? onOpenMyApps;
   final VoidCallback? onOpenToolManager;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
@@ -274,14 +272,6 @@ class _ToolsSheetState extends State<_ToolsSheet>
             subtitle: '管理 IDE 编译脚本 · 选中即生效',
             trailingChevron: a.onOpenBuildProfiles != null,
             action: a.onOpenBuildProfiles,
-          ),
-          _menuRow(
-            index: 8,
-            icon: Icons.apps_outlined,
-            title: '我的应用',
-            subtitle: 'dex + so + 宿主权限 · 不装 APK 直接运行',
-            trailingChevron: a.onOpenMyApps != null,
-            action: a.onOpenMyApps,
           ),
           _menuRow(
             index: 9,

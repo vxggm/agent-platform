@@ -68,8 +68,8 @@ class IdeBridge {
     }
   }
 
-  Future<IdeRunResult> run({bool fullApk = false, bool dexPreview = false, bool openPreview = true}) {
-    return runner.run(fullApkBuild: fullApk, dexPreview: dexPreview, openPreview: openPreview);
+  Future<IdeRunResult> run({bool fullApk = false, bool openPreview = true}) {
+    return runner.run(fullApkBuild: fullApk, openPreview: openPreview);
   }
 }
 
@@ -218,9 +218,9 @@ class _IdePageState extends State<IdePage> {
     if (mounted) setState(() => _mobileTab = 0);
   }
 
-  Future<void> _runPreview({bool fullApk = false, bool dexPreview = false}) async {
-    if (!fullApk && !dexPreview) setState(() => _mobileTab = 1);
-    final res = await IdeBridge.instance.run(fullApk: fullApk, dexPreview: dexPreview, openPreview: true);
+  Future<void> _runPreview({bool fullApk = false}) async {
+    if (!fullApk) setState(() => _mobileTab = 1);
+    final res = await IdeBridge.instance.run(fullApk: fullApk, openPreview: true);
     if (mounted && !res.ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(res.message), duration: const Duration(seconds: 3)),
@@ -666,19 +666,6 @@ class _IdePageState extends State<IdePage> {
               Expanded(child: _bottomTabBtn(0, Icons.code, '代码')),
               Expanded(child: _bottomTabBtn(1, Icons.smartphone_outlined, '实时预览')),
               Expanded(child: _bottomTabBtn(2, Icons.article_outlined, '日志')),
-              InkWell(
-                onTap: () => _runPreview(dexPreview: true),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Row(
-                    children: [
-                      Icon(Icons.play_circle_outline, size: 16, color: AColors.accent),
-                      const SizedBox(width: 4),
-                      Text('完整预览', style: TextStyle(fontSize: 11, color: AColors.accent, fontWeight: FontWeight.w600)),
-                    ],
-                  ),
-                ),
-              ),
               InkWell(
                 onTap: () => _runPreview(fullApk: true),
                 child: Padding(

@@ -44,7 +44,7 @@ class IdeToolSpecs {
     ToolSpec(
       'ide_build_run',
       '运行/预览当前 IDE 项目。默认 full_apk=false：Web 项目通过本地 HTTP 服务 0.1 秒实时刷新预览；安卓布局直接解析画出界面预览（不打包签名）；Markdown 渲染预览。若 full_apk=true 则用 aapt2+ecj+d8+apksigner 完整打包 APK（需终端与工具链已就绪）。失败时返回 errors 数组，请用 ide_edit_file 修复后重新调用本工具。',
-      '{"type":"object","properties":{"full_apk":{"type":"boolean","description":"是否完整打包 APK，默认 false 走实时预览"},"dex_preview":{"type":"boolean","description":"true 时 ecj+d8 编 dex 并在宿主 Activity 热加载执行游戏逻辑，不打包不签名"}}}',
+      '{"type":"object","properties":{"full_apk":{"type":"boolean","description":"是否完整打包 APK，默认 false 走实时预览"}}}',
     ),
     ToolSpec(
       'ide_read_logs',
@@ -240,8 +240,7 @@ class IdeToolHandler {
 
   Future<String> _buildRun(Map<String, dynamic> a) async {
     final full = a['full_apk'] == true || '${a['full_apk']}' == 'true';
-    final dex = a['dex_preview'] == true || '${a['dex_preview']}' == 'true';
-    final res = await IdeBridge.instance.run(fullApk: full, dexPreview: dex, openPreview: true);
+    final res = await IdeBridge.instance.run(fullApk: full, openPreview: true);
     return jsonEncode(res.toJson());
   }
 

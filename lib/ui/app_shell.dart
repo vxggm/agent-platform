@@ -52,7 +52,6 @@ enum AppRoute {
   systemManage('系统管理'),
   characterCards('角色卡'),
   buildProfiles('编译方案'),
-  myApps('我的应用'),
   memory('记忆'),
   wallet('钱包与卡密'),
   officialModels('官方模型'),

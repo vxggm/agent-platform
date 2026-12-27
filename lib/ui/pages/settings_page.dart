@@ -44,7 +44,6 @@ class SettingsPage extends StatefulWidget {
     this.onOpenBrowser,
     this.onOpenUpdate,
     this.onOpenBuildProfiles,
-    this.onOpenMyApps,
     this.version = '6.0.0',
   });
 
@@ -68,7 +67,6 @@ class SettingsPage extends StatefulWidget {
     final VoidCallback? onOpenRemoteWorkspace;
     final VoidCallback? onOpenDeploy;
   final VoidCallback? onOpenBuildProfiles;
-  final VoidCallback? onOpenMyApps;
 
   /// 部署服务入口是否可见：dsh 依赖 proot，仅 Android arm64 支持。
   final bool showDeploy;
@@ -106,7 +104,6 @@ class _SettingsPageState extends State<SettingsPage> {
   VoidCallback? get onOpenBrowser => widget.onOpenBrowser;
   VoidCallback? get onOpenUpdate => widget.onOpenUpdate;
   VoidCallback? get onOpenBuildProfiles => widget.onOpenBuildProfiles;
-  VoidCallback? get onOpenMyApps => widget.onOpenMyApps;
 
   @override
   Widget build(BuildContext context) {
@@ -275,32 +272,19 @@ children: [
             ),
           ),
 
-          // ---------------- 我的应用与编译方案 ----------------
-          const QSectionTitle('我的应用'),
+          // ---------------- 编译方案（工具链编辑） ----------------
+          const QSectionTitle('编译方案'),
           QStaggeredIn(
             index: 13,
             child: QCard(
               padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  QSettingRow(
-                    title: '我的应用',
-                    subtitle: 'dex + so + 宿主权限 · 不装 APK 直接运行',
-                    icon: Icons.apps_outlined,
-                    iconColor: AColors.accent,
-                    showArrow: true,
-                    onTap: onOpenMyApps,
-                  ),
-                  _divider(),
-                  QSettingRow(
-                    title: '编译方案',
-                    subtitle: '管理 IDE 编译脚本 · 选中即生效',
-                    icon: Icons.build_outlined,
-                    iconColor: AColors.teal,
-                    showArrow: true,
-                    onTap: onOpenBuildProfiles,
-                  ),
-                ],
+              child: QSettingRow(
+                title: '编译方案',
+                subtitle: '管理 IDE 工具链编译脚本 · 选中即生效',
+                icon: Icons.build_outlined,
+                iconColor: AColors.teal,
+                showArrow: true,
+                onTap: onOpenBuildProfiles,
               ),
             ),
           ),

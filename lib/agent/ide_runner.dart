@@ -163,7 +163,6 @@ class IdeRunner {
   Future<IdeRunResult> run({
     bool openPreview = true,
     bool fullApkBuild = false,
-    bool dexPreview = false,
     String? entryHtml,
   }) async {
     final sw = Stopwatch()..start();
@@ -221,10 +220,7 @@ class IdeRunner {
         );
       }
 
-      // 2) 无构建完整预览：AI 自定义脚本优先，内置 ecj → d8 兜底
-      if (dexPreview) {
-        return await _buildDexPreview(sw);
-      }
+      // 2) 完整预览已关闭（2.2.0+120）；仅保留「打包 APK」的自定义编译脚本链。
 
       // 3) 完整 APK 构建：AI 自定义脚本优先，内置 aapt2 → ecj → d8 → apksigner 兜底
       if (fullApkBuild) {

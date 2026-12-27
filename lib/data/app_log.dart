@@ -451,8 +451,8 @@ class AppLog {
 
   /// 版本号。⚠ 必须与 pubspec.yaml 的 version 同步，
   /// 否则崩溃报告里永远是旧值（主人明确要求版本号写死，不依赖构建时传参）。
-  static const String appVersion = '2.4.0';
-  static const int buildNumber = 120; // 2.4.0：我的应用（dex+so+宿主权限+隔离私有目录 Rust 核心）
+  static const String appVersion = '2.2.0';
+  static const int buildNumber = 120; // 2.2.0+120：保留编译方案，关闭我的应用/完整预览
 
   String _appVersion() => '$appVersion ($buildNumber)';
 
