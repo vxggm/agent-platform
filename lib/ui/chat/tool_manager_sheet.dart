@@ -80,6 +80,7 @@ const Map<String, (String, String)> _toolZh = {
   'ide_edit_file': ('修改代码文件', '实时修改编辑器里的代码，可一键撤销'),
   'ide_save_file': ('保存代码', '把编辑器未保存的修改写入磁盘'),
   'ide_build_run': ('运行预览', '实时预览网页/布局，或完整打包 APK'),
+  'build_profile_manage': ('编译方案', '管理可复用的 IDE 编译脚本配方，选中即生效'),
   'ide_read_logs': ('读取运行日志', '查看构建报错与运行日志'),
   'ide_apply_pending': ('审阅 AI 改动', '查看/接受/撤销 AI 对编辑器做的修改'),
 };

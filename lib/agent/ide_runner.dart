@@ -16,6 +16,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show MethodChannel;
 
+import '../data/build_profile_store.dart' show BuildProfileStore;
 import '../ui/ide/ide_controller.dart';
 import 'tool_registry.dart' show TerminalExecutor;
 
@@ -379,6 +380,14 @@ class IdeRunner {
   ///   · dex 预览：打印 `IDE_DEX_OK: <classes.dex 绝对路径>`
   ///   · APK 打包：打印 `IDE_APK_OK: <app-debug.apk 绝对路径>`
   Future<File?> _findCustomBuildScript(String root) async {
+    // 全局激活的编译方案优先（照角色卡激活即生效），落盘为工作区脚本后统一执行。
+    final activeProfile = await BuildProfileStore.instance.active();
+    if (activeProfile != null && activeProfile.script.trim().isNotEmpty) {
+      final profileScript = File('$root/.ide-build.sh');
+      await profileScript.writeAsString(activeProfile.script);
+      controller.log('使用激活的编译方案：${activeProfile.name}');
+      return profileScript;
+    }
     for (final rel in ['.ide-build.sh', '.ide/build.sh']) {
       final f = File('$root/$rel');
       if (await f.exists()) return f;

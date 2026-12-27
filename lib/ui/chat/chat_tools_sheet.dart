@@ -34,6 +34,7 @@ class ChatToolsActions {
     this.onOpenPlan,
     this.onOpenMemory,
     this.onOpenCharacterCards,
+    this.onOpenBuildProfiles,
     this.onOpenToolManager,
     this.onBindWorkspace,
     this.workspaceLabel,
@@ -51,6 +52,7 @@ class ChatToolsActions {
   final VoidCallback? onOpenPlan;
   final VoidCallback? onOpenMemory;
   final VoidCallback? onOpenCharacterCards;
+  final VoidCallback? onOpenBuildProfiles;
   final VoidCallback? onOpenToolManager;
   final VoidCallback? onBindWorkspace;
   final String? workspaceLabel;
@@ -256,7 +258,7 @@ class _ToolsSheetState extends State<_ToolsSheet>
             action: a.onOpenMemory,
           ),
           _menuRow(
-            index: 5,
+            index: 6,
             icon: Icons.badge_outlined,
             title: '角色卡',
             subtitle: '给人设套一层固定身份 · 选中即生效',
@@ -264,7 +266,15 @@ class _ToolsSheetState extends State<_ToolsSheet>
             action: a.onOpenCharacterCards,
           ),
           _menuRow(
-            index: 6,
+            index: 7,
+            icon: Icons.build_outlined,
+            title: '编译方案',
+            subtitle: '管理 IDE 编译脚本 · 选中即生效',
+            trailingChevron: a.onOpenBuildProfiles != null,
+            action: a.onOpenBuildProfiles,
+          ),
+          _menuRow(
+            index: 8,
             icon: Icons.construction_outlined,
             title: '工具管理',
             subtitle: '管理 AI 可调用的工具 · 逐个开关',
