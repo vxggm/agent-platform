@@ -24,6 +24,8 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import '../../agent/tool_registry.dart' show TerminalExecutor;
 import '../../agent/ide_runner.dart' show IdeRunner, IdeRunResult;
 import '../../theme/theme_store.dart';
+import '../chat/composer_popup.dart'
+    show PopupSurface, showAnchoredPopup;
 import 'ide_controller.dart';
 import 'ide_editor_extras.dart';
 import 'ide_highlight.dart';
@@ -113,6 +115,7 @@ class _IdePageState extends State<IdePage> {
   double _baseScale = 1.0;
   double? _pinchBaseline;
   final Map<int, Offset> _pointers = {};
+  final GlobalKey _moreBtnKey = GlobalKey();
 
   /// 实际字号（基准字号 × 缩放倍数）。
   double get _effectiveFontSize => (_fontSize * _editorScale).clamp(6.0, 48.0);
@@ -297,16 +300,22 @@ class _IdePageState extends State<IdePage> {
 
   void _showIdeToolsSheet() {
     HapticFeedback.selectionClick();
-    showModalBottomSheet<void>(
+    showAnchoredPopup<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => _IdeToolsSheet(
-        wordWrap: _wordWrap,
-        onSelect: (key) {
-          Navigator.of(ctx).pop();
-          _menuSelected(key);
-        },
+      anchorKey: _moreBtnKey,
+      alignment: Alignment.bottomRight,
+      maxWidth: 256,
+      maxHeight: 420,
+      builder: (ctx, anim, dismiss) => PopupSurface(
+        animation: anim,
+        child: _IdeToolsSheet(
+          wordWrap: _wordWrap,
+          transition: anim,
+          onSelect: (key) {
+            dismiss.value = true;
+            _menuSelected(key);
+          },
+        ),
       ),
     );
   }
@@ -503,8 +512,9 @@ class _IdePageState extends State<IdePage> {
             icon: Icon(Icons.save_outlined, size: 20, color: AColors.ink),
           ),
           IconButton(
+            key: _moreBtnKey,
             tooltip: '更多功能',
-            icon: Icon(Icons.add_circle_outline, size: 23, color: AColors.ink),
+            icon: Icon(Icons.more_vert, size: 21, color: AColors.ink),
             onPressed: _showIdeToolsSheet,
           ),
         ],
@@ -1270,86 +1280,43 @@ Widget _selectionBarBtn(String label, VoidCallback onTap, {bool highlight = fals
   );
 }
 
-class _IdeToolsSheet extends StatefulWidget {
-  const _IdeToolsSheet({required this.wordWrap, required this.onSelect});
+class _IdeToolsSheet extends StatelessWidget {
+  const _IdeToolsSheet({
+    required this.wordWrap,
+    required this.onSelect,
+    required this.transition,
+  });
   final bool wordWrap;
   final void Function(String key) onSelect;
-
-  @override
-  State<_IdeToolsSheet> createState() => _IdeToolsSheetState();
-}
-
-class _IdeToolsSheetState extends State<_IdeToolsSheet>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 520),
-  )..forward();
-
-  @override
-  void dispose() {
-    _anim.dispose();
-    super.dispose();
-  }
+  final Animation<double> transition;
 
   @override
   Widget build(BuildContext context) {
-    final t = _anim.value.clamp(0.0, 1.08);
-    final s = (0.90 + 0.10 * t).clamp(0.2, 1.06);
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (context, child) => Opacity(
-        opacity: (t / 0.22).clamp(0.0, 1.0),
-        child: Transform.translate(
-          offset: Offset(0, 10.0 * (1.0 - t)),
-          child: Transform.scale(
-            scale: s,
-            alignment: Alignment.bottomCenter,
-            child: child,
-          ),
-        ),
-      ),
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: 10,
-          right: 10,
-          bottom: MediaQuery.of(context).padding.bottom + 10,
-        ),
-        child: Material(
-          color: AColors.surface,
-          borderRadius: BorderRadius.circular(16),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 460),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _label('项目'),
-                  _row(0, Icons.school_outlined, '新手课程', '加载课程示例（已改动文件只临时预览）', 'lesson'),
-                  _row(1, Icons.android_outlined, '新建安卓界面模板', '创建 AndroidManifest + res/layout/main.xml', 'new_android'),
-                  _row(2, Icons.language, '新建网页模板（0 构建）', '创建 index.html，点 ▶ 瞬间刷新', 'new_web'),
-                  _row(3, Icons.note_add_outlined, '新建文件', '在当前工作区新建任意路径文件', 'new_file'),
-                  const SizedBox(height: 5),
-                  Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
-                  const SizedBox(height: 5),
-                  _label('编辑'),
-                  _row(4, Icons.wrap_text, widget.wordWrap ? '关闭自动换行' : '开启自动换行', '切换长行是否折行显示', 'wrap'),
-                  _row(5, Icons.zoom_in, '增大字号', '当前字号基础上 +1', 'font_plus'),
-                  _row(6, Icons.zoom_out, '减小字号', '当前字号基础上 -1', 'font_minus'),
-                  _row(7, Icons.aspect_ratio, '重置双指缩放', '把双指缩放倍数归回 1.0', 'zoom_reset'),
-                  const SizedBox(height: 5),
-                  Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
-                  const SizedBox(height: 5),
-                  _label('保存'),
-                  _row(8, Icons.save_outlined, '全部保存', '保存所有未保存的编辑器标签', 'save_all'),
-                ],
-              ),
-            ),
-          ),
-        ),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _label('项目'),
+          _row(0, Icons.school_outlined, '新手课程', '加载课程示例（已改动文件只临时预览）', 'lesson'),
+          _row(1, Icons.android_outlined, '新建安卓界面模板', '创建 AndroidManifest + res/layout/main.xml', 'new_android'),
+          _row(2, Icons.language, '新建网页模板（0 构建）', '创建 index.html，点 ▶ 瞬间刷新', 'new_web'),
+          _row(3, Icons.note_add_outlined, '新建文件', '在当前工作区新建任意路径文件', 'new_file'),
+          const SizedBox(height: 5),
+          Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
+          const SizedBox(height: 5),
+          _label('编辑'),
+          _row(4, Icons.wrap_text, wordWrap ? '关闭自动换行' : '开启自动换行', '切换长行是否折行显示', 'wrap'),
+          _row(5, Icons.zoom_in, '增大字号', '当前字号基础上 +1', 'font_plus'),
+          _row(6, Icons.zoom_out, '减小字号', '当前字号基础上 -1', 'font_minus'),
+          _row(7, Icons.aspect_ratio, '重置双指缩放', '把双指缩放倍数归回 1.0', 'zoom_reset'),
+          const SizedBox(height: 5),
+          Divider(height: 1, color: AColors.line.withValues(alpha: 0.45)),
+          const SizedBox(height: 5),
+          _label('保存'),
+          _row(8, Icons.save_outlined, '全部保存', '保存所有未保存的编辑器标签', 'save_all'),
+        ],
       ),
     );
   }
@@ -1371,10 +1338,10 @@ class _IdeToolsSheetState extends State<_IdeToolsSheet>
     final start = (0.06 + index * 0.035).clamp(0.0, 0.45);
     final end = (start + 0.50).clamp(0.1, 1.0);
     return AnimatedBuilder(
-      animation: _anim,
+      animation: widget.transition,
       builder: (context, child) {
         final localT = Curves.easeOutCubic.transform(
-          ((_anim.value - start) / (end - start)).clamp(0.0, 1.0),
+          ((widget.transition.value - start) / (end - start)).clamp(0.0, 1.0),
         );
         return Opacity(
           opacity: localT,
