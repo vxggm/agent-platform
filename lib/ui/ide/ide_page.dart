@@ -303,7 +303,9 @@ class _IdePageState extends State<IdePage> {
     showAnchoredPopup<void>(
       context: context,
       anchorKey: _moreBtnKey,
-      alignment: Alignment.bottomRight,
+      alignment: Alignment.topRight,
+      downward: true,
+      barrier: false,
       maxWidth: 256,
       maxHeight: 420,
       builder: (ctx, anim, dismiss) => PopupSurface(

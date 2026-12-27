@@ -27,6 +27,7 @@ class PopupSpringTransition extends StatefulWidget {
     required this.builder,
     this.popupLeft,
     this.popupWidth,
+    this.downward = false,
   });
 
   final Rect anchorRect;
@@ -38,6 +39,7 @@ class PopupSpringTransition extends StatefulWidget {
   /// 传了就走 scaleX/scaleY 分离形变（从按钮"长出来"），不传退化为统一缩放。
   final double? popupLeft;
   final double? popupWidth;
+  final bool downward;
 
   @override
   State<PopupSpringTransition> createState() => _PopupSpringTransitionState();
@@ -110,6 +112,7 @@ class _PopupSpringTransitionState extends State<PopupSpringTransition>
             dx = 0.0;
           }
           dy = (8.0 + rect.height * 0.90) * (1.0 - t);
+          if (downward) dy = -dy; // 向下弹出：从锚点位置向下生长
         } else {
           final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
           scaleX = s;
@@ -205,11 +208,15 @@ Future<T?> showAnchoredPopup<T>({
   Alignment alignment = Alignment.bottomRight,
   double maxWidth = 300,
   double maxHeight = 420,
+  /// true = 从锚点「下方」长出（IDE 顶栏菜单专用）；false = 从锚点上方长出（输入框加号）。
+  bool downward = false,
+  /// 是否显示全屏透明点击外部关闭层；IDE 顶栏菜单不需要暗色遮罩。
+  bool barrier = true,
 }) {
   final renderObject = anchorKey?.currentContext?.findRenderObject();
   final media = MediaQuery.of(context);
   final screen = media.size;
-  double left, bottom, width, maxH;
+  double left, bottom, top, width, maxH;
   Rect resolvedRect;
   if (anchorRect != null) {
     resolvedRect = anchorRect;
@@ -232,8 +239,16 @@ Future<T?> showAnchoredPopup<T>({
     horizontalPad,
     maxLeft < horizontalPad ? horizontalPad : maxLeft,
   ).toDouble();
-  bottom = screen.height - resolvedRect.top + 8;
-  maxH = (resolvedRect.top - media.padding.top - 20).clamp(140.0, maxHeight);
+  if (downward) {
+    // 顶栏锚点：浮层顶边紧贴按钮底边 + 4，向下展开，高度受屏幕底部约束。
+    top = resolvedRect.bottom + 4;
+    bottom = 0;
+    maxH = (screen.height - top - media.padding.bottom - 12).clamp(140.0, maxHeight);
+  } else {
+    top = 0;
+    bottom = screen.height - resolvedRect.top + 8;
+    maxH = (resolvedRect.top - media.padding.top - 20).clamp(140.0, maxHeight);
+  }
 
   final completer = Completer<T?>();
   final dismiss = dismissOut ?? ValueNotifier<bool>(false);
@@ -271,16 +286,18 @@ Future<T?> showAnchoredPopup<T>({
   entry = OverlayEntry(
     builder: (ctx) => Stack(
       children: [
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: () => close(),
-            child: const SizedBox.expand(),
+        if (barrier)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () => close(),
+              child: const SizedBox.expand(),
+            ),
           ),
-        ),
         Positioned(
           left: left,
-          bottom: bottom,
+          top: downward ? top : null,
+          bottom: downward ? null : bottom,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: width, maxHeight: maxH),
             child: GestureDetector(
@@ -292,6 +309,7 @@ Future<T?> showAnchoredPopup<T>({
                 dismiss: dismiss,
                 popupLeft: left,
                 popupWidth: width,
+                downward: downward,
                 builder: (ctx2, anim) => PopupSurface(
                   animation: anim,
                   child: builder(ctx2, anim, dismiss),
