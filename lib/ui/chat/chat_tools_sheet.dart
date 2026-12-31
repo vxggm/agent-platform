@@ -254,14 +254,6 @@ class _ToolsSheetState extends State<_ToolsSheet>
             action: a.onOpenSharedBrowser,
           ),
           _menuRow(
-            index: 3,
-            icon: Icons.slideshow,
-            title: 'PPT 编辑',
-            subtitle: '模板 / 生成 / 动画预览 / 加密导出',
-            trailingChevron: a.onOpenPptEditor != null,
-            action: a.onOpenPptEditor,
-          ),
-          _menuRow(
             index: 4,
             icon: Icons.psychology_outlined,
             title: '记忆',
@@ -300,6 +292,15 @@ class _ToolsSheetState extends State<_ToolsSheet>
           ),
           _sectionLabel('扩展'),
           const SizedBox(height: 2),
+          // 【2027-01-01】PPT 编辑：按主人要求挪进「扩展」段（不在上下文与能力段）。
+          _menuRow(
+            index: 4,
+            icon: Icons.slideshow,
+            title: 'PPT 编辑',
+            subtitle: '演示文稿：画布 / 动画 / 素材 / 工作区 PPT',
+            trailingChevron: a.onOpenPptEditor != null,
+            action: a.onOpenPptEditor,
+          ),
           _menuRow(
             index: 5,
             icon: Icons.search,

@@ -1613,6 +1613,8 @@ onReasoningChanged: _applyReasoning,
     PptUiHooks.onPreviewFile = (absPath) {
       if (!mounted) return;
       _goChat();
+      final ws = _chat?.workspacePath ?? '';
+      String resolve(String p) => p.startsWith('/') ? p : '$ws/$p';
       Deck deck;
       try {
         final lower = absPath.toLowerCase();
@@ -1632,23 +1634,24 @@ onReasoningChanged: _applyReasoning,
       }
       Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
         builder: (_) => Scaffold(
-          backgroundColor: const Color(0xFF0C0D10),
+          backgroundColor: const Color(0xFF0B0C0F),
           body: SafeArea(
             child: PptPreviewView(
               deck: deck,
               autoplay: true,
               showClose: true,
               onClose: () => Navigator.of(context, rootNavigator: true).pop(),
+              resolveImage: resolve,
             ),
           ),
         ),
       ));
     };
-    PptUiHooks.onOpenEditor = (absPath) {
+    PptUiHooks.onOpenEditor = (ws, deckPath) {
       if (!mounted) return;
       _goChat();
       Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
-        builder: (_) => PptEditorPage(workspaceDir: absPath),
+        builder: (_) => PptEditorPage(workspaceDir: ws, deckPath: deckPath),
       ));
     };
   }

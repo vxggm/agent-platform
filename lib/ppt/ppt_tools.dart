@@ -23,7 +23,9 @@ import '../agent/tool_types.dart';
 
 class PptUiHooks {
   static void Function(String deckPath)? onPreviewFile;
-  static void Function(String deckPath)? onOpenEditor;
+
+  /// onOpenEditor(工作区根, deckPath) —— 由 main.dart 注入。
+  static void Function(String workspaceDir, String deckPath)? onOpenEditor;
 }
 
 class PptToolSpecs {
@@ -218,7 +220,7 @@ class PptToolHandler {
     final dp = ('${a['deck_path'] ?? ''}'.trim().isEmpty
         ? 'ppt/deck.md'
         : '${a['deck_path']}');
-    PptUiHooks.onOpenEditor?.call(_abs(dp));
+    PptUiHooks.onOpenEditor?.call(workspaceDir, dp);
     return jsonEncode({'ok': true, 'opened': dp});
   }
 }
