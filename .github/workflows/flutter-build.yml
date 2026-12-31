@@ -23,7 +23,7 @@ on:
         default: 'android linux windows macos'
 
 permissions:
-  contents: read
+  contents: write # github-release job 要创建 Release/Tag（其余 job 不受影响）
 
 env:
   FLUTTER_VERSION: '3.50.1'
@@ -1501,6 +1501,121 @@ jobs:
           path: out/*.zip
           retention-days: 14
           if-no-files-found: warn
+
+  # ============================================================
+  # GitHub Release 自动发版（全平台资产）
+  # ============================================================
+  #   【触发条件】push 到 main 且 pubspec.yaml 的 version 带变化 → 发新 Release。
+  #   【幂等】tag = v<version>；已存在同名 Release 就跳过（等下轮 bump 再发），
+  #     不会重复发、不会覆盖历史版本。
+  #   【资产 10 项】三 ABI APK + 桌面五包（linux x64/arm64、windows x64/arm64、macos）
+  #     + SHA256SUMS 清单 + git archive 同源源码 tar.gz（照 v2.2.3 首发口径）。
+  #   【令牌】GITHUB_TOKEN 由 workflow 自动注入，permissions 已放宽为 contents: write；
+  #     runner 内直连 GitHub 不走代理（代理只给本地 git push 用）。
+  #   【与官网/更新接口解耦】这里只发 GitHub Release；
+  #     官网 /var/www 与 agent.app_release 表仍由主人人工发布（12-27 流程不变）。
+  github-release:
+    needs: [build-android, build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git archive 同源源码包需要全量历史
+
+      - name: 读版本号
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(grep -oP '^version: \K[0-9]+\.[0-9]+\.[0-9]+(?=\+)' pubspec.yaml)
+          CODE=$(sed -n 's/^version: [0-9.]*+\([0-9]*\)$/\1/p' pubspec.yaml)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V"
+          test -n "$V" || { echo "::error::版本号解析失败"; exit 1; }
+
+      - name: 查 Release 是否已存在（幂等）
+        id: check
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.ver.outputs.version }}"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/$TAG")
+          if [ "$CODE" = "200" ]; then
+            echo "Release $TAG 已存在 —— 跳过（等下轮 bump 再发）"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载三 ABI APK
+        if: steps.check.outputs.exists != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: rel-assets
+
+      - name: 下载桌面五包（合并平铺）
+        if: steps.check.outputs.exists != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '{linux-bundle-*,windows-bundle-*,macos-bundle}'
+          merge-multiple: true
+          path: rel-assets
+
+      - name: 产物完整性检查
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          cd rel-assets
+          # 【命名规范】AgentPlatform-<日期>-<abi>.apk（与官网下载区一致）
+          N=$(ls AgentPlatform-*.apk 2>/dev/null | wc -l)
+          [ "$N" = "3" ] || { echo "::error::APK 应有 3 个，实有 $N"; exit 1; }
+          ls Workspace2-macos.zip >/dev/null
+          ls Workspace2-linux-x64.tar.gz Workspace2-linux-arm64.tar.gz >/dev/null
+          ls Workspace2-windows-x64.zip Workspace2-windows-arm64.zip >/dev/null
+          echo "✅ 产物齐（$(ls | wc -l) 个文件）"
+          ls -la
+
+      - name: 生成 SHA256SUMS
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          cd rel-assets
+          sha256sum AgentPlatform-*.apk Workspace2-* > SHA256SUMS-${{ steps.ver.outputs.version }}.txt
+          cat SHA256SUMS-${{ steps.ver.outputs.version }}.txt
+
+      - name: 同源源码包（git archive）
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz \
+            --prefix="agent-platform-${{ steps.ver.outputs.version }}/" \
+            -o rel-assets/agent-platform-${{ steps.ver.outputs.version }}-source.tar.gz HEAD
+
+      - name: 创建 Release 并上传资产
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.ver.outputs.version }}"
+          ASSETS=$(ls rel-assets/*)
+          echo "资产清单："
+          ls -la rel-assets/
+          gh release create "$TAG" $ASSETS \
+            --title "Cocoon AI v${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.code }})" \
+            --notes "自动发布：构建 run ${{ github.run_id }}（commit ${{ github.sha }}）
+
+          - Android 三 ABI APK（arm64-v8a / armeabi-v7a / x86_64）
+          - Linux x64 / ARM64（tar.gz）
+          - Windows x64 / ARM64（zip）
+          - macOS（zip）
+          - SHA256SUMS 校验清单
+          - 同源源码 tar.gz（git archive，与本 commit 逐字节一致）
+
+          校验：sha256sum -c SHA256SUMS-${{ steps.ver.outputs.version }}.txt"
 
   # 【iOS job 已移除 —— 主人 2026-12-02 决定：iOS 暂不做】
   #   macos-latest runner 时间贵且 iOS 装机要自签，意义不大。
