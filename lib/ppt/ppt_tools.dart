@@ -19,7 +19,7 @@ import 'md_deck.dart';
 import 'ppt_templates.dart';
 import 'pptx_reader.dart';
 import 'pptx_writer.dart';
-import 'tool_types.dart';
+import '../agent/tool_types.dart';
 
 class PptUiHooks {
   static void Function(String deckPath)? onPreviewFile;

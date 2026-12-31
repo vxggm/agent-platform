@@ -77,9 +77,9 @@ class PptBox {
 
 class AnimSpec {
   AnimSpec({
-    required this.target,
-    required this.kind, // entrance / emphasis / exit / motion
-    required this.effect,
+    this.target = 'box2',
+    this.kind = 'entrance',
+    this.effect = 'fade',
     this.trigger = 'with_click',
     this.delayMs = 0,
     this.durMs = 500,
@@ -87,14 +87,15 @@ class AnimSpec {
     this.easing = 'ease_out',
   });
 
-  final String target;
-  final String kind;
-  final String effect;
-  final String trigger; // with_click / with_prev / after_prev / auto
-  final int delayMs;
-  final int durMs;
-  final String dir; // l / r / u / d
-  final String easing;
+  // 【可变】编辑页逐项下拉改值直接赋字段（a.effect = v），故全部非 final。
+  String target;
+  String kind;
+  String effect;
+  String trigger; // with_click / with_prev / after_prev / auto
+  int delayMs;
+  int durMs;
+  String dir; // l / r / u / d
+  String easing;
 }
 
 /// 解析 Markdown 片源为 Deck。容错：无 front-matter、空页、未识别行直接忽略。

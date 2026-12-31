@@ -237,7 +237,7 @@ easing: spring
 ```''',
       'ppt/README.md': '# PPT 工作目录\n- dark.deck.md：路演发布模板（暗夜）',
     },
-  },
+  ),
 ];
 
 /// 找模板（id 匹配，找不到回第一个）。

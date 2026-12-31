@@ -5,8 +5,7 @@
 // 引擎失效自动降级，UI 层无感。engineActive 供诊断页显示当前通道。
 import 'dart:convert';
 import 'dart:ffi' as ffi;
-import 'dart:io' show Platform, Process;
-
+import 'dart:io' show Process;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:ffi/ffi.dart';
 
@@ -30,7 +29,6 @@ class AnimBridge {
   ffi.DynamicLibrary? _lib;
   _SampleDart? _sampleFn;
   _FreeDart? _freeFn;
-  Process? _proc;
 
   void _init() {
     if (defaultTargetPlatform == TargetPlatform.android) {
@@ -96,15 +94,7 @@ class AnimBridge {
 
   List<Map<String, dynamic>>? _spawnSample(String req) {
     try {
-      if (_proc == null) {
-        _proc = Process.start('./ppt_engine', []).then((p) {
-          p.stdout.transform(utf8.decoder).listen((_) {});
-          p.stderr.drain();
-          return p;
-        }).catchError((_) => throw StateError('spawn 失败'));
-      }
-      // 子进程路径首次跑批时阻塞会卡 UI，桌面端用同步等待的简化实现：
-      // run 一次性起进程写 stdin 收 stdout（PPT 采样是短任务，进程常驻收益小）
+      // 一次性子进程：stdin 一行请求 → stdout 一行结果（采样是短任务，进程常驻收益小）
       final r = Process.runSync('./ppt_engine', [],
           stdoutEncoding: utf8, stderrEncoding: utf8);
       final out = (r.stdout as String).trim();

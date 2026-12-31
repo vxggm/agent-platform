@@ -158,7 +158,7 @@ class PptxWriter {
       ...files.keys.where((k) => k != '[Content_Types].xml'),
     ];
     for (final k in orderedKeys) {
-      archive.addFile(ArchiveFile(k, files[k]!.length, files[k]));
+      archive.addFile(ArchiveFile(k, files[k]!.length, files[k]!));
     }
     return PptxWriteResult(
       bytes: Uint8List.fromList(enc.encode(archive)!),

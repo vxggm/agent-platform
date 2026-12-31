@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
+import 'crypto_pptx.dart';
 import 'md_deck.dart';
 
 class PptxReadResult {

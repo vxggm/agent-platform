@@ -18,12 +18,15 @@ mkdir -p "$OUT"
 
 build() {
   local target="$1" out="$2"
-  echo "== $target → libppt_engine-$out.so"
+  # 【64 位下限安卓 7 = API 24】NDK r27c 的 clang 必须
+  #   带 API 级后缀：aarch64-linux-android24-clang（24 由这里拼上）。
+  #   裸 ${target}-clang 不存在（run 52963744039 实测 linker not found）。
+  echo "== $target → libppt_engine-$out.so (API 24)"
   (cd "$SRC" && \
-    CC="$BIN/${target}-clang" \
+    CC="$BIN/${target}24-clang" \
     AR="$BIN/llvm-ar" \
     cargo build --release --target "$target" \
-      --config "target.$target.linker=\"$BIN/${target}-clang\"")
+      --config "target.$target.linker=\"$BIN/${target}24-clang\"")
   cp "$SRC/target/$target/release/libppt_engine.so" "$OUT/libppt_engine-$out.so"
 }
 

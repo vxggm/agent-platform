@@ -173,8 +173,8 @@ class _PptEditorPageState extends State<PptEditorPage> {
           IconButton(onPressed: _preview, icon: const Icon(Icons.play_circle_outline), tooltip: '播放'),
           PopupMenuButton<String>(
             onSelected: (v) {
-              if (v == 'pptx') _export(false);
-              if (v == 'enc') _export(true);
+              if (v == 'pptx') _export(encrypt: false);
+              if (v == 'enc') _export(encrypt: true);
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'pptx', child: Text('导出 pptx')),
@@ -252,12 +252,12 @@ class _PptEditorPageState extends State<PptEditorPage> {
   }
 }
 
-extension _FirstBoxText on Slide {
+extension _FirstBoxText on List<PptBox> {
   String get firstOrNullText {
-    for (final b in boxes) {
+    for (final b in this) {
       if (b.kind == 'title' || b.kind == 'subtitle') return b.text;
     }
-    return boxes.isEmpty ? '(空页)' : boxes.first.text;
+    return isEmpty ? '(空页)' : first.text;
   }
 }
 
@@ -428,7 +428,7 @@ class _PropertyPanel extends StatelessWidget {
         value: items.contains(value) ? value : items.first,
         items: [for (final it in items) DropdownMenuItem(value: it, child: Text('$it', style: const TextStyle(fontSize: 11)))],
         onChanged: (v) { if (v != null) on(v); },
-        visualDensity: VisualDensity.compact,
+        isDense: true,
         padding: EdgeInsets.zero,
       ),
     ]);
