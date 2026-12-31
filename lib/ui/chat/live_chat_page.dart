@@ -85,6 +85,7 @@ class LiveChatPage extends StatefulWidget {
     this.onOpenCharacterCards,
     this.onOpenBuildProfiles,
     this.onOpenSharedBrowser,
+    this.onOpenPptEditor,
     this.reasoningLabel = '中等',
     this.background,
   });
@@ -106,6 +107,7 @@ class LiveChatPage extends StatefulWidget {
   final VoidCallback? onOpenCharacterCards;
   final VoidCallback? onOpenBuildProfiles;
   final VoidCallback? onOpenSharedBrowser;
+  final VoidCallback? onOpenPptEditor;
   final String reasoningLabel;
   final Widget? background;
 
@@ -565,6 +567,11 @@ class _LiveChatPageState extends State<LiveChatPage>
         onOpenSharedBrowser: () {
           _closeTools();
           widget.onOpenSharedBrowser?.call();
+        },
+        // 【2026-12-31】PPT 编辑：模板 / 生成 / 动画预览 / 加密导出
+        onOpenPptEditor: () {
+          _closeTools();
+          widget.onOpenPptEditor?.call();
         },
         // 【2026-12-12】MCP工具：管理 AI 可调用的工具（颗粒化开关）。
         onOpenToolManager: () {

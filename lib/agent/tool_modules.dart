@@ -32,6 +32,7 @@ const toolModules = <ToolModule>[
   ToolModule(id: 'remote', label: '远程工作区', description: 'SSH 远程文件与命令（9 个 remote_* 工具）', icon: 'cloud'),
   ToolModule(id: 'workflow', label: '公共工作流', description: 'GitHub 公共仓库/分支/快照/Actions', icon: 'workflow'),
   ToolModule(id: 'ide', label: 'IDE 编辑器', description: '内置代码编辑器读写/运行预览/报错自愈（8 个 ide_*）', icon: 'code'),
+  ToolModule(id: 'ppt', label: 'PPT 演示', description: '生成/预览/读取 PPT，模板库与加密导出（5 个 ppt_*）', icon: 'slideshow'),
   ToolModule(id: 'browser', label: '浏览器', description: '网页浏览与自动化', icon: 'browser'),
   ToolModule(id: 'memory', label: '记忆', description: '长期记忆增删改查与关联', icon: 'memory'),
   ToolModule(id: 'chat', label: '会话管理', description: '新建/切换/删除对话', icon: 'chat'),
@@ -41,6 +42,7 @@ const toolModules = <ToolModule>[
 
 /// 按工具名判定所属模块（前缀优先，再查显式映射）。
 String moduleOfTool(String name) {
+  if (name.startsWith('ppt_')) return 'ppt';
   if (name.startsWith('remote_')) return 'remote';
   if (name.startsWith('workflow_')) return 'workflow';
   if (name.startsWith('ide_') || name.startsWith('build_profile_') || name.startsWith('my_app_')) return 'ide';

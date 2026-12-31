@@ -47,6 +47,7 @@ import 'workflow_tools.dart' show WorkflowToolHandler, WorkflowToolSpecs;
 import 'remote_workspace_tools.dart' show RemoteWorkspaceTools;
 import 'tool_modules.dart' show moduleOfTool;
 import 'ide_tools.dart' show IdeToolSpecs, IdeToolHandler;
+import '../ppt/ppt_tools.dart' show PptToolSpecs, PptToolHandler;
 import 'build_profile_tools.dart' show BuildProfileToolSpecs, BuildProfileToolHandler;
 // import 'my_app_tools.dart' show MyAppToolSpecs, MyAppToolHandler; // 我的应用工具系列已关闭（2.2.0+120）
 import '../ui/ide/ide_controller.dart' show IdeController;
@@ -285,6 +286,7 @@ class ToolRegistry {
       if (_workflowApi != null) out.addAll(WorkflowToolSpecs.all);
       if (_remoteTools != null) out.addAll(RemoteWorkspaceTools.specs);
       out.addAll(IdeToolSpecs.specs);
+      out.addAll(PptToolSpecs.specs);
        out.addAll(BuildProfileToolSpecs.specs);
       // out.addAll(MyAppToolSpecs.specs); // 我的应用工具系列已关闭
       // 【2026-12-09】聊天管理（对齐二代 StandardChatManagerTool PUBLIC 核心项）。
@@ -681,6 +683,16 @@ case 'publish_mcp':
               content: _remoteTools == null
                   ? '错误：远程工作区工具未启用（当前平台不支持）'
                   : await _remoteTools!.run(call.name, a),
+            );
+          case 'ppt_generate':
+          case 'ppt_preview':
+          case 'ppt_read':
+          case 'ppt_template':
+          case 'ppt_open_editor':
+            return ToolResult(
+              id: call.id,
+              name: call.name,
+              content: await PptToolHandler(workspaceDir: workspaceDir).run(call.name, a),
             );
           case 'ide_open':
           case 'ide_list_tabs':

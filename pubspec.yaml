@@ -110,6 +110,9 @@ dependencies:
   # FeijipanParser 用 AES-128-ECB 算 timestamp/downloadId/auth，
   # encrypt 包底层是 pointycastle，纯 Dart 六端通吃。
   encrypt: ^5.0.3
+  # ---- PPT 加密（AES-256-CBC + PBKDF2，pointycastle 随 encrypt 间接已在依赖树，
+  #   crypto_pptx.dart 直接 import，显式声明保证版本可解析）----
+  pointycastle: ^3.9.1
 
   # ---- 工作区文件管理器（主人 12-07 推倒重做）----
   #   旧的 unified_file_picker 是"选择模式"壳：英文、双层顶栏、点X黑屏，

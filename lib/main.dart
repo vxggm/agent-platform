@@ -86,6 +86,13 @@ import 'ui/pages/market_page.dart';
 import 'ui/pages/mcp_settings_page.dart';
 import 'agent/mcp_market.dart';
 import 'agent/distro_manager.dart';
+// 【2026-12-31】PPT 模块：工具面 + 编辑页 + 加密链路
+import 'ppt/ppt_tools.dart';
+import 'ppt/ppt_editor_page.dart';
+import 'ppt/ppt_preview_view.dart';
+import 'ppt/md_deck.dart';
+import 'ppt/crypto_pptx.dart';
+import 'ppt/pptx_reader.dart';
 import 'ui/pages/memory_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
@@ -704,6 +711,7 @@ class _RootHostState extends State<_RootHost> implements ChatManagerBridge {
   @override
   void initState() {
     super.initState();
+    _bindPptHooks();
     _boot();
   }
 
@@ -1587,6 +1595,64 @@ onReasoningChanged: _applyReasoning,
     _pushRoute(AppRoute.sharedBrowser);
   }
 
+  /// 【2026-12-31】PPT 编辑页（加号入口）。
+  void _openPptEditor() {
+    final ws = _chat?.workspacePath ?? '';
+    if (ws.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('工作区未就绪，先发一条消息初始化工作区')));
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+      builder: (_) => PptEditorPage(workspaceDir: ws),
+    ));
+  }
+
+  /// 【2026-12-31】AI 工具的 UI 钩子：ppt_preview / ppt_open_editor 落到界面。
+  void _bindPptHooks() {
+    PptUiHooks.onPreviewFile = (absPath) {
+      if (!mounted) return;
+      _goChat();
+      Deck deck;
+      try {
+        final lower = absPath.toLowerCase();
+        if (lower.endsWith('.pptx') || lower.endsWith('.pptx.enc')) {
+          final bytes = PptCrypto.readMaybeEncrypted(absPath, '');
+          deck = PptxReader.read(bytes, extractDir: '$absPath.assets').deck;
+        } else {
+          deck = parseDeck(File(absPath).readAsStringSync());
+        }
+      } catch (e) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$e')));
+        return;
+      }
+      if (deck.slides.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('空演示文稿')));
+        return;
+      }
+      Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFF0C0D10),
+          body: SafeArea(
+            child: PptPreviewView(
+              deck: deck,
+              autoplay: true,
+              showClose: true,
+              onClose: () => Navigator.of(context, rootNavigator: true).pop(),
+            ),
+          ),
+        ),
+      ));
+    };
+    PptUiHooks.onOpenEditor = (absPath) {
+      if (!mounted) return;
+      _goChat();
+      Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+        builder: (_) => PptEditorPage(workspaceDir: absPath),
+      ));
+    };
+  }
+
   /// 【2026-12-19】外部 App 分享文件给 AI：读原生缓存的路径，
 /// 图片走 sendWithImages（像用户发图），其它文件走文本附件。
 Future<void> _consumeSharedFiles() async {
@@ -1793,6 +1859,7 @@ onSaved: (cfg) {
               onOpenCharacterCards: () => _pushRoute(AppRoute.characterCards),
               onOpenBuildProfiles: () => _pushRoute(AppRoute.buildProfiles),
               onOpenSharedBrowser: _openSharedBrowser,
+              onOpenPptEditor: _openPptEditor,
               onNewChat: _newSession,
               // 【2026-12-10】对话动态/图片/视频背景：监听 store，设置后立即生效。
               background: AnimatedBuilder(

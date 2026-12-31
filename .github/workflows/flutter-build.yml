@@ -696,13 +696,78 @@ jobs:
           if-no-files-found: error
 
   # ============================================================
+  # Rust PPT 全动画引擎（Cocoon AI 专属，3 ABI .so）
+  # ============================================================
+  #   17 效果 × 7 缓动 × 4 触发的时序采样器，serde_json 单依赖。
+  #   快通道：入仓 .so 直接用；改了 lib/ppt/rust/ 才现场编译。
+  #   产物入 artifact → build-android 装 jniLibs（AnimBridge FFI 直连）。
+  #   桌面端走 ppt_engine 可执行子进程通道，APK 不需要。
+  rust_ppt_engine:
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore prebuilt ppt engine so (fast path)
+        run: |
+          set -euo pipefail
+          PB=native/prebuilt
+          NEED="libppt_engine-arm64-v8a.so libppt_engine-armeabi-v7a.so libppt_engine-x86_64.so"
+          MISSING=""
+          for f in $NEED; do
+            [ -f "$PB/$f" ] || MISSING="$MISSING $f"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::notice::ppt engine prebuilt 缺失:$MISSING —— 本轮现场编译"
+            echo "PPT_PREBUILT_OK=false" >> "$GITHUB_ENV"
+          else
+            mkdir -p lib/ppt/out
+            for f in $NEED; do
+              cp "$PB/$f" "lib/ppt/out/$f"
+            done
+            ( cd lib/ppt/out && sha256sum libppt_engine-*.so > SHA256SUMS )
+            echo "✅ ppt engine .so 已从仓库恢复（跳过编译）"
+            echo "PPT_PREBUILT_OK=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Rust targets
+        if: env.PPT_PREBUILT_OK != 'true'
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Setup Android NDK r27c
+        if: env.PPT_PREBUILT_OK != 'true'
+        run: |
+          curl -sL -o /tmp/ndk-ppt.zip --max-time 500 \
+            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q /tmp/ndk-ppt.zip -d /tmp/ndk-ppt
+          echo "ANDROID_NDK_HOME=$(echo /tmp/ndk-ppt/android-ndk-*)" >> "$GITHUB_ENV"
+
+      - name: Build ppt_engine.so (3 ABI)
+        if: env.PPT_PREBUILT_OK != 'true'
+        run: bash lib/ppt/build_android.sh
+
+      - name: Upload ppt engine so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ppt-engine-so
+          path: |
+            lib/ppt/out/libppt_engine-arm64-v8a.so
+            lib/ppt/out/libppt_engine-armeabi-v7a.so
+            lib/ppt/out/libppt_engine-x86_64.so
+            lib/ppt/out/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+
+  # ============================================================
   # Android APK
   # ============================================================
   #   build-android needs 它 → Android 包在这里排队，
   #   所以此 job 每慢一分钟，整个 run 就晚一分钟。
   # ============================================================
   build-android:
-    needs: [analyze, proot_native, rust_markdown, rust_device_link, rust_my_app]
+    needs: [analyze, proot_native, rust_markdown, rust_device_link, rust_my_app, rust_ppt_engine]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -733,6 +798,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: my-app-sandbox-so
+          path: /tmp/pn
+
+      # 【2026-12-31】PPT 动画引擎 so 下到 /tmp/pn，fetch_native.sh 装进 jniLibs
+      - uses: actions/download-artifact@v4
+        with:
+          name: ppt-engine-so
           path: /tmp/pn
 
       - uses: actions/setup-java@v4

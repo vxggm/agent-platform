@@ -42,6 +42,7 @@ class ChatToolsActions {
     this.onSearchMessages,
     this.onOpenFilesPage,
     this.onOpenSharedBrowser,
+    this.onOpenPptEditor,
     this.showTimestamp,
     this.onShowTimestampChanged,
   });
@@ -59,6 +60,9 @@ class ChatToolsActions {
   final VoidCallback? onSearchMessages;
   final VoidCallback? onOpenFilesPage;
   final VoidCallback? onOpenSharedBrowser;
+
+  /// 【2026-12-31】PPT 编辑入口（加号 → PPT 编辑）。
+  final VoidCallback? onOpenPptEditor;
   final bool? showTimestamp;
   final ValueChanged<bool>? onShowTimestampChanged;
   final VoidCallback? onClearChat;
@@ -248,6 +252,14 @@ class _ToolsSheetState extends State<_ToolsSheet>
             subtitle: '查看 AI 自动化正在渲染的页面 · 与 AI 共享同一画面',
             trailingChevron: a.onOpenSharedBrowser != null,
             action: a.onOpenSharedBrowser,
+          ),
+          _menuRow(
+            index: 3,
+            icon: Icons.slideshow,
+            title: 'PPT 编辑',
+            subtitle: '模板 / 生成 / 动画预览 / 加密导出',
+            trailingChevron: a.onOpenPptEditor != null,
+            action: a.onOpenPptEditor,
           ),
           _menuRow(
             index: 4,
