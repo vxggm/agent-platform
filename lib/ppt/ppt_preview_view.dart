@@ -258,48 +258,52 @@ class _PptPreviewViewState extends State<PptPreviewView> {
       return const Center(child: Text('空的演示文稿', style: TextStyle(color: Colors.white70)));
     }
     final engine = AnimBridge.instance.channel == 'dart' ? '兜底引擎' : 'Rust 引擎';
+    final size = MediaQuery.of(context).size;
+    final landscape = size.width > size.height;
     return Container(
       color: const Color(0xFF0B0C0F),
       child: Column(
         children: [
           // 顶栏：页码胶囊 + 引擎徽标 + 缩放/播放/关闭
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 6, 0),
+            padding: EdgeInsets.fromLTRB(12, landscape ? 2 : 6, 6, 0),
             child: Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: EdgeInsets.symmetric(horizontal: landscape ? 8 : 10, vertical: landscape ? 2 : 4),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(99),
                   ),
                   child: Text(
                     '${_page + 1} / ${widget.deck.slides.length}',
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                        fontSize: landscape ? 11 : 12, color: Colors.white, fontWeight: FontWeight.w600),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: EdgeInsets.symmetric(horizontal: landscape ? 6 : 8, vertical: landscape ? 2 : 3),
                   decoration: BoxDecoration(
                     color: const Color(0xFF66A3FF).withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(99),
                   ),
                   child: Text(
                     engine,
-                    style: const TextStyle(
-                        fontSize: 10, color: Color(0xFF66A3FF), fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                        fontSize: landscape ? 9 : 10, color: const Color(0xFF66A3FF), fontWeight: FontWeight.w600),
                   ),
                 ),
                 const Spacer(),
                 _roundBtn(Icons.zoom_out, () {
                   setState(() => _viewScale = (_viewScale / 1.2).clamp(0.5, 3.0));
-                }),
+                }, size: landscape ? 15 : 18, box: landscape ? 28 : 34),
                 _roundBtn(Icons.zoom_in, () {
                   setState(() => _viewScale = (_viewScale * 1.2).clamp(0.5, 3.0));
-                }),
-                if (widget.showClose) _roundBtn(Icons.close, widget.onClose),
+                }, size: landscape ? 15 : 18, box: landscape ? 28 : 34),
+                if (widget.showClose)
+                  _roundBtn(Icons.close, widget.onClose,
+                      size: landscape ? 15 : 18, box: landscape ? 28 : 34),
               ],
             ),
           ),
@@ -350,50 +354,52 @@ class _PptPreviewViewState extends State<PptPreviewView> {
           ),
           // 底部控制条：上一页 / 播放 / 下一页 + 进度点
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+            padding: EdgeInsets.fromLTRB(16, landscape ? 0 : 4, 16, landscape ? 4 : 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(
-                  height: 20,
-                  child: Center(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < widget.deck.slides.length; i++)
-                            GestureDetector(
-                              onTap: () => _goto(i),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                                width: i == _page ? 16 : 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: i == _page
-                                      ? const Color(0xFF66A3FF)
-                                      : Colors.white.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(99),
+                if (!landscape)
+                  SizedBox(
+                    height: 20,
+                    child: Center(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (var i = 0; i < widget.deck.slides.length; i++)
+                              GestureDetector(
+                                onTap: () => _goto(i),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                                  width: i == _page ? 16 : 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: i == _page
+                                        ? const Color(0xFF66A3FF)
+                                        : Colors.white.withValues(alpha: 0.25),
+                                    borderRadius: BorderRadius.circular(99),
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
+                if (!landscape) const SizedBox(height: 8),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    _roundBtn(Icons.chevron_left, () => _goto(_page - 1), size: 26),
-                    const SizedBox(width: 10),
+                    _roundBtn(Icons.chevron_left, () => _goto(_page - 1),
+                        size: landscape ? 20 : 26, box: landscape ? 28 : 34),
+                    SizedBox(width: landscape ? 6 : 10),
                     GestureDetector(
                       onTap: _playing ? _stop : play,
                       child: Container(
-                        width: 46,
-                        height: 46,
+                        width: landscape ? 34 : 46,
+                        height: landscape ? 34 : 46,
                         decoration: BoxDecoration(
                           color: const Color(0xFF66A3FF),
                           shape: BoxShape.circle,
@@ -406,13 +412,14 @@ class _PptPreviewViewState extends State<PptPreviewView> {
                         ),
                         child: Icon(
                           _playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                          size: 28,
+                          size: landscape ? 20 : 28,
                           color: const Color(0xFF0B0C0F),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    _roundBtn(Icons.chevron_right, () => _goto(_page + 1), size: 26),
+                    SizedBox(width: landscape ? 6 : 10),
+                    _roundBtn(Icons.chevron_right, () => _goto(_page + 1),
+                        size: landscape ? 20 : 26, box: landscape ? 28 : 34),
                   ],
                 ),
               ],
@@ -423,13 +430,13 @@ class _PptPreviewViewState extends State<PptPreviewView> {
     );
   }
 
-  Widget _roundBtn(IconData icon, VoidCallback? onTap, {double size = 18}) {
+  Widget _roundBtn(IconData icon, VoidCallback? onTap, {double size = 18, double box = 34}) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(99),
       child: Container(
-        width: 34,
-        height: 34,
+        width: box,
+        height: box,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: Colors.white.withValues(alpha: 0.07),

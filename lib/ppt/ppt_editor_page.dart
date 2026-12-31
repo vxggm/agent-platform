@@ -578,7 +578,11 @@ class _PptEditorPageState extends State<PptEditorPage> {
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    final wide = MediaQuery.of(context).size.width >= 840;
+    final size = MediaQuery.of(context).size;
+    final landscape = size.width > size.height;
+    // 【横版】宽屏（>=840）或手机横屏都走横版三栏：
+    //   左胶片列 + 中画布 + 右编辑面板。竖屏才走上下堆叠。
+    final wide = size.width >= 840 || landscape;
     final s = _slide!;
     return Scaffold(
       backgroundColor: AColors.paper,
@@ -586,7 +590,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
         backgroundColor: AColors.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        toolbarHeight: 50,
+        toolbarHeight: landscape ? 40 : 50,
         automaticallyImplyLeading: true,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -663,25 +667,65 @@ class _PptEditorPageState extends State<PptEditorPage> {
   }
 
   Widget _buildWide(Slide s) {
+    final landscape = MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    // 【横版三栏】左胶片列 | 中画布（+ 页导航）| 右编辑面板
+    //   手机横屏（高度 ~390）必须把面板放右边，堆在下边会挤扁画布。
     return Row(
       children: [
-        SizedBox(width: 150, child: _buildFilmStripVertical()),
+        SizedBox(width: landscape ? 128 : 150, child: _buildFilmStripVertical()),
         Expanded(
           child: Column(
             children: [
-              Container(
-                color: const Color(0xFF0B0C0F),
-                padding: const EdgeInsets.all(14),
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: PptCanvas(deck: _deck, pageIndex: _sel, resolveImage: _resolveImage),
+              Expanded(
+                child: Container(
+                  color: const Color(0xFF0B0C0F),
+                  padding: EdgeInsets.all(landscape ? 8 : 14),
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: PptCanvas(
+                          deck: _deck,
+                          pageIndex: _sel,
+                          resolveImage: _resolveImage,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
+              // 画布下方一条细导航（横屏也能翻页，不占高度）
+              Container(
+                height: 34,
+                color: const Color(0xFF12141A),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.chevron_left, size: 20, color: Colors.white70),
+                      onPressed: _sel > 0 ? () => setState(() => _sel--) : null,
+                    ),
+                    Text('${_sel + 1} / ${_deck.slides.length}',
+                        style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.chevron_right, size: 20, color: Colors.white70),
+                      onPressed: _sel < _deck.slides.length - 1
+                          ? () => setState(() => _sel++)
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          width: landscape ? 300 : 330,
+          child: Column(
+            children: [
               _buildTabBar(),
               Expanded(child: _buildPanel(s)),
             ],

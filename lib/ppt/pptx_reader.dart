@@ -5,6 +5,7 @@
 // 【加密】调用方先过 PptCrypto.readMaybeEncrypted 拿到明文 zip 字节再进来。
 // 【id 对齐】shape 的 cNvPr id 从 2 起编，box id = 'box<spid>'，
 //   与 Cocoon 片源动画 target 及 p:spTgt spid 三方一致。
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -126,7 +127,11 @@ class PptxReader {
 
   static String utf8Xml(Archive archive, String name) {
     for (final f in archive.files) {
-      if (f.name == name) return String.fromCharCodes(f.content as List<int>);
+      if (f.name == name) {
+        // 【必须 utf8.decode】fromCharCodes 会把 UTF-8 字节逐个当字符 → 中文全乱码
+        //   （2027-01-01 截图实测：'ä¸­æ–‡' 这种就是它干的）。
+        return utf8.decode(f.content as List<int>, allowMalformed: true);
+      }
     }
     return '';
   }
@@ -148,10 +153,11 @@ class PptxReader {
   }
 
   static String _xmlUnesc(String s) => s
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('"', '"')
-      .replaceAll('&amp;', '&');
+      .replaceAll('\u0026lt;', '<')
+      .replaceAll('\u0026gt;', '>')
+      .replaceAll('\u0026quot;', '"')
+      .replaceAll('\u0026apos;', "'")
+      .replaceAll('\u0026amp;', '\u0026');
 
   // ---------- 标准动画计时树（尽力还原） ----------
 
