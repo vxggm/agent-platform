@@ -17,24 +17,24 @@ OUT="$HERE/out"
 mkdir -p "$OUT"
 
 build() {
-  local target="$1" out="$2"
-  # 【64 位下限安卓 7 = API 24】NDK r27c 的 clang 必须
-  #   带 API 级后缀：aarch64-linux-android24-clang（24 由这里拼上）。
-  #   裸 ${target}-clang 不存在（run 52963744039 实测 linker not found）。
-  echo "== $target → libppt_engine-$out.so (API 24)"
+  local rt="$1" ndk="$2" out="$3"
+  # 【两套名字不能混】cargo target triple 与 NDK clang 前缀不同：
+  #   rust: armv7-linux-androideabi（armv7 后无 a）
+  #   ndk:  armv7a-linux-androideabi（clang 前缀带 a）
+  #   【64 位下限安卓 7 = API 24】clang 必须带 24 后缀，裸名不存在
+  #   （run 52963744039 linker not found / 52966541463 target spec 找不到）。
+  echo "== $rt → libppt_engine-$out.so (API 24)"
   (cd "$SRC" && \
-    CC="$BIN/${target}24-clang" \
+    CC="$BIN/${ndk}24-clang" \
     AR="$BIN/llvm-ar" \
-    cargo build --release --target "$target" \
-      --config "target.$target.linker=\"$BIN/${target}24-clang\"")
-  cp "$SRC/target/$target/release/libppt_engine.so" "$OUT/libppt_engine-$out.so"
+    cargo build --release --target "$rt" \
+      --config "target.$rt.linker=\"$BIN/${ndk}24-clang\"")
+  cp "$SRC/target/$rt/release/libppt_engine.so" "$OUT/libppt_engine-$out.so"
 }
 
-# 【NDK r27c 目标名规则】aarch64-linux-android30-clang / armv7a-linux-androideabi30-clang /
-#   x86_64-linux-android30-clang —— target 串自带 API 级别后缀。
-build aarch64-linux-android arm64-v8a
-build armv7a-linux-androideabi armeabi-v7a
-build x86_64-linux-android x86_64
+build aarch64-linux-android aarch64-linux-android arm64-v8a
+build armv7-linux-androideabi armv7a-linux-androideabi armeabi-v7a
+build x86_64-linux-android x86_64-linux-android x86_64
 
 ( cd "$OUT" && sha256sum libppt_engine-*.so > SHA256SUMS )
 echo "✅ libppt_engine 三 ABI 完成："
