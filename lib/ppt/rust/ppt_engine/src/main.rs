@@ -259,6 +259,40 @@ pub fn run_stdin() {
     }
 }
 
-fn main() {
+/// 桌面端 CLI 入口：
+///   · 文件参数模式（Dart 的 Process.runSync 没有 stdin 参数，走这个）：
+///       ppt_engine <请求.json> [结果.json]
+///     读请求文件 → 采样 → 结果写 stdout（给了第二参数则写该文件）。
+///   · 无参数：回退 stdin 行循环（交互/管道用）。
+pub fn run_cli() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 {
+        match std::fs::read_to_string(&args[1]) {
+            Ok(s) => {
+                let resp: serde_json::Value = match serde_json::from_str::<SampleRequest>(&s) {
+                    Ok(req) => json!({ "ok": true, "frames": sample(&req) }),
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                };
+                let text = resp.to_string();
+                if args.len() >= 3 {
+                    if let Err(e) = std::fs::write(&args[2], &text) {
+                        eprintln!("write {}: {}", args[2], e);
+                        std::process::exit(2);
+                    }
+                } else {
+                    println!("{}", text);
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("read {}: {}", args[1], e);
+                std::process::exit(2);
+            }
+        }
+    }
     run_stdin();
+}
+
+fn main() {
+    run_cli();
 }

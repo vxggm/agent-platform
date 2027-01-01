@@ -1,11 +1,11 @@
 // 动画引擎桥接：三通道采样
 //   1. Android：dart:ffi 直连 libppt_engine.so（ppt_sample / ppt_free_result）
-//   2. 桌面：spawn 同目录 ppt_engine 可执行（stdin 一行 JSON → stdout 一行 JSON）
+//   2. 桌面：spawn 主程序同目录的 ppt_engine 可执行（文件参数模式，见 run_cli）
 //   3. 兜底：纯 Dart 采样器（效果子集，保证任何环境都能演）
-// 引擎失效自动降级，UI 层无感。engineActive 供诊断页显示当前通道。
+// 引擎失效自动降级，UI 层无感。channel 供诊断显示当前通道。
 import 'dart:convert';
 import 'dart:ffi' as ffi;
-import 'dart:io' show Process;
+import 'dart:io' show Directory, File, Platform, Process;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:ffi/ffi.dart';
 
@@ -94,14 +94,49 @@ class AnimBridge {
 
   List<Map<String, dynamic>>? _spawnSample(String req) {
     try {
-      // 一次性子进程：stdin 一行请求 → stdout 一行结果（采样是短任务，进程常驻收益小）
-      final r = Process.runSync('./ppt_engine', [],
-          stdoutEncoding: utf8, stderrEncoding: utf8);
-      final out = (r.stdout as String).trim();
-      if (out.isEmpty) return null;
-      final decoded = jsonDecode(out.split('\n').first) as Map<String, dynamic>;
-      if (decoded['ok'] != true) return null;
-      return (decoded['frames'] as List).cast<Map<String, dynamic>>();
+      final exe = _desktopEnginePath();
+      if (exe == null) return null;
+      // 【文件参数模式】Process.runSync 没有 stdin 参数：
+      //   请求写临时文件 → ppt_engine <req.json> <out.json> → 读结果删除。
+      final dir = Directory.systemTemp.createTempSync('cocoon-ppt-');
+      final reqF = File('${dir.path}/req.json');
+      final outF = File('${dir.path}/out.json');
+      reqF.writeAsStringSync(req);
+      try {
+        final r = Process.runSync(exe, [reqF.path, outF.path],
+            stdoutEncoding: utf8, stderrEncoding: utf8);
+        if (r.exitCode != 0) return null;
+        if (!outF.existsSync()) return null;
+        final s = outF.readAsStringSync().trim();
+        if (s.isEmpty) return null;
+        final decoded = jsonDecode(s) as Map<String, dynamic>;
+        if (decoded['ok'] != true) return null;
+        return (decoded['frames'] as List).cast<Map<String, dynamic>>();
+      } finally {
+        try {
+          dir.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 桌面引擎可执行文件：与主程序同目录（Flutter bundle 根）。
+  ///   linux → ppt_engine；macos（.app 内 Resources 同级）→ ppt_engine；
+  ///   windows → ppt_engine.exe。找不到返回 null（走 dart 兜底）。
+  static String? _desktopEnginePath() {
+    try {
+      final exe = Platform.resolvedExecutable;
+      final dir = File(exe).parent.path;
+      final name = Platform.isWindows ? 'ppt_engine.exe' : 'ppt_engine';
+      final p = '$dir/$name';
+      final f = File(p);
+      if (f.existsSync()) return p;
+      // macOS：主程序在 Contents/MacOS/ 下，引擎放 Resources/ 也试一下
+      final res = '$dir/../Resources/$name';
+      if (File(res).existsSync()) return res;
+      return null;
     } catch (_) {
       return null;
     }
