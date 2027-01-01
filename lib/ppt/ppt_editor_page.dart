@@ -12,9 +12,6 @@
 // 【模型】直接编辑 Deck；保存 = serializeDeck → deck.md；
 //   导出 = PptxWriter（可 Cocoon 加密）。
 import 'dart:io';
-import 'dart:typed_data';
-
-import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -27,19 +24,18 @@ import 'ppt_preview_view.dart';
 import 'ppt_edit_canvas.dart';
 import 'ppt_templates.dart';
 import 'ppt_text_layout.dart';
+import 'pptx_reader.dart';
 import 'pptx_writer.dart';
-import 'quds_pptx_page.dart';
 
 class PptEditorPage extends StatefulWidget {
   const PptEditorPage({
     super.key,
     required this.workspaceDir,
     this.deckPath = 'ppt/deck.md',
-    this.exportDirectory,
   });
+
   final String workspaceDir;
   final String deckPath;
-  final String? exportDirectory;
 
   @override
   State<PptEditorPage> createState() => _PptEditorPageState();
@@ -145,8 +141,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
   Future<void> _export({bool encrypt = false}) async {
     final res = PptxWriter(_deck, resolveImage: _resolveImage).build();
     var bytes = res.bytes;
-    final outputDir = widget.exportDirectory ?? '${widget.workspaceDir}/ppt';
-    var outPath = '$outputDir/deck.pptx';
+    var outPath = '${widget.workspaceDir}/ppt/deck.pptx';
     if (encrypt) {
       final ctrl = TextEditingController();
       final ok = await showDialog<bool>(
@@ -167,7 +162,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
       );
       if (ok != true || ctrl.text.isEmpty) return;
       bytes = PptCrypto.encryptBytes(bytes, ctrl.text);
-      outPath = '$outputDir/deck-enc.pptx';
+      outPath = '${widget.workspaceDir}/ppt/deck-enc.pptx';
     }
     final f = File(outPath);
     await f.parent.create(recursive: true);
@@ -180,15 +175,22 @@ class _PptEditorPageState extends State<PptEditorPage> {
     }
   }
 
-  void _preview() => _showDeck(_deck, initialPage: _sel);
-
-  void _showDeck(Deck deck, {int initialPage = 0}) {
-    final page = QudsPptxPage.fromDeck(deck,
-      directory: Directory('${widget.workspaceDir}/ppt'),
-      resolveImage: _resolveImage,
-      initialPage: initialPage,
-    );
-    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => page));
+  void _preview() {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        backgroundColor: const Color(0xFF0B0C0F),
+        body: SafeArea(
+          child: PptPreviewView(
+            deck: _deck,
+            initialPage: _sel,
+            autoplay: true,
+            showClose: true,
+            onClose: () => Navigator.of(context).pop(),
+            resolveImage: _resolveImage,
+          ),
+        ),
+      ),
+    ));
   }
 
   // ---------------- 页操作 ----------------
@@ -376,17 +378,13 @@ class _PptEditorPageState extends State<PptEditorPage> {
     _markDirty();
   }
 
+  /// 读一个 pptx / md 文件为 Deck（加密包弹密码框）。
   Future<Deck?> _readDeckFile(File f) async {
-    try {
-      return parseDeck(await f.readAsString(), name: f.uri.pathSegments.last);
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$error')));
-      return null;
+    final lower = f.path.toLowerCase();
+    if (lower.endsWith('.md')) {
+      return parseDeck(f.readAsStringSync(), name: f.path.split('/').last);
     }
-  }
-
-  Future<Uint8List?> _readPptxBytes(File f) async {
-    final raw = await f.readAsBytes();
+    final raw = f.readAsBytesSync();
     var password = '';
     if (PptCrypto.isCocoonEncrypted(raw)) {
       if (!mounted) return null;
@@ -411,88 +409,14 @@ class _PptEditorPageState extends State<PptEditorPage> {
       password = ctrl.text;
     }
     try {
-      return PptCrypto.readMaybeEncrypted(f.path, password);
+      final zip = PptCrypto.readMaybeEncrypted(f.path, password);
+      return PptxReader.read(zip, extractDir: '${widget.workspaceDir}/ppt/assets').deck;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$e')));
       }
       return null;
     }
-  }
-
-  bool _importingPptx = false;
-
-  Future<void> _importPptx() async {
-    if (_importingPptx) return;
-    setState(() => _importingPptx = true);
-    Directory? incomplete;
-    try {
-      final selected = await openFile(acceptedTypeGroups: [
-        if (Platform.isAndroid)
-          const XTypeGroup(label: 'PPTX', mimeTypes: [
-            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-            'application/octet-stream',
-          ])
-        else if (Platform.isIOS)
-          const XTypeGroup(label: 'PPTX', uniformTypeIdentifiers: [
-            'org.openxmlformats.presentationml.presentation',
-          ])
-        else
-          const XTypeGroup(label: 'PPTX', extensions: ['pptx']),
-      ]);
-      if (selected == null || !mounted) return;
-      if (!selected.name.toLowerCase().endsWith('.pptx')) {
-        throw const FormatException('请选择 .pptx 文件');
-      }
-      final bytes = await selected.readAsBytes();
-      if (!mounted) return;
-      final root = Directory('${widget.workspaceDir}/ppt/imports').absolute;
-      await root.create(recursive: true);
-      final dir = await root.createTemp('deck-');
-      incomplete = dir;
-      await File('${dir.path}/original.pptx').writeAsBytes(bytes);
-      if (!mounted) return;
-      incomplete = null;
-      Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (_) => QudsPptxPage(bytes: bytes, title: selected.name, directory: dir),
-      ));
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('导入失败：$error')),
-        );
-      }
-    } finally {
-      final abandoned = incomplete;
-      if (abandoned != null) {
-        try {
-          await abandoned.delete(recursive: true);
-        } on FileSystemException {
-          // Preserve the original error shown by the import operation.
-        }
-      }
-      if (mounted) setState(() => _importingPptx = false);
-    }
-  }
-
-  Future<bool> _showWorkspacePptx(File file, {bool preview = false}) async {
-    final lower = file.path.toLowerCase();
-    final encrypted = lower.endsWith('.pptx.enc');
-    if (!lower.endsWith('.pptx') && !encrypted) return false;
-    try {
-      final original = await file.readAsBytes();
-      final bytes = encrypted ? await _readPptxBytes(file) : original;
-      if (bytes == null || !mounted) return true;
-      final dir = preview ? file.parent : await QudsPptxPage.keepOriginal(widget.workspaceDir, original, encrypted: encrypted);
-      if (mounted) {
-        Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => QudsPptxPage(
-          bytes: bytes, title: file.uri.pathSegments.last, directory: dir, preview: preview,
-        )));
-      }
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$error')));
-    }
-    return true;
   }
 
   Future<void> _showWorkspacePpts() async {
@@ -540,9 +464,22 @@ class _PptEditorPageState extends State<PptEditorPage> {
                         icon: Icon(Icons.play_circle_outline, size: 20, color: AColors.accent),
                         onPressed: () async {
                           Navigator.pop(ctx);
-                          if (await _showWorkspacePptx(f, preview: true)) return;
                           final deck = await _readDeckFile(f);
-                          if (deck != null && deck.slides.isNotEmpty && mounted) _showDeck(deck);
+                          if (deck == null || deck.slides.isEmpty || !mounted) return;
+                          Navigator.of(context).push(MaterialPageRoute(
+                            builder: (_) => Scaffold(
+                              backgroundColor: const Color(0xFF0B0C0F),
+                              body: SafeArea(
+                                child: PptPreviewView(
+                                  deck: deck,
+                                  autoplay: true,
+                                  showClose: true,
+                                  onClose: () => Navigator.of(context).pop(),
+                                  resolveImage: _resolveImage,
+                                ),
+                              ),
+                            ),
+                          ));
                         },
                       ),
                       IconButton(
@@ -550,7 +487,6 @@ class _PptEditorPageState extends State<PptEditorPage> {
                         icon: Icon(Icons.edit_outlined, size: 18, color: AColors.ink),
                         onPressed: () async {
                           Navigator.pop(ctx);
-                          if (await _showWorkspacePptx(f)) return;
                           final deck = await _readDeckFile(f);
                           if (deck == null || deck.slides.isEmpty || !mounted) return;
                           setState(() {
@@ -689,10 +625,8 @@ class _PptEditorPageState extends State<PptEditorPage> {
               if (v == 'pptx') _export(encrypt: false);
               if (v == 'enc') _export(encrypt: true);
               if (v == 'workspace') _showWorkspacePpts();
-              if (v == 'import') _importPptx();
             },
-            itemBuilder: (_) => [
-              PopupMenuItem(value: 'import', enabled: !_importingPptx, child: const Text('导入 PPTX…')),
+            itemBuilder: (_) => const [
               PopupMenuItem(value: 'pptx', child: Text('导出 pptx')),
               PopupMenuItem(value: 'enc', child: Text('加密导出（AES-256）')),
               PopupMenuItem(value: 'workspace', child: Text('工作区 PPT…')),

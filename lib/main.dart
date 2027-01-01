@@ -89,9 +89,10 @@ import 'agent/distro_manager.dart';
 // 【2026-12-31】PPT 模块：工具面 + 编辑页 + 加密链路
 import 'ppt/ppt_tools.dart';
 import 'ppt/ppt_editor_page.dart';
-import 'ppt/quds_pptx_page.dart';
+import 'ppt/ppt_preview_view.dart';
 import 'ppt/md_deck.dart';
 import 'ppt/crypto_pptx.dart';
+import 'ppt/pptx_reader.dart';
 import 'ui/pages/memory_page.dart';
 import 'ui/pages/migration_page.dart';
 import 'ui/pages/model_selector_sheet.dart';
@@ -1616,7 +1617,7 @@ onReasoningChanged: _applyReasoning,
 
   /// 【2026-12-31】AI 工具的 UI 钩子：ppt_preview / ppt_open_editor 落到界面。
   void _bindPptHooks() {
-    PptUiHooks.onPreviewFile = (absPath, password) async {
+    PptUiHooks.onPreviewFile = (absPath) async {
       if (!mounted) return;
       _goChat();
       var ws = _chat?.workspacePath ?? '';
@@ -1626,24 +1627,37 @@ onReasoningChanged: _applyReasoning,
         } catch (_) {}
       }
       String resolve(String p) => p.startsWith('/') ? p : '$ws/$p';
+      Deck deck;
       try {
         final lower = absPath.toLowerCase();
-        final dir = Directory('$ws/ppt');
-        final QudsPptxPage page;
         if (lower.endsWith('.pptx') || lower.endsWith('.pptx.enc')) {
-          final bytes = PptCrypto.readMaybeEncrypted(absPath, password);
-          page = QudsPptxPage(bytes: bytes, title: File(absPath).uri.pathSegments.last,
-              directory: dir, preview: true);
+          final bytes = PptCrypto.readMaybeEncrypted(absPath, '');
+          deck = PptxReader.read(bytes, extractDir: '$absPath.assets').deck;
         } else {
-          final deck = parseDeck(await File(absPath).readAsString());
-          if (deck.slides.isEmpty) throw const FormatException('空演示文稿');
-          page = QudsPptxPage.fromDeck(deck, directory: dir, resolveImage: resolve);
+          deck = parseDeck(File(absPath).readAsStringSync());
         }
-        if (!mounted) return;
-        Navigator.of(context, rootNavigator: true).push<void>(MaterialPageRoute(builder: (_) => page));
-      } catch (error) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$error')));
+      } catch (e) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$e')));
+        return;
       }
+      if (deck.slides.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('空演示文稿')));
+        return;
+      }
+      Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFF0B0C0F),
+          body: SafeArea(
+            child: PptPreviewView(
+              deck: deck,
+              autoplay: true,
+              showClose: true,
+              onClose: () => Navigator.of(context, rootNavigator: true).pop(),
+              resolveImage: resolve,
+            ),
+          ),
+        ),
+      ));
     };
     PptUiHooks.onOpenEditor = (ws, deckPath) {
       if (!mounted) return;

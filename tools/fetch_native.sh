@@ -108,6 +108,21 @@ copy_myapp libmy_app_sandbox-arm64-v8a.so   "$JL/arm64-v8a/libmy_app_sandbox.so"
 copy_myapp libmy_app_sandbox-armeabi-v7a.so "$JL/armeabi-v7a/libmy_app_sandbox.so"
 copy_myapp libmy_app_sandbox-x86_64.so      "$JL/x86_64/libmy_app_sandbox.so"
 
+# 【2026-12-31 Rust PPT 全动画引擎】
+#   rust_ppt_engine job 编出的 libppt_engine-<abi>.so 改名进 jniLibs。
+#   artifact 缺失时跳过（AnimBridge FFI 打不开自动降级纯 Dart 采样，动画照演）。
+copy_ppt() { # srcFile dst
+  if [ -f "$PN_DIR/$1" ]; then
+    cp "$PN_DIR/$1" "$2"
+    echo "ok: $2 ($(stat -c%s "$2") B)"
+  else
+    echo "WARN: $PN_DIR/$1 不存在（PPT 动画引擎缺失，Dart 走兜底采样器）"
+  fi
+}
+copy_ppt libppt_engine-arm64-v8a.so   "$JL/arm64-v8a/libppt_engine.so"
+copy_ppt libppt_engine-armeabi-v7a.so "$JL/armeabi-v7a/libppt_engine.so"
+copy_ppt libppt_engine-x86_64.so      "$JL/x86_64/libppt_engine.so"
+
 # 【硬断言】三架构 libproot.so 必须齐（入仓版兜底，artifact 缺失会保留仓库版本）
 for d in arm64-v8a armeabi-v7a x86_64; do
   if [ ! -f "$JL/$d/libproot.so" ]; then

@@ -501,7 +501,9 @@ def patch_manifests(root: pathlib.Path) -> None:
 #   源图放 assets/branding/ic_launcher.png（工作区里 应用图标_512_1.png 的副本）。
 ICON_SRC = "assets/branding/ic_launcher.png"
 
-# 预生成启动图标；CI 直接拷贝，保留 Flutter 的 512px 品牌图。
+# Flutter 生成的五个密度目录。直接把源图铺到每个目录里，
+# Android 运行时会按目标密度缩放，视觉上没问题；
+# 不想在这里做 5 套缩图是为了避免依赖 PIL/ImageMagick。
 ICON_DIRS = (
     "mipmap-mdpi",
     "mipmap-hdpi",
@@ -509,7 +511,7 @@ ICON_DIRS = (
     "mipmap-xxhdpi",
     "mipmap-xxxhdpi",
 )
-ICON_VARIANTS = "tools/android_launcher_icons"
+
 
 def patch_icon(root: pathlib.Path) -> None:
     src = root / ICON_SRC
@@ -520,17 +522,13 @@ def patch_icon(root: pathlib.Path) -> None:
     if not res.is_dir():
         print("  WARN: android/app/src/main/res 不存在，跳过图标替换")
         return
-    variants = [(d, root / ICON_VARIANTS / f"{d}.png") for d in ICON_DIRS]
-    missing = [str(path) for _, path in variants if not path.is_file()]
-    if missing:
-        raise FileNotFoundError("缺少 Android 启动图标: " + ", ".join(missing))
-    total = 0
-    for d, path in variants:
+    data = src.read_bytes()
+    done = 0
+    for d in ICON_DIRS:
         folder = res / d
         folder.mkdir(parents=True, exist_ok=True)
-        data = path.read_bytes()
         (folder / "ic_launcher.png").write_bytes(data)
-        total += len(data)
+        done += 1
     # 自适应图标（Android 8+）：删掉模板生成的 XML 指向，
     # 否则 anydpi-v26 会优先生效、盖住我们刚铺的 PNG。
     anydpi = res / "mipmap-anydpi-v26"
@@ -538,7 +536,7 @@ def patch_icon(root: pathlib.Path) -> None:
         for f in anydpi.glob("ic_launcher*.xml"):
             f.unlink()
             print(f"  删除 {f.name}（避免盖住位图图标）")
-    print(f"  图标已铺到 {len(variants)} 个 mipmap 目录（共 {total} B）")
+    print(f"  图标已铺到 {done} 个 mipmap 目录（{len(data)} B/份）")
 
 
 # ============================================================

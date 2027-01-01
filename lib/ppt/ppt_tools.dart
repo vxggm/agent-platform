@@ -8,7 +8,7 @@
 //
 // 桥接约定（与 tool_registry 一致）：
 //   workspaceDir  当前对话工作区根
-//   onPreview     把 Quds 放映页 推到前台（由 main.dart 注入）
+//   onPreview     把 PptPreviewView 推到前台（由 main.dart 注入）
 //   onOpenEditor  打开编辑页（由 main.dart 注入）
 import 'dart:convert';
 import 'dart:io';
@@ -17,12 +17,12 @@ import '../ui/ide/ide_controller.dart';
 import 'crypto_pptx.dart';
 import 'md_deck.dart';
 import 'ppt_templates.dart';
-import 'pptx_compatibility_probe.dart';
+import 'pptx_reader.dart';
 import 'pptx_writer.dart';
 import '../agent/tool_types.dart';
 
 class PptUiHooks {
-  static void Function(String deckPath, String password)? onPreviewFile;
+  static void Function(String deckPath)? onPreviewFile;
 
   /// onOpenEditor(工作区根, deckPath) —— 由 main.dart 注入。
   static void Function(String workspaceDir, String deckPath)? onOpenEditor;
@@ -37,7 +37,7 @@ class PptToolSpecs {
     ),
     ToolSpec(
       'ppt_preview',
-      '全屏播放 PPT 动画预览（Quds 放映）。path 为工作区里的 pptx/加密 pptx/deck.md 相对路径。',
+      '全屏播放 PPT 动画预览（Rust 引擎逐帧采样）。path 为工作区里的 pptx/加密 pptx/deck.md 相对路径。',
       '{"type":"object","properties":{"path":{"type":"string"},"password":{"type":"string","description":"加密 pptx 的密码"}},"required":["path"]}',
     ),
     ToolSpec(
@@ -149,7 +149,7 @@ class PptToolHandler {
     if (path.isEmpty) return jsonEncode({'ok': false, 'error': '缺少 path'});
     final abs = _abs(path);
     if (!File(abs).existsSync()) return jsonEncode({'ok': false, 'error': '文件不存在：$path'});
-    PptUiHooks.onPreviewFile?.call(abs, '${a['password'] ?? ''}');
+    PptUiHooks.onPreviewFile?.call(abs);
     return jsonEncode({'ok': true, 'previewing': path});
   }
 
@@ -161,12 +161,15 @@ class PptToolHandler {
     if (!f.existsSync()) return jsonEncode({'ok': false, 'error': '文件不存在：$path'});
 
     final lower = abs.toLowerCase();
+    Deck deck;
     if (lower.endsWith('.pptx') || lower.endsWith('.pptx.enc')) {
       final password = '${a['password'] ?? ''}';
-      final bytes = PptCrypto.readMaybeEncrypted(abs, password);
-      return jsonEncode(await inspectPptxCompatibility(bytes));
+      final zipBytes = PptCrypto.readMaybeEncrypted(abs, password);
+      final r = PptxReader.read(zipBytes, extractDir: _abs('ppt/assets'));
+      deck = r.deck;
+    } else {
+      deck = parseDeck(f.readAsStringSync());
     }
-    final deck = parseDeck(await f.readAsString());
     return jsonEncode({
       'ok': true,
       'slides': [for (final s in deck.slides) {
