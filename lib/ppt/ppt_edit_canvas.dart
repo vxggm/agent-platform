@@ -1,10 +1,9 @@
 // 可交互 PPT 编辑画布：单击选中 / 拖拽移动 / 右下角手柄缩放 / 双击文字就地编辑。
 //
-// 【紧致命中】命中区/选中框/手柄按**实际内容**计算，不是整个 box 矩形：
-//   · 文字：TextPainter 量真实行宽行高，再按 FittedBox 的缩放比折算显示尺寸
-//   · 图片：解码原图尺寸，按 BoxFit.contain 算可见矩形（缓存）
-//   这样文字只在左上角一小块时，点右侧大片空白不会误命中。
-// 【坐标换算】px ↔ EMU：emu = px / (canvasWidth / 12192000)。
+// 【紧致命中】命中区/选中框/手柄按实际内容算（TextPainter 量文字、BoxFit.contain 算图片）。
+// 【防抖关键】拖拽/缩放期间**冻结命中矩形**（_frozenRects 与 _frozenSelRect）：
+//   否则 onChanged→setState→重算矩形→手柄跟着跑→增量反馈打回，表现就是「拉不开、线框抖」。
+//   手势开始冻结一次，手势结束解冻并重算一次。
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -43,8 +42,16 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
   final TextEditingController _textCtrl = TextEditingController();
   final FocusNode _focus = FocusNode();
 
-  /// 图片解码尺寸缓存：resolvedPath → Size(原图像素)
+  /// 图片解码尺寸缓存：resolvedPath → 原图像素尺寸
   final Map<String, Size> _imgSizeCache = {};
+
+  /// 手势期间冻结的矩形（按 box.id），null = 不冻结、实时重算
+  Map<String, Rect>? _frozenRects;
+  Rect? _frozenSelRect;
+
+  /// 缩放起始字号（只在本段手势内有效）
+  double? _resizeStartFont;
+  Rect? _resizeStartRect;
 
   @override
   void initState() {
@@ -58,7 +65,11 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
   @override
   void didUpdateWidget(PptEditCanvas old) {
     super.didUpdateWidget(old);
-    if (old.slide != widget.slide) _preloadImages();
+    if (old.slide != widget.slide) {
+      _frozenRects = null;
+      _frozenSelRect = null;
+      _preloadImages();
+    }
   }
 
   @override
@@ -98,8 +109,8 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
     return null;
   }
 
-  /// 按内容算紧致矩形（画布像素坐标）。
-  Rect _contentRect(PptBox b, double canvasWidth) {
+  /// 文字/图片实际内容矩形（画布像素坐标）。
+  Rect _measureRect(PptBox b, double canvasWidth) {
     final k = _k(canvasWidth);
     final left = b.x * k;
     final top = b.y * k;
@@ -109,19 +120,14 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
 
     if (b.kind == 'image' && (b.imagePath?.isNotEmpty ?? false)) {
       final resolved = widget.resolveImage(b.imagePath!);
-      final sz = _imgSizeCache[resolved];
+      final sz = resolved == null ? null : _imgSizeCache[resolved];
       if (sz != null && sz.width > 0 && sz.height > 0) {
-        final fit = math.min(boxW / sz.width, boxH / sz.height); // BoxFit.contain
+        final fit = math.min(boxW / sz.width, boxH / sz.height);
         final visW = sz.width * fit;
         final visH = sz.height * fit;
-        return Rect.fromLTWH(
-          left + (boxW - visW) / 2,
-          top + (boxH - visH) / 2,
-          visW,
-          visH,
-        );
+        return Rect.fromLTWH(left + (boxW - visW) / 2, top + (boxH - visH) / 2, visW, visH);
       }
-      return Rect.fromLTWH(left, top, boxW, boxH); // 未解出尺寸前退回整框
+      return Rect.fromLTWH(left, top, boxW, boxH);
     }
 
     final fsPx = b.effectiveFontSize * canvasWidth / 960.0;
@@ -134,12 +140,28 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
     )..layout();
     final innerW = math.max(1.0, boxW - 2 * pad);
     final innerH = math.max(1.0, boxH - 2 * pad);
-    // PptBoxView 用 FittedBox(contain/scaleDown)：超框则等比缩小
     final fit = math.min(1.0, math.min(innerW / painter.width, innerH / painter.height));
-    final dispW = painter.width * fit;
-    final dispH = painter.height * fit;
-    // 4px 触摸余量，方便手指点中但不误触空白
-    return Rect.fromLTWH(left + pad, top + pad, dispW + 4, dispH + 4);
+    return Rect.fromLTWH(left + pad, top + pad, painter.width * fit + 4, painter.height * fit + 4);
+  }
+
+  /// 取当前生效矩形：手势中读冻结值，静止时实时量。
+  Rect _rectOf(PptBox b, double canvasWidth) {
+    return _frozenRects?[b.id] ?? _measureRect(b, canvasWidth);
+  }
+
+  void _freeze(double canvasWidth) {
+    _frozenRects = {
+      for (final b in widget.slide.boxes) b.id: _measureRect(b, canvasWidth),
+    };
+    final sel = _boxById(widget.selectedId);
+    _frozenSelRect = sel == null ? null : _frozenRects![sel.id];
+  }
+
+  void _unfreeze() {
+    _frozenRects = null;
+    _frozenSelRect = null;
+    _resizeStartFont = null;
+    _resizeStartRect = null;
   }
 
   void _commitText() {
@@ -151,7 +173,7 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
     setState(() => _editingId = null);
   }
 
-  void _startEdit(PptBox b, double canvasWidth) {
+  void _startEdit(PptBox b) {
     if (b.kind == 'image') return;
     _textCtrl.text = b.text;
     setState(() => _editingId = b.id);
@@ -166,12 +188,9 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
     widget.onChanged?.call();
   }
 
-  /// 缩放手柄：
-  ///   文字 → 改字号（拖角等比放大缩小文字本身，盒位置不变）
-  ///   图片 → 改 b.w / b.h（可见区随之缩放）
-  double? _resizeStartFont;
-  void _dragResize(PptBox b, DragUpdateDetails u,
-      double k, double canvasWidth, Rect rect) {
+  /// 缩放手柄：用**手势起始时的冻结矩形**算比例，避免自反馈抖动。
+  ///   文字 → 改字号；图片 → 改 b.w / b.h。
+  void _dragResize(PptBox b, DragUpdateDetails u, double k) {
     if (b.kind == 'image') {
       b.w = math.max(400000, b.w + u.delta.dx / k);
       b.h = math.max(300000, b.h + u.delta.dy / k);
@@ -179,13 +198,19 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
       return;
     }
     _resizeStartFont ??= b.effectiveFontSize;
+    _resizeStartRect ??= _frozenSelRect ?? _measureRect(b, k * kPptCanvasEmuW);
+    final baseW = math.max(_resizeStartRect!.width, 20.0);
+    final baseH = math.max(_resizeStartRect!.height, 20.0);
+    // 用相对起始矩形的绝对位移算目标倍率，单调、不抖动
     final factor = math.max(
-      1 + u.delta.dx / math.max(rect.width, 1),
-      1 + u.delta.dy / math.max(rect.height, 1),
+      1.0 + (u.globalPosition.dx - _resizeAnchor.dx) / baseW,
+      1.0 + (u.globalPosition.dy - _resizeAnchor.dy) / baseH,
     );
-    b.fontSize = (_resizeStartFont! * factor).clamp(8.0, 96.0);
+    b.fontSize = (_resizeStartFont! * factor.clamp(0.25, 4.0)).clamp(8.0, 96.0);
     widget.onChanged?.call();
   }
+
+  Offset _resizeAnchor = Offset.zero;
 
   @override
   Widget build(BuildContext context) {
@@ -194,7 +219,7 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
       final k = _k(w);
       final sel = _boxById(widget.selectedId);
       final accent = Theme.of(context).colorScheme.primary;
-      final selRect = sel == null ? null : _contentRect(sel, w);
+      final selRect = sel == null ? null : _rectOf(sel, w);
 
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -207,7 +232,7 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1) 视觉层：保持原盒坐标渲染，不拦截手势
+              // 1) 视觉层
               for (final b in widget.slide.boxes)
                 Positioned(
                   left: b.x * k,
@@ -242,10 +267,10 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
                           ),
                   ),
                 ),
-              // 2) 命中层：只覆盖紧致内容矩形
+              // 2) 紧致命中层
               for (final b in widget.slide.boxes)
                 () {
-                  final r = _contentRect(b, w);
+                  final r = _rectOf(b, w);
                   return Positioned.fromRect(
                     rect: r,
                     child: GestureDetector(
@@ -256,19 +281,20 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
                       },
                       onDoubleTap: () {
                         HapticFeedback.selectionClick();
-                        _startEdit(b, w);
+                        _startEdit(b);
                       },
                       onPanStart: (_) {
-                        _resizeStartFont = null;
+                        _unfreeze();
+                        _freeze(w);
                         widget.onSelect?.call(b.id);
                       },
-                      onPanUpdate: _editingId == b.id
-                          ? null
-                          : (d) => _dragMove(b, d, k),
+                      onPanUpdate: _editingId == b.id ? null : (d) => _dragMove(b, d, k),
+                      onPanEnd: (_) => _unfreeze(),
+                      onPanCancel: () => _unfreeze(),
                     ),
                   );
                 }(),
-              // 3) 选中覆盖层（贴内容矩形 + 删除 + 缩放手柄）
+              // 3) 选中框 + 删除 + 缩放手柄
               if (sel != null && selRect != null) ...[
                 Positioned.fromRect(
                   rect: selRect,
@@ -308,8 +334,16 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
                   width: 24,
                   height: 24,
                   child: GestureDetector(
-                    onPanStart: (_) => _resizeStartFont = null,
-                    onPanUpdate: (d) => _dragResize(sel, d, k, w, selRect),
+                    onPanStart: (d) {
+                      _unfreeze();
+                      _freeze(w);
+                      _resizeStartFont = null;
+                      _resizeStartRect = _frozenSelRect;
+                      _resizeAnchor = d.globalPosition;
+                    },
+                    onPanUpdate: (d) => _dragResize(sel, d, k),
+                    onPanEnd: (_) => _unfreeze(),
+                    onPanCancel: () => _unfreeze(),
                     child: Container(
                       decoration: BoxDecoration(
                         color: accent,
