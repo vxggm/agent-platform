@@ -15,6 +15,11 @@
 //   dir: l
 //   ```
 // 【盒子坐标】全部存 EMU（16:9 画布 12192000×6858000），渲染层按画布宽换算。
+import 'dart:convert';
+
+const double kPptCanvasEmuW = 12192000;
+const double kPptCanvasEmuH = 6858000;
+
 class Deck {
   Deck({required this.slides, this.name = '未命名'});
   String name;
@@ -25,8 +30,8 @@ class Deck {
 
 class Slide {
   Slide({this.bg = 'FFFFFF', List<PptBox>? boxes, List<AnimSpec>? anims})
-      : boxes = boxes ?? [],
-        anims = anims ?? [];
+    : boxes = boxes ?? [],
+      anims = anims ?? [];
   String bg; // RRGGBB，无 #
   final List<PptBox> boxes;
   final List<AnimSpec> anims;
@@ -45,10 +50,10 @@ class PptBox {
     this.fontSize = 0, // 0 = 用 kind 默认
     this.color = '',
     this.align = 'l',
-  })  : x = x ?? 838200,
-        y = y ?? 365760,
-        w = w ?? 10515600,
-        h = h ?? 1200000;
+  }) : x = x ?? 838200,
+       y = y ?? 365760,
+       w = w ?? 10515600,
+       h = h ?? 1200000;
 
   final String id; // 动画 target 与 OOXML shape id 对齐
   final String kind;
@@ -105,84 +110,149 @@ Deck parseDeck(String md, {String name = '未命名'}) {
     final page = rawPage.trim();
     if (page.isEmpty) continue;
     final s = Slide();
-    final lines = page.split('\n');
-    var bulletBuf = <String>[];
+    final bulletBuf = <String>[];
 
     void flushBullets() {
       if (bulletBuf.isEmpty) return;
-      s.boxes.add(PptBox(
-        id: 'box${s.boxes.length + 1}',
-        kind: 'bullets',
-        text: bulletBuf.join('\n'),
-        y: 2200000,
-        h: 4000000,
-      ));
-      bulletBuf = [];
+      s.boxes.add(
+        PptBox(
+          id: 'box${s.boxes.length + 1}',
+          kind: 'bullets',
+          text: bulletBuf.join('\n'),
+          y: 2200000,
+          h: 4000000,
+        ),
+      );
+      bulletBuf.clear();
     }
 
-    // 动画块先抽出来，避免混进行解析
-    final animRe = RegExp(r'```anim\n([\s\S]*?)```');
-    final animMatches = animRe.allMatches(page);
-    var body = page.replaceAll(animRe, '');
+    // 保存后的 box 块保留全部属性；简写 Markdown 仍可用于模板和 AI 创作。
+    final blocks = RegExp(
+      r'^```(anim|box)\s*\r?\n([\s\S]*?)^```[ \t]*\r?$',
+      multiLine: true,
+    );
 
-    for (var line in body.split('\n')) {
-      line = line.trim();
-      if (line.isEmpty) continue;
-      final bgM = RegExp(r'^bg:#?([0-9A-Fa-f]{6})$').firstMatch(line);
-      if (bgM != null) {
-        s.bg = bgM.group(1)!.toUpperCase();
-        continue;
-      }
-      if (line.startsWith('# ') && !line.startsWith('## ')) {
-        flushBullets();
-        s.boxes.add(PptBox(
-          id: 'box${s.boxes.length + 1}',
-          kind: 'title',
-          text: line.substring(2).trim(),
-          y: 500000,
-          h: 1400000,
-        ));
-        continue;
-      }
-      if (line.startsWith('## ')) {
-        flushBullets();
-        s.boxes.add(PptBox(
-          id: 'box${s.boxes.length + 1}',
-          kind: 'subtitle',
-          text: line.substring(3).trim(),
-          y: 1900000,
-          h: 700000,
-        ));
-        continue;
-      }
-      if (line.startsWith('- ')) {
-        bulletBuf.add(line.substring(2).trim());
-        continue;
-      }
-      final imgM = RegExp(r'^!\[[^\]]*\]\(([^)]+)\)$').firstMatch(line);
-      if (imgM != null) {
-        flushBullets();
-        s.boxes.add(PptBox(
-          id: 'box${s.boxes.length + 1}',
-          kind: 'image',
-          imagePath: imgM.group(1),
-          x: 3000000,
-          y: 2600000,
-          w: 6200000,
-          h: 3600000,
-        ));
-        continue;
+    void readLines(String chunk) {
+      for (var line in chunk.split('\n')) {
+        line = line.trim();
+        if (line.isEmpty) continue;
+        final bgM = RegExp(r'^bg:#?([0-9A-Fa-f]{6})$').firstMatch(line);
+        if (bgM != null) {
+          s.bg = bgM.group(1)!.toUpperCase();
+          continue;
+        }
+        if (line.startsWith('# ') && !line.startsWith('## ')) {
+          flushBullets();
+          s.boxes.add(
+            PptBox(
+              id: 'box${s.boxes.length + 1}',
+              kind: 'title',
+              text: line.substring(2).trim(),
+              y: 500000,
+              h: 1400000,
+            ),
+          );
+          continue;
+        }
+        if (line.startsWith('## ')) {
+          flushBullets();
+          s.boxes.add(
+            PptBox(
+              id: 'box${s.boxes.length + 1}',
+              kind: 'subtitle',
+              text: line.substring(3).trim(),
+              y: 1900000,
+              h: 700000,
+            ),
+          );
+          continue;
+        }
+        if (line.startsWith('- ')) {
+          bulletBuf.add(line.substring(2).trim());
+          continue;
+        }
+        final imgM = RegExp(r'^!\[[^\]]*\]\(([^)]+)\)$').firstMatch(line);
+        if (imgM != null) {
+          flushBullets();
+          s.boxes.add(
+            PptBox(
+              id: 'box${s.boxes.length + 1}',
+              kind: 'image',
+              imagePath: imgM.group(1),
+              x: 3000000,
+              y: 2600000,
+              w: 6200000,
+              h: 3600000,
+            ),
+          );
+          continue;
+        }
       }
     }
+
+    var cursor = 0;
+    for (final block in blocks.allMatches(page)) {
+      readLines(page.substring(cursor, block.start));
+      cursor = block.end;
+      if (block.group(1) == 'box') {
+        flushBullets();
+        final box = _parseBox(block.group(2)!);
+        if (box != null) s.boxes.add(box);
+      } else {
+        final spec = _parseAnimBlock(block.group(2)!);
+        if (spec != null) s.anims.add(spec);
+      }
+    }
+    readLines(page.substring(cursor));
     flushBullets();
-
-    for (final am in animMatches) {
-      final spec = _parseAnimBlock(am.group(1) ?? '');
-      if (spec != null) s.anims.add(spec);
+    if (s.boxes.isNotEmpty || page.startsWith('<!-- ppt-page -->')) {
+      slides.add(s);
     }
-    if (s.boxes.isNotEmpty) slides.add(s);
   }
   return Deck(slides: slides, name: name);
+}
+
+PptBox? _parseBox(String block) {
+  final Map<String, dynamic> data;
+  try {
+    final Object? decoded = jsonDecode(block);
+    if (decoded is! Map<String, dynamic>) return null;
+    data = decoded;
+  } on FormatException {
+    return null;
+  }
+  final id = data['id'];
+  final kind = data['kind'];
+  if (id is! String ||
+      id.isEmpty ||
+      kind is! String ||
+      !const ['title', 'subtitle', 'bullets', 'image', 'text'].contains(kind)) {
+    return null;
+  }
+  double? number(String key, {bool positive = false}) {
+    final value = data[key];
+    if (value is! num || !value.isFinite || (positive && value <= 0))
+      return null;
+    return value.toDouble();
+  }
+
+  String? string(String key) =>
+      data[key] is String ? data[key] as String : null;
+  final color = string('color') ?? '';
+  final align = string('align');
+  return PptBox(
+    id: id,
+    kind: kind,
+    text: string('text') ?? '',
+    imagePath: string('imagePath'),
+    x: number('x'),
+    y: number('y'),
+    w: number('w', positive: true),
+    h: number('h', positive: true),
+    fontSize: number('fontSize', positive: true) ?? 0,
+    color: RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(color) ? color : '',
+    align: align == 'c' || align == 'r' ? align! : 'l',
+  );
 }
 
 AnimSpec? _parseAnimBlock(String block) {
@@ -230,7 +300,17 @@ AnimSpec? _parseAnimBlock(String block) {
 }
 
 String? _inferKind(String effect) {
-  const entrance = ['appear', 'fade', 'fly_in', 'float_in', 'wipe', 'zoom_in', 'zoom_out', 'bounce', 'split'];
+  const entrance = [
+    'appear',
+    'fade',
+    'fly_in',
+    'float_in',
+    'wipe',
+    'zoom_in',
+    'zoom_out',
+    'bounce',
+    'split',
+  ];
   const emphasis = ['pulse', 'shake', 'spin', 'grow_shrink', 'flash'];
   const exit = ['fade_out', 'fly_out', 'shrink', 'wipe_out'];
   const motion = ['path_line', 'path_circle', 'path_arc'];
@@ -247,34 +327,37 @@ String serializeDeck(Deck d) {
   for (var i = 0; i < d.slides.length; i++) {
     final s = d.slides[i];
     if (i > 0) buf.writeln('---');
+    if (s.boxes.isEmpty) buf.writeln('<!-- ppt-page -->');
     buf.writeln('bg:#${s.bg}');
     for (final b in s.boxes) {
-      switch (b.kind) {
-        case 'title':
-          buf.writeln('# ${b.text}');
-        case 'subtitle':
-          buf.writeln('## ${b.text}');
-        case 'bullets':
-          for (final l in b.text.split('\n')) {
-            buf.writeln('- $l');
-          }
-        case 'image':
-          buf.writeln('![图](${b.imagePath ?? ''})');
-        default:
-          buf.writeln(b.text);
-      }
+      buf.writeln('```box');
+      buf.writeln(
+        jsonEncode({
+          'id': b.id,
+          'kind': b.kind,
+          if (b.text.isNotEmpty) 'text': b.text,
+          if (b.imagePath != null) 'imagePath': b.imagePath,
+          'x': b.x,
+          'y': b.y,
+          'w': b.w,
+          'h': b.h,
+          if (b.fontSize != 0) 'fontSize': b.fontSize,
+          if (b.color.isNotEmpty) 'color': b.color,
+          if (b.align != 'l') 'align': b.align,
+        }),
+      );
+      buf.writeln('```');
     }
-    if (s.anims.isNotEmpty) {
+    for (final a in s.anims) {
       buf.writeln('```anim');
-      for (final a in s.anims) {
-        buf.writeln('target: ${a.target}');
-        buf.writeln('effect: ${a.effect}');
-        if (a.trigger != 'with_click') buf.writeln('trigger: ${a.trigger}');
-        if (a.delayMs != 0) buf.writeln('delay: ${a.delayMs}');
-        if (a.durMs != 500) buf.writeln('dur: ${a.durMs}');
-        if (a.dir != 'd') buf.writeln('dir: ${a.dir}');
-        if (a.easing != 'ease_out') buf.writeln('easing: ${a.easing}');
-      }
+      buf.writeln('target: ${a.target}');
+      buf.writeln('effect: ${a.effect}');
+      buf.writeln('kind: ${a.kind}');
+      if (a.trigger != 'with_click') buf.writeln('trigger: ${a.trigger}');
+      if (a.delayMs != 0) buf.writeln('delay: ${a.delayMs}');
+      if (a.durMs != 500) buf.writeln('dur: ${a.durMs}');
+      if (a.dir != 'd') buf.writeln('dir: ${a.dir}');
+      if (a.easing != 'ease_out') buf.writeln('easing: ${a.easing}');
       buf.writeln('```');
     }
   }

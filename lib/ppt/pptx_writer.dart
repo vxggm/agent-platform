@@ -21,11 +21,16 @@ class PptxWriteResult {
 }
 
 class PptxWriter {
-  PptxWriter(this.deck, {this.slideSizeX = 12192000, this.slideSizeY = 6858000});
+  PptxWriter(this.deck, {
+    this.slideSizeX = 12192000,
+    this.slideSizeY = 6858000,
+    this.resolveImage,
+  });
 
   final Deck deck;
   final int slideSizeX;
   final int slideSizeY;
+  final String Function(String path)? resolveImage;
 
   static const _nsA =
       'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
@@ -43,7 +48,7 @@ class PptxWriter {
   PptxWriteResult build() {
     final files = <String, List<int>>{};
 
-    // ---- 收集媒体（imagePath 须已是绝对路径；同路径只存一份）----
+    // ---- 收集媒体（按存储路径去重；需要时解析工作区相对路径）----
     final mediaIndex = <String, int>{};
     final mediaBytes = <Uint8List>[];
     final mediaExt = <String>[];
@@ -52,7 +57,7 @@ class PptxWriter {
         final p = b.imagePath;
         if (p == null || p.isEmpty) continue;
         if (mediaIndex.containsKey(p)) continue;
-        final f = File(p);
+        final f = File(resolveImage?.call(p) ?? p);
         if (!f.existsSync()) continue;
         final data = f.readAsBytesSync();
         mediaIndex[p] = mediaBytes.length;

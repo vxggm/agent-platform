@@ -13,12 +13,10 @@ import 'package:flutter/material.dart';
 
 import 'anim_bridge.dart';
 import 'md_deck.dart';
-
-const double kPptCanvasEmuW = 12192000;
-const double kPptCanvasEmuH = 6858000;
+import 'ppt_text_layout.dart';
 
 /// 单个盒子的视觉内容（不含 Positioned）。
-/// [editing] = true 时文字用 FittedBox 铺满且不裁切，便于就地编辑。
+/// [editing] 控制是否显示空文本占位符。
 class PptBoxView extends StatelessWidget {
   const PptBoxView({
     super.key,
@@ -52,29 +50,8 @@ class PptBoxView extends StatelessWidget {
               child: const Icon(Icons.broken_image_outlined, size: 20, color: Colors.black38),
             );
     } else {
-      final fsPx = box.effectiveFontSize * canvasWidth / 960.0;
-      core = Padding(
-        padding: EdgeInsets.all(4 * k * 100),
-        child: FittedBox(
-          fit: editing ? BoxFit.contain : BoxFit.scaleDown,
-          alignment: Alignment.topLeft,
-          child: Text(
-            box.text.isEmpty ? (editing ? '双击输入文字' : '') : box.text,
-            style: TextStyle(
-              fontSize: fsPx,
-              height: 1.25,
-              color: Color(int.parse('FF${box.color.isEmpty ? "1A1A1A" : box.color}', radix: 16)),
-            ),
-            textAlign: box.align == 'c' ? TextAlign.center : TextAlign.left,
-          ),
-        ),
-      );
+      core = PptTextLayout(box, canvasWidth, context).render(showPlaceholder: editing);
     }
-
-    core = Container(
-      alignment: box.align == 'c' ? Alignment.center : Alignment.topLeft,
-      child: core,
-    );
 
     // 动画状态包裹（顺序：裁剪 → 平移 → 缩放 → 旋转 → 透明度）
     if (st != null && st['op'] != 'hidden') {

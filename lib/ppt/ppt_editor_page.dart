@@ -23,6 +23,7 @@ import 'md_deck.dart';
 import 'ppt_preview_view.dart';
 import 'ppt_edit_canvas.dart';
 import 'ppt_templates.dart';
+import 'ppt_text_layout.dart';
 import 'pptx_reader.dart';
 import 'pptx_writer.dart';
 
@@ -138,7 +139,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
   }
 
   Future<void> _export({bool encrypt = false}) async {
-    final res = PptxWriter(_deck).build();
+    final res = PptxWriter(_deck, resolveImage: _resolveImage).build();
     var bytes = res.bytes;
     var outPath = '${widget.workspaceDir}/ppt/deck.pptx';
     if (encrypt) {
@@ -641,36 +642,83 @@ class _PptEditorPageState extends State<PptEditorPage> {
     );
   }
 
+  Widget _editCanvas(Slide slide) => PptEditCanvas(
+        key: ObjectKey(slide),
+        slide: slide,
+        resolveImage: _resolveImage,
+        selectedId: _selBoxId,
+        onSelect: (id) {
+          if (id != _selBoxId) setState(() => _selBoxId = id);
+        },
+        onChanged: _markDirty,
+      );
+
+  void _selectSlide(int index) => setState(() {
+        _sel = index;
+        _selBoxId = null;
+      });
+
+  void _removeBox(PptBox box) {
+    final slide = _slide;
+    if (slide == null || !slide.boxes.remove(box)) return;
+    slide.anims.removeWhere((anim) => anim.target == box.id);
+    if (_selBoxId == box.id) _selBoxId = null;
+    _markDirty();
+  }
+
+  Widget _selectionBar(Slide slide) {
+    final box = slide.boxes.where((b) => b.id == _selBoxId).firstOrNull;
+    if (box == null) return const SizedBox(height: 48);
+    final isImage = box.kind == 'image';
+    return SizedBox(
+      height: 48,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(children: [
+          Expanded(child: Text(
+            isImage ? '拖动角柄调整尺寸' : '字号',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: AColors.muted),
+          )),
+          if (!isImage) _fontControls(box),
+          IconButton(
+            tooltip: '删除所选元素',
+            onPressed: () => _removeBox(box),
+            icon: const Icon(Icons.delete_outline, size: 20),
+          ),
+        ]),
+      ),
+    );
+  }
+
   Widget _buildPhone(Slide s) {
-    return Column(
+    return LayoutBuilder(builder: (context, constraints) => Column(
       children: [
-        // 大画布（可拖拽/缩放/双击编辑）
+        // Leave space for the tool bar and filmstrip when the keyboard opens.
         Container(
+          constraints: BoxConstraints(maxHeight: (constraints.maxHeight - 180).clamp(0.0, double.infinity).toDouble()),
           color: const Color(0xFF0B0C0F),
-          padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+          padding: const EdgeInsets.all(10),
           child: Center(
+            heightFactor: 1,
             child: AspectRatio(
               aspectRatio: 16 / 9,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: PptEditCanvas(
-                  slide: _slide!,
-                  resolveImage: _resolveImage,
-                  selectedId: _selBoxId,
-                  onSelect: (id) => setState(() => _selBoxId = id),
-                  onChanged: _markDirty,
-                ),
+                child: _editCanvas(s),
               ),
             ),
           ),
         ),
+        _selectionBar(s),
         // 胶片条
         _buildFilmStrip(),
         // 分段面板
         _buildTabBar(),
         Expanded(child: _buildPanel(s)),
       ],
-    );
+    ));
   }
 
   Widget _buildWide(Slide s) {
@@ -692,19 +740,13 @@ class _PptEditorPageState extends State<PptEditorPage> {
                       aspectRatio: 16 / 9,
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: PptEditCanvas(
-                          slide: _slide!,
-                          resolveImage: _resolveImage,
-                          selectedId: _selBoxId,
-                          onSelect: (id) => setState(() => _selBoxId = id),
-                          onChanged: _markDirty,
-                        ),
+                        child: _editCanvas(s),
                       ),
                     ),
                   ),
                 ),
               ),
-              // 画布下方一条细导航（横屏也能翻页，不占高度）
+              // 画布下方一条细导航
               Container(
                 height: 34,
                 color: const Color(0xFF12141A),
@@ -714,7 +756,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.chevron_left, size: 20, color: Colors.white70),
-                      onPressed: _sel > 0 ? () => setState(() => _sel--) : null,
+                      onPressed: _sel > 0 ? () => _selectSlide(_sel - 1) : null,
                     ),
                     Text('${_sel + 1} / ${_deck.slides.length}',
                         style: const TextStyle(fontSize: 11, color: Colors.white60)),
@@ -722,7 +764,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.chevron_right, size: 20, color: Colors.white70),
                       onPressed: _sel < _deck.slides.length - 1
-                          ? () => setState(() => _sel++)
+                          ? () => _selectSlide(_sel + 1)
                           : null,
                     ),
                   ],
@@ -735,6 +777,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
           width: landscape ? 300 : 330,
           child: Column(
             children: [
+              _selectionBar(s),
               _buildTabBar(),
               Expanded(child: _buildPanel(s)),
             ],
@@ -954,10 +997,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AColors.accent)),
             const Spacer(),
             GestureDetector(
-              onTap: () {
-                _slide?.boxes.remove(b);
-                _markDirty();
-              },
+              onTap: () => _removeBox(b),
               child: Icon(Icons.close, size: 15, color: AColors.muted.withValues(alpha: 0.7)),
             ),
           ]),
@@ -1047,42 +1087,39 @@ class _PptEditorPageState extends State<PptEditorPage> {
                   style: TextStyle(fontSize: 12, color: AColors.muted),
                 ),
               ),
-              _stepBtn(Icons.remove, () {
-                b.fontSize = (b.effectiveFontSize - 2).clamp(8, 96);
-                _markDirty();
-              }),
-              SizedBox(
-                width: 44,
-                child: Text(
-                  '${b.effectiveFontSize.round()}pt',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AColors.ink),
-                ),
-              ),
-              _stepBtn(Icons.add, () {
-                b.fontSize = (b.effectiveFontSize + 2).clamp(8, 96);
-                _markDirty();
-              }),
+              _fontControls(b),
             ]),
           ),
       ],
     );
   }
 
-  Widget _stepBtn(IconData icon, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        width: 28,
-        height: 28,
-        decoration: BoxDecoration(
-          color: AColors.surfaceAlt,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Icon(icon, size: 15, color: AColors.ink),
+  Widget _fontControls(PptBox box) {
+    final pt = box.effectiveFontSize;
+    void step(double delta) {
+      box.fontSize = (pt + delta).clamp(8.0, 96.0).toDouble();
+      growPptTextFrame(box, context);
+      _markDirty();
+    }
+
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(
+        tooltip: '减小字号',
+        onPressed: pt > 8 ? () => step(-2) : null,
+        icon: const Icon(Icons.remove, size: 18),
       ),
-    );
+      SizedBox(
+        width: 48,
+        child: Text('${pt.round()} pt', textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AColors.ink),
+        ),
+      ),
+      IconButton(
+        tooltip: '增大字号',
+        onPressed: pt < 96 ? () => step(2) : null,
+        icon: const Icon(Icons.add, size: 18),
+      ),
+    ]);
   }
 
   // ---------------- 动画面板 ----------------
