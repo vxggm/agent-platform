@@ -21,6 +21,7 @@ import '../theme/theme_store.dart';
 import 'crypto_pptx.dart';
 import 'md_deck.dart';
 import 'ppt_preview_view.dart';
+import 'ppt_edit_canvas.dart';
 import 'ppt_templates.dart';
 import 'pptx_reader.dart';
 import 'pptx_writer.dart';
@@ -42,6 +43,7 @@ class PptEditorPage extends StatefulWidget {
 class _PptEditorPageState extends State<PptEditorPage> {
   Deck _deck = Deck(slides: []);
   int _sel = 0;
+  String? _selBoxId; // 画布上当前选中的盒子 id（拖拽/缩放/就地编辑）
   int _tab = 0; // 0 内容 / 1 外观 / 2 动画 / 3 素材
   bool _dirty = false;
   bool _loading = true;
@@ -195,6 +197,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
   void _addSlide() {
     _deck.slides.add(Slide());
     _sel = _deck.slides.length - 1;
+    _selBoxId = null;
     _markDirty();
   }
 
@@ -202,6 +205,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
     if (_deck.slides.length <= 1) return;
     _deck.slides.removeAt(_sel);
     _sel = _sel.clamp(0, _deck.slides.length - 1);
+    _selBoxId = null;
     _markDirty();
   }
 
@@ -487,6 +491,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
                           setState(() {
                             _deck = deck;
                             _sel = 0;
+                            _selBoxId = null;
                             _dirty = true;
                           });
                           if (mounted) {
@@ -639,7 +644,7 @@ class _PptEditorPageState extends State<PptEditorPage> {
   Widget _buildPhone(Slide s) {
     return Column(
       children: [
-        // 大画布
+        // 大画布（可拖拽/缩放/双击编辑）
         Container(
           color: const Color(0xFF0B0C0F),
           padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
@@ -648,10 +653,12 @@ class _PptEditorPageState extends State<PptEditorPage> {
               aspectRatio: 16 / 9,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: PptCanvas(
-                  deck: _deck,
-                  pageIndex: _sel,
+                child: PptEditCanvas(
+                  slide: _slide!,
                   resolveImage: _resolveImage,
+                  selectedId: _selBoxId,
+                  onSelect: (id) => setState(() => _selBoxId = id),
+                  onChanged: _markDirty,
                 ),
               ),
             ),
@@ -685,10 +692,12 @@ class _PptEditorPageState extends State<PptEditorPage> {
                       aspectRatio: 16 / 9,
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: PptCanvas(
-                          deck: _deck,
-                          pageIndex: _sel,
+                        child: PptEditCanvas(
+                          slide: _slide!,
                           resolveImage: _resolveImage,
+                          selectedId: _selBoxId,
+                          onSelect: (id) => setState(() => _selBoxId = id),
+                          onChanged: _markDirty,
                         ),
                       ),
                     ),
@@ -740,7 +749,10 @@ class _PptEditorPageState extends State<PptEditorPage> {
     return GestureDetector(
       onTap: () {
         HapticFeedback.selectionClick();
-        setState(() => _sel = i);
+        setState(() {
+          _sel = i;
+          _selBoxId = null;
+        });
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
