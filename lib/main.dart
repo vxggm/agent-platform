@@ -1596,13 +1596,20 @@ onReasoningChanged: _applyReasoning,
   }
 
   /// 【2026-12-31】PPT 编辑页（加号入口）。
-  void _openPptEditor() {
-    final ws = _chat?.workspacePath ?? '';
+  /// 【2027-01-01 修】不再依赖 _chat.workspacePath —— 它只有发过消息、
+  ///   ensureWorkspace() 被调过之后才有值；新对话一创建工作区就已存在
+  ///   （WorkspaceStore.forSession 幂等新建），这里直接走 _workspaceRoot(sessionId) 取。
+  Future<void> _openPptEditor() async {
+    final sid = _chat?.sessionId ?? 'draft';
+    var ws = _chat?.workspacePath ?? '';
     if (ws.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('工作区未就绪，先发一条消息初始化工作区')));
-      return;
+      try {
+        ws = await _workspaceRoot(sid);
+      } catch (_) {
+        ws = '';
+      }
     }
+    if (!mounted || ws.isEmpty) return;
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
       builder: (_) => PptEditorPage(workspaceDir: ws),
     ));
@@ -1610,10 +1617,15 @@ onReasoningChanged: _applyReasoning,
 
   /// 【2026-12-31】AI 工具的 UI 钩子：ppt_preview / ppt_open_editor 落到界面。
   void _bindPptHooks() {
-    PptUiHooks.onPreviewFile = (absPath) {
+    PptUiHooks.onPreviewFile = (absPath) async {
       if (!mounted) return;
       _goChat();
-      final ws = _chat?.workspacePath ?? '';
+      var ws = _chat?.workspacePath ?? '';
+      if (ws.isEmpty) {
+        try {
+          ws = await _workspaceRoot(_chat?.sessionId ?? 'draft');
+        } catch (_) {}
+      }
       String resolve(String p) => p.startsWith('/') ? p : '$ws/$p';
       Deck deck;
       try {
@@ -1928,7 +1940,7 @@ onSaved: (cfg) {
           //   主人反馈的「各个页面无法返回，没有返回键」就是这个。
           case AppRoute.settings:
             return SettingsPage(
-              version: '2.3.1',
+              version: '2.3.2',
               onBack: () => _shellKey.currentState?.pop(),
               onOpenModelChannels: () => _pushRoute(AppRoute.profileManage),
               onOpenMcpSettings: () => _pushRoute(AppRoute.mcpSettings),
@@ -2104,7 +2116,7 @@ onSaved: (cfg) {
 
           case AppRoute.about:
             return AboutPage(
-              version: '2.3.1',
+              version: '2.3.2',
               onBack: () => _shellKey.currentState?.pop(),
             );
 

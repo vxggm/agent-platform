@@ -451,8 +451,8 @@ class AppLog {
 
   /// 版本号。⚠ 必须与 pubspec.yaml 的 version 同步，
   /// 否则崩溃报告里永远是旧值（主人明确要求版本号写死，不依赖构建时传参）。
-  static const String appVersion = '2.3.1';
-  static const int buildNumber = 125; // 2.3.1：横版界面 + pptx 中文乱码修复
+  static const String appVersion = '2.3.2';
+  static const int buildNumber = 126; // 2.3.2：PPT 入口不再要求先发消息（工作区随时可取）
 
   String _appVersion() => '$appVersion ($buildNumber)';
 
