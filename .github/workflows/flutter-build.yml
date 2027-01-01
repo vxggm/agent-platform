@@ -1396,8 +1396,12 @@ jobs:
         run: |
           # 【桌面引擎】runner 自带 rustup（windows-2022 / windows-11-arm 均预装）；
           #   arm64 runner 上 cargo 默认 host triple 即 aarch64-pc-windows-msvc，原生编译。
+          # 【PowerShell 语法坑】(cd x; cmd) 是 bash 写法，pwsh 里分号+括号会 ParserError：
+          #   用 Push-Location/Pop-Location。
           cargo --version
-          (cd lib/ppt/rust/ppt_engine; cargo build --release --bin ppt_engine)
+          Push-Location lib/ppt/rust/ppt_engine
+          cargo build --release --bin ppt_engine
+          Pop-Location
           Copy-Item lib/ppt/rust/ppt_engine/target/release/ppt_engine.exe ppt_engine.exe
 
       - name: Build Windows (${{ matrix.arch }})
