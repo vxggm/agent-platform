@@ -73,6 +73,7 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
       final path = b.imagePath;
       if (b.kind != 'image' || path == null || path.isEmpty) continue;
       final resolved = widget.resolveImage(path);
+      if (resolved == null || resolved.isEmpty) continue;
       if (_imgSizeCache.containsKey(resolved)) continue;
       final f = File(resolved);
       if (!f.existsSync()) continue;
