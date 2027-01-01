@@ -4,7 +4,7 @@
 
 - **平台**：Android（arm64-v8a / armeabi-v7a / x86_64）、Windows（x64 / ARM64）、Linux（x64 / ARM64）、macOS
 - **官网**：https://app.agentpad.ddns.ge
-- **当前版本**：2.0.2 (104)
+- **当前版本**：2.3.7 (131)
 - **开源协议**：[MIT](LICENSE) —— 可商用、可修改、可闭源二次开发，分发时请保留版权与许可声明（标明出处）。
 
 ## 主要功能
