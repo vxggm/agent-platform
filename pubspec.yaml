@@ -4,12 +4,9 @@ publish_to: 'none'
 version: 2.3.6+130
 
 environment:
-  # Flutter 3.50.1 自带 Dart 3.14。
-  # 下限 3.27（原值），不写上限 —— 让新老环境都能 pub get，
-  # CI 实际用 3.50.1（见 workflow env.FLUTTER_VERSION）。
-  sdk: ^3.6.0
-  flutter: ">=3.27.0"
-
+  # Quds Office Editor 1.6.1；CI 使用 Flutter 3.50.1。
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
 dependencies:
   flutter:
     sdk: flutter
@@ -123,6 +120,9 @@ dependencies:
 
   # ---- 会话迁移包 + MCP zip 解析（zip 导入导出，照一代 MigrationExporter）----
   archive: ^4.0.2
+  # 外部 PPTX 使用 Quds 编辑器；引擎也用于 ppt_read 兼容性对照。
+  quds_office_editor: 1.6.1
+  quds_office_engine: 1.5.1
   crypto: ^3.0.3 # MCP 包 sha256 校验
 
   # ---- 浏览器内核/可见浏览器套件（2026-12-18 dsh 部署服务）----
