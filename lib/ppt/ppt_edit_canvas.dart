@@ -70,8 +70,9 @@ class _PptEditCanvasState extends State<PptEditCanvas> {
 
   Future<void> _preloadImages() async {
     for (final b in widget.slide.boxes) {
-      if (b.kind != 'image' || (b.imagePath?.isEmpty ?? true)) continue;
-      final resolved = widget.resolveImage(b.imagePath!);
+      final path = b.imagePath;
+      if (b.kind != 'image' || path == null || path.isEmpty) continue;
+      final resolved = widget.resolveImage(path);
       if (_imgSizeCache.containsKey(resolved)) continue;
       final f = File(resolved);
       if (!f.existsSync()) continue;
